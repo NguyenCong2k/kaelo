@@ -145,10 +145,16 @@ typedef struct Worker { struct Worker *next; Thread thread; } Worker;
 
 /* All of this is guarded by pool_lock. */
 static Job *open_jobs = 0;
+static U pool_open = 0;
 static Worker *workers = 0;
 static U workers_alive = 0, workers_idle = 0;
 static U workers_promised = 0;         /* idle workers that jobs whose parts wait for each other count on */
 static int pool_stopping = 0;
+#ifdef __x86_64__
+#define breathe() __builtin_ia32_pause()
+#else
+#define breathe() __asm__ volatile("yield")
+#endif
 
 static long long helpers_came = 0, helpers_left = 0;
 long long kaelort_threads_spawned(void) { return __atomic_load_n(&helpers_came, __ATOMIC_SEQ_CST); }
@@ -295,17 +301,30 @@ static void *worker_main(void *arg) {
 #endif
     (void)arg;
     lock(&pool_lock);
+    int spun = 0;
     for (;;) {
         Job *j = job_for_worker();
         if (!j) {
-            if (pool_stopping) break;
+            if (__atomic_load_n(&pool_stopping, __ATOMIC_ACQUIRE)) break;
+            if (!spun && !workers_promised) {
+                spun = 1;
+                unlock(&pool_lock);
+                for (int k = 0; k < 4000; k++) {
+                    if (__atomic_load_n(&pool_open, __ATOMIC_ACQUIRE) || __atomic_load_n(&pool_stopping, __ATOMIC_ACQUIRE)) break;
+                    breathe();
+                }
+                lock(&pool_lock);
+                continue;
+            }
             signal_wait(&pool_wake, &pool_lock);
+            spun = 0;
             continue;
         }
+        spun = 0;
         workers_idle--;
         if (j->together) workers_promised--;
         j->room--;
-        j->helpers++;
+        __atomic_store_n(&j->helpers, j->helpers + 1, __ATOMIC_RELEASE);
         __atomic_fetch_add(&helpers_came, 1, __ATOMIC_SEQ_CST);
         if (j->together) self.inside++;  /* it was counted when it was promised */
         else crew_join();
@@ -313,7 +332,9 @@ static void *worker_main(void *arg) {
         unlock(&pool_lock);
         job_work(j);
         lock(&pool_lock);
-        if (!--j->helpers && j->waiting) {
+        U left = j->helpers - 1;
+        __atomic_store_n(&j->helpers, left, __ATOMIC_RELEASE);
+        if (!left && j->waiting) {
             j->waiting = 0;
             crew_change(-WAITS);
             signal_one(&j->done);
@@ -375,14 +396,22 @@ static void job_run(Job *j, U room, U most_workers) {
     if (room) {
         j->next = open_jobs;
         open_jobs = j;
-        signal_one(&pool_wake);  /* it wakes the others, so a job that is done at once wakes no crowd */
+        __atomic_store_n(&pool_open, pool_open + 1, __ATOMIC_RELEASE);
+        if (room > 1) signal_all(&pool_wake);
+        else signal_one(&pool_wake);
     }
     unlock(&pool_lock);
     job_work(j);
     if (room) {
         lock(&pool_lock);
         for (Job **at = &open_jobs; ; at = &(*at)->next) if (*at == j) { *at = j->next; break; }
+        __atomic_store_n(&pool_open, pool_open - 1, __ATOMIC_RELEASE);
         job_enough(j);
+        if (!j->together && __atomic_load_n(&j->helpers, __ATOMIC_ACQUIRE)) {
+            unlock(&pool_lock);
+            for (int k = 0; k < 4000 && __atomic_load_n(&j->helpers, __ATOMIC_ACQUIRE); k++) breathe();
+            lock(&pool_lock);
+        }
         if (j->helpers) {
             j->waiting = 1;
             crew_change(WAITS);
@@ -402,7 +431,7 @@ void kaelort_pool_shutdown(void) {
     pool_ready();
     card_end();
     lock(&pool_lock);
-    pool_stopping = 1;
+    __atomic_store_n(&pool_stopping, 1, __ATOMIC_RELEASE);
     signal_all(&pool_wake);
     Worker *w = workers;
     workers = 0;
@@ -419,7 +448,7 @@ void kaelort_pool_shutdown(void) {
     }
     lock(&pool_lock);
     workers_alive = 0;
-    pool_stopping = 0;
+    __atomic_store_n(&pool_stopping, 0, __ATOMIC_RELEASE);
     unlock(&pool_lock);
 }
 
@@ -431,7 +460,7 @@ void kaelort_parallel_for(U start, U end, U threads, int together, KaeloRangeFn 
     if (threads > total) threads = total;
     if (threads <= 1 && !together) { fn(ctx, start, end); return; }
     /* More parts than threads: when some take longer, the others do more of them. */
-    U parts = total / 4 < threads ? total : threads * 4;
+    U parts = total / 4 < threads ? total : total >= threads * 32 ? threads * 12 : total >= threads * 16 ? threads * 8 : threads * 4;
     Job j = {.range = fn, .ctx = ctx, .start = start, .total = total, .parts = parts, .together = together};
     job_run(&j, threads - 1, (threads > cores ? threads : cores) - 1);
 }
@@ -456,11 +485,6 @@ typedef struct Mutex {
 typedef struct Waiter { struct Waiter *next; Mutex *wants; } Waiter;
 static Waiter *long_waiters = 0;
 #define LONG 100 /* ms */
-#ifdef __x86_64__
-#define breathe() __builtin_ia32_pause()
-#else
-#define breathe() __asm__ volatile("yield")
-#endif
 #define VALUE ((sizeof(Mutex) + 63) & ~63ULL)
 
 U mutex_make(U size) {

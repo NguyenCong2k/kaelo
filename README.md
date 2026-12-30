@@ -101,10 +101,10 @@ The same four loops using a thread pool in C++ and Rust (with Windows EcoQoS dis
 
 | The same loop | C++ | Rust | Kaelo |
 |---|---:|---:|---:|
-| `matmul` | 2.85 | 2.38 | 3.00 |
-| `nbody` | 9.11 | 9.06 | 9.76 |
-| `primes` | 31.63 | 31.92 | 31.78 |
-| `blur` | 19.90 | 17.39 | 21.30 |
+| `matmul` | 2.83 | 2.37 | 2.65 |
+| `nbody` | 9.16 | 9.08 | 8.72 |
+| `primes` | 31.64 | 31.69 | 31.28 |
+| `blur` | 20.02 | 17.29 | 20.40 |
 
 `python -B bench/versus/run_parallel.py` measures all four on your computer.
 

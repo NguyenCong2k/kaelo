@@ -42,6 +42,8 @@ class ExpressionsMixin:
         return self.at(self.tf.expr_types[e.node_id], self.lower_expr(e))
 
     def _vec_parts(self, expr) -> tuple[str, str]:
+        if isinstance(expr, Var) and (pinned := getattr(self, "_pinned_vecs", None)) and (d := self.tf.resolved.get(expr.node_id)) in pinned:
+            return pinned[d]
         vt, at = self.ll_type(self.tf.expr_types[expr.node_id]), self.address(expr)
         return self.load("ptr", self._gep_field(vt, at, 0), 8), self.load("i64", self._gep_field(vt, at, 1), 8)
 

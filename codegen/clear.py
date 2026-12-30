@@ -702,7 +702,7 @@ class Look:
             self.plan.free.add(e.node_id)
         elif e.node_id not in self.tf.bounds_proven:
             place = render(e), tuple(self.tf.resolved.get(x.node_id) for x in walk(e) if isinstance(x, Var)), self.counted
-            if place in self.reached or sure and self.steady(e.obj) and self.evenly(e.index) is not None:
+            if place in self.reached or self.steady(e.obj) and self.evenly(e.index) is not None:
                 if place not in self.reached:
                     self.ask("index", e)
                 self.reached.add(place)

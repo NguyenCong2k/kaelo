@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 
-from core.layout import INT_TYPES
+from core.layout import INT_TYPES, PRIMITIVES
 from core.tree import (
-    AssignStmt, Binary, BoolOp, BreakStmt, Compare, CompoundAssignStmt, ContinueStmt, DeferStmt, ExprStmt, Field, ForStmt, IfStmt,
+    AssignStmt, Binary, BoolOp, BreakStmt, ClosureExpr, Compare, CompoundAssignStmt, ContinueStmt, DeferStmt, ExprStmt, Field, ForStmt, IfStmt,
     Implies, Index, LetStmt, Lit, LockStmt, MethodCall, ParallelForStmt, ParallelScopeStmt, RangeExpr, ReturnStmt, TupleLetStmt,
-    Unary, UnsafeStmt, Var, WhileStmt, operands, render,
+    Unary, UnsafeStmt, Var, WhileStmt, operands, render, walk,
 )
-from core.types import is_a, list_elem, made, slice_elem
+from core.types import is_a, list_elem, made, slice_elem, vec_elem
 from sema import is_unsigned
 from sema.owners.places import has_index
 
@@ -544,6 +544,81 @@ class StatementsMixin:
             [f"define internal i1 {name}(ptr %ctx, ptr %a, ptr %b) alwaysinline nounwind {{", *sub.lines, "}"])]
         return ctx_ptr, name
 
+    def _plain_buffer_elem(self, elem: str, seen=()) -> bool:
+        if elem in PRIMITIVES:
+            return True
+        if elem in seen or elem not in self.typed.structs or elem in self.typed.ends:
+            return False
+        return all(self._plain_buffer_elem(ft, (*seen, elem)) for _, ft in self.typed.structs[elem])
+
+    def _direct_parallel_buffers(self, s: ParallelForStmt, field_specs, written: set[int]):
+        """Captured plain Slice/Vec buffers whose backing pointer can be passed directly with noalias/readonly."""
+        nodes = list(walk(s.body))
+        if any(isinstance(x, UnsafeStmt) for x in nodes):
+            return []
+        has_nested = any(isinstance(x, (ParallelForStmt, ParallelScopeStmt, ClosureExpr)) for x in nodes)
+        safe_vec_vars: set[int] = set()
+        for x in nodes:
+            if isinstance(x, Index) and isinstance(x.obj, Var):
+                safe_vec_vars.add(x.obj.node_id)
+            elif isinstance(x, Field) and x.name == "len" and isinstance(x.obj, Var):
+                safe_vec_vars.add(x.obj.node_id)
+            elif isinstance(x, MethodCall) and x.name in ("__slice", "as_slice", "as_mut_slice") and isinstance(x.obj, Var):
+                safe_vec_vars.add(x.obj.node_id)
+            elif isinstance(x, ForStmt) and isinstance(x.iterable, Var):
+                safe_vec_vars.add(x.iterable.node_id)
+        unsafe_decls = {self.tf.resolved.get(x.node_id) for x in nodes if isinstance(x, Var) and x.node_id not in safe_vec_vars}
+        direct = []
+        for d, typ, how, at in field_specs:
+            elem = slice_elem(typ) or vec_elem(typ)
+            if elem is None or not self._plain_buffer_elem(elem):
+                continue
+            if is_a(typ, "Vec"):
+                if has_nested or d in unsafe_decls:
+                    continue
+                direct.append((d, typ, how, at, d in written))
+            elif how == "slice":
+                direct.append((d, typ, how, at, d in written))
+        return direct
+
+    def _parallel_worker_with_buffers(self, sub, s: ParallelForStmt, worker_sym: str, ctx_ty: str, direct) -> list[str]:
+        """Unpack invariant Slice/Vec backing pointers into noalias/readonly parameters so LLVM sees disjoint buffers."""
+        inner_sym = f"{worker_sym}_in"
+        sub._pinned_vecs = {}
+        params = ["ptr %ctx", "i64 %lo", "i64 %hi"]
+        wrap = [f"define internal void {worker_sym}(ptr %ctx, i64 %lo, i64 %hi) #0 {{", "entry:"]
+        call_args = ["ptr %ctx", "i64 %lo", "i64 %hi"]
+        for k, (d, typ, how, at, is_written) in enumerate(direct):
+            attr = "noalias" if is_written else "readonly"
+            p_arg, l_arg = f"%pb_{k}", f"%lb_{k}"
+            params += [f"ptr {attr} {p_arg}", f"i64 {l_arg}"]
+            if how == "slice":
+                wrap += [
+                    f"  %gp_{k} = getelementptr inbounds {ctx_ty}, ptr %ctx, i32 0, i32 {at}",
+                    f"  %gl_{k} = getelementptr inbounds {ctx_ty}, ptr %ctx, i32 0, i32 {at + 1}",
+                    f"  %wp_{k} = load ptr, ptr %gp_{k}, align 8",
+                    f"  %wl_{k} = load i64, ptr %gl_{k}, align 8",
+                ]
+                sub.vars[d] = VarLoc("ssa", typ, sub._join_slice((p_arg, l_arg)))
+            else:
+                vt = self.ll_type(typ)
+                wrap += [
+                    f"  %gv_{k} = getelementptr inbounds {ctx_ty}, ptr %ctx, i32 0, i32 {at}",
+                    f"  %vp_{k} = load ptr, ptr %gv_{k}, align 8",
+                    f"  %gp_{k} = getelementptr inbounds {vt}, ptr %vp_{k}, i32 0, i32 0",
+                    f"  %gl_{k} = getelementptr inbounds {vt}, ptr %vp_{k}, i32 0, i32 1",
+                    f"  %wp_{k} = load ptr, ptr %gp_{k}, align 8",
+                    f"  %wl_{k} = load i64, ptr %gl_{k}, align 8",
+                ]
+                sub._pinned_vecs[d] = (p_arg, l_arg)
+            call_args += [f"ptr %wp_{k}", f"i64 %wl_{k}"]
+        wrap += [f"  tail call void {inner_sym}({', '.join(call_args)})", "  ret void", "}"]
+        sub.rounds(s, "usize", "%lo", "%hi", False, lambda idx: VarLoc("ssa", "usize", idx))
+        sub._emit_scope_exit_from(0)
+        sub.terminate("ret void")
+        inner = "\n".join([f"define internal void {inner_sym}({', '.join(params)}) #0 {{", *sub.lines, "}"])
+        return [inner, "\n".join(wrap)]
+
     def gen_parallel_for(self, s: ParallelForStmt):
         from . import card
         pinfo = self.tf.parallel_info.get(s.node_id, {})
@@ -553,10 +628,14 @@ class StatementsMixin:
 
         worker_sym = self.outlined(tag)
         sub = self._outline(ctx_ty, field_specs, s.body)
-        body = self.loop_body(sub, s, worker_sym)
+        direct = self._direct_parallel_buffers(s, field_specs, set(pinfo.get("written", ())))
+        if direct:
+            bodies = self._parallel_worker_with_buffers(sub, s, worker_sym, ctx_ty, direct)
+        else:
+            bodies = [self.loop_body(sub, s, worker_sym)]
         self.extra_types.extend(sub.extra_types)
         self.extra_functions.extend(sub.extra_functions)
-        self.extra_functions.append(body)
+        self.extra_functions.extend(bodies)
         loop = None
         if self.typed.card is not None and card.on_gpu(self.tf):
             loop = card.add_loop(self, s, ctx_ty, field_specs, tag)

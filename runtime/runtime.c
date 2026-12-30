@@ -42,6 +42,7 @@ static inline U size_for(U bytes) {
    One that is large from the start has such a range at once. */
 #define BIG LARGEST
 extern void *malloc(U);
+extern void *calloc(U, U);
 extern void *VirtualAlloc(void *, U, unsigned, unsigned);
 extern int VirtualFree(void *, U, unsigned);
 extern U _msize(void *);
@@ -219,6 +220,13 @@ static void small_free(void *p, U size) { small_free_here(p, size); }
 void *heap_make(U bytes) {
     if (bytes <= LARGEST) { void *p = small_alloc(size_for(bytes)); if (p) return p; }
     return bytes >= 8 * BIG ? grow_range(0, bytes, 0) : malloc(bytes);
+}
+void *heap_zero(U bytes) {
+    if (bytes <= LARGEST) {
+        void *p = small_alloc(size_for(bytes));
+        if (p) { __builtin_memset(p, 0, bytes); return p; }
+    }
+    return bytes >= 8 * BIG ? grow_range(0, bytes, 0) : calloc(1, bytes);
 }
 void heap_release(void *p) {
     U size = block_size(p);

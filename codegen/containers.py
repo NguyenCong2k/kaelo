@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import math
 
+from core.layout import PRIMITIVES
 from core.tree import Binary, Call, Cast, Compare, Field, Index, InOutArg, Lit, MethodCall, TupleIndex, Unary, Var, walk
 from codegen.library import read
 from sema.common import may_leave
@@ -367,6 +369,26 @@ class ContainersMixin:
         self.terminate(f"br label %{l_done}")
         self.start_block(l_add)
         cap_g = self.load("i64", gcap, 8)
+        zero_lit = (elem in PRIMITIVES and isinstance(e.args[1], Lit)
+                    and (e.args[1].value == 0 and not isinstance(e.args[1].value, float)
+                         or isinstance(e.args[1].value, float) and e.args[1].value == 0.0 and math.copysign(1.0, e.args[1].value) > 0))
+        if zero_lit:
+            fresh = self.let(f"icmp eq i64 {cap_g}, 0")
+            l_zero = self.fresh_label("vrs_zero"); l_norm = self.fresh_label("vrs_norm")
+            self.terminate(f"br i1 {fresh}, label %{l_zero}, label %{l_norm}")
+            self.start_block(l_zero)
+            if esz > 1:
+                ov = self.let(f"icmp ugt i64 {new_len}, {U64_MAX // esz}")
+                self.guard_fail_if(ov, "out of memory")
+                zbytes = self.let(f"mul i64 {new_len}, {esz}")
+            else:
+                zbytes = new_len
+            zp = self.let(f"call ptr @kaelort_alloc_zero(i64 {zbytes})", "zbuf")
+            self.store("ptr", zp, gdata, 8)
+            self.store("i64", new_len, gcap, 8)
+            self.store("i64", new_len, glen, 8)
+            self.terminate(f"br label %{l_done}")
+            self.start_block(l_norm)
         need_r = self.let(f"icmp ugt i64 {new_len}, {cap_g}")
         l_ra = self.fresh_label("vrs_ra"); l_rf = self.fresh_label("vrs_rf")
         self.terminate(f"br i1 {need_r}, label %{l_ra}, label %{l_rf}")

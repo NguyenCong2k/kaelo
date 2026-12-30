@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from core.layout import public
 
-FUNCTIONS = {f"kaelort_{x}" for x in ("alloc", "realloc", "free", "alloc_count", "free_count", "live_bytes")}
+FUNCTIONS = {f"kaelort_{x}" for x in ("alloc", "alloc_zero", "realloc", "free", "alloc_count", "free_count", "live_bytes")}
 DECLARED = """declare ptr @malloc(i64)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
 """
-C_HEAP = """declare ptr @realloc(ptr, i64)
+C_HEAP = """declare ptr @calloc(i64, i64)
+declare ptr @realloc(ptr, i64)
 declare void @free(ptr)
 """
 SHARED = """
@@ -40,6 +41,21 @@ none:
   ret ptr null
 make:
   %p = call ptr @MAKE(i64 %size)
+  %failed = icmp eq ptr %p, null
+  br i1 %failed, label %fail, label %ok
+fail:
+  call void @llvm.trap()
+  unreachable
+ok:
+  ret ptr %p
+}
+define EXPORT noalias ptr @kaelort_alloc_zero(i64 %size) {
+  %empty = icmp eq i64 %size, 0
+  br i1 %empty, label %none, label %make
+none:
+  ret ptr null
+make:
+  %p = call ptr @MAKE_ZERO
   %failed = icmp eq ptr %p, null
   br i1 %failed, label %fail, label %ok
 fail:
@@ -98,6 +114,16 @@ ok:
   %p = getelementptr inbounds i8, ptr %block, i64 16
   ret ptr %p
 }
+define EXPORT noalias ptr @kaelort_alloc_zero(i64 %size) {
+  %p = call ptr @kaelort_alloc(i64 %size)
+  %some = icmp ne i64 %size, 0
+  br i1 %some, label %zero, label %done
+zero:
+  call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %size, i1 false)
+  ret ptr %p
+done:
+  ret ptr %p
+}
 define EXPORT void @kaelort_free(ptr %p) {
   %none = icmp eq ptr %p, null
   br i1 %none, label %done, label %release
@@ -147,8 +173,11 @@ define EXPORT i64 @kaelort_live_bytes() {
 
 
 def heap(target: str, counted: bool, own: bool) -> str:
-    """`own`: the runtime hands out the memory itself (heap_make, heap_resize, heap_release in runtime.c), not the C library: small
+    """`own`: the runtime hands out the memory itself (heap_make, heap_zero, heap_resize, heap_release in runtime.c), not the C library: small
     blocks come from lists that each thread has for itself, large ones grow where they are."""
-    make, resize, release = ("heap_make", "heap_resize", "heap_release") if own else ("malloc", "realloc", "free")
+    make, make_zero, resize, release = (
+        ("heap_make", "heap_zero(i64 %size)", "heap_resize", "heap_release") if own else
+        ("malloc", "calloc(i64 1, i64 %size)", "realloc", "free")
+    )
     text = DECLARED + ("" if own else C_HEAP) + SHARED + (COUNTED if counted else PLAIN)
-    return text.replace("EXPORT ", public(target)).replace("MAKE", make).replace("RESIZE", resize).replace("RELEASE", release)
+    return text.replace("EXPORT ", public(target)).replace("MAKE_ZERO", make_zero).replace("MAKE", make).replace("RESIZE", resize).replace("RELEASE", release)
