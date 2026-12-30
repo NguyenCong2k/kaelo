@@ -15,7 +15,6 @@ from sema.common import VarInfo
 from core.templates import KNOWN
 from core.types import parse_fn_ptr_type
 from sema.facts.operations import changes_receiver
-from sema.forms.params import POINTED
 from sema.owners.places import is_place, owner, written
 from sema.forms.rewrite import has_call
 
@@ -148,7 +147,7 @@ class _ClosureMixin:
                        suggested_fix="pass the closure directly to a function, or give the value as a parameter")
         key = (self.current_module, _content(closure), typ)
         if key not in self._lifts:
-            self._lifts[key] = name = f"{POINTED}{len(self._lifts)}"
+            self._lifts[key] = name = f"__fn{len(self._lifts)}"
             body = closure.body if closure.is_block else (self._new(e, ExprStmt, expr=closure.body) if ret == "void"
                                                           else self._new(e, ReturnStmt, value=closure.body),)
             self._add_function(self.current_module, self._new(

@@ -22,7 +22,7 @@ def check_program(program, extra_attributes: set[str] | None = None, memory=None
         except MoreValues as found:
             more.append(found.args)
             continue
-        if wrong and memory:
+        if memory and (wrong or memory.outdated(typed)):
             memory = None
             continue
         return typed, wrong

@@ -2711,3 +2711,23 @@ fn t0() -> int { let d = D { id: 3 }
  put(mut g, d)
  hand_on(mut g, d)
  g.n + d.id - made[0].id }
+#a_type_parameter_stands_for_the_type_it_gets = 16
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+struct Eye { n: int
+ fn see(x: D) -> int { self.n + x.id } }
+struct Bin { n: int
+ fn see(x: D) -> int { let all = [x]
+  self.n + all[0].id } }
+fn inner[T](s: T, d: D) -> int { s.see(d) }
+fn outer[T](s: T, d: D) -> int { inner(s, d) }
+fn t0() -> int { let d = D { id: 3 }
+ let a = outer(Eye { n: 1 }, d) + d.id
+ a + outer(Bin { n: 6 }, d) }
+#an_owner_and_a_view_of_it_in_one_call = 10
+fn keep(o: [int], v: Slice[int]) -> [int] { var k = o
+ k.push(v[0])
+ k }
+fn t0() -> int { let b = [1, 2]
+ let k = keep(b, b)
+ k[2] + b[1] + k.len + 4 }

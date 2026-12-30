@@ -15,13 +15,11 @@ from core.diagnostics import ErrorCode
 from syntax.display import readable
 from core.types import args_of, is_a, is_fn_ptr_type, is_ptr, list_elem, made, own_elem, parse_fn_ptr_type, slice_elem, type_node, vec_elem
 from sema.common import is_borrow_type, ARENA_TYPE, NUMBER_METHODS, _Abort
-from sema.facts.operations import ASKED
 from sema.owners.places import field_path, owner, paths_conflict
 from sema.forms.adapt import UNKNOWN
 from sema.names.namespace import ResolutionError
 from sema.forms.functions import FILES
 from sema.forms.methods import kind_of
-from sema.forms.params import READ
 from sema.forms.closures import CLOSURE
 from sema.forms.rewrite import is_place
 
@@ -66,8 +64,6 @@ class _CallsMixin:
                             scopes, inout_root_prefix=None, read_roots=(), to_c=False):
         inout_roots: list[tuple[int, Any, str]] = []
         readonly_roots: list[tuple[int, Any, str]] = list(read_roots)
-        consumed = set()
-        views = []
         if inout_root_prefix is not None:
             inout_roots.append(inout_root_prefix)
         if len(args) != len(param_types):
@@ -120,20 +116,11 @@ class _CallsMixin:
                     self.error(ErrorCode.E204_TYPE_MISMATCH,
                                f"this parameter takes {ptype}, got {t}", arg,
                                suggested_fix=self._conversion(arg, t, ptype) or self._how_to_call(fn_name))
-                if pmode == READ:
+                if not pmode and self.owns(ptype):
                     self._name_owner(arg, ptype, scopes)
                 # A copied value is computed before the call; only a view or a move can alias.
                 for rdecl, rname in self._roots_in_expr(arg, scopes) if is_borrow_type(ptype) or self.owns(ptype) else ():
                     readonly_roots.append((rdecl, arg, rname))
-                    if slice_elem(ptype) is not None:
-                        views.append((rdecl, arg, rname))
-                if pmode != READ and self.owns(ptype) and isinstance(arg, Var) and arg.node_id in self.tf.resolved:
-                    consumed.add(self.tf.resolved[arg.node_id])
-        for decl, node, name in views:
-            if any(self._alias_conflict(d, decl) for d in consumed):
-                self.error(ErrorCode.E201_ALIAS_VIOLATION,
-                           f"cannot pass view '{name}' together with its moved owner", node,
-                           suggested_fix="read the view before moving its owner")
         for rdecl, rnode, rname in readonly_roots:
             conflict = False
             for d, place, _ in inout_roots:
@@ -454,7 +441,7 @@ class _CallsMixin:
                 return self._replace(e, loop, scopes, in_old)
             return self._replace(e, self._new(e, MethodCall, obj=self._numbers_of(e.obj, scopes), name=e.name, args=e.args), scopes, in_old)
         self._default_tells(e, scopes)
-        if e.name in ASKED:
+        if e.name in ("__or", "is_some", "is_none", "is_ok", "is_err", "map_err", "ok", "and_then"):
             if expected is None and e.name == "__or" and isinstance(e.obj, Call) and e.obj.name == "json::read":
                 expected = self._kept_type(self.check_expr(e.args[0], scopes))
             asked = self._may_fail(e.obj, scopes, expected if e.name == "__or" else None)
@@ -522,7 +509,8 @@ class _CallsMixin:
                 self._res_err(exc, e)
             entry = self.entries[sym.canonical]
             mode = entry["self_mode"]
-            if mode == READ and not is_place(e.obj):
+            owned = not mode and self.owns(obj_t)
+            if owned and not is_place(e.obj):
                 return self._on_named_receiver(e, scopes, in_old)
             args = self._arranged(e.args, entry["ast"].params[1:], e, entry)
             if args is not e.args:
@@ -558,7 +546,7 @@ class _CallsMixin:
                                      entry["param_modes"][1:], scopes,
                                      inout_root_prefix=inout_prefix,
                                      read_roots=[(d, e.obj, n) for d, n in self._roots_in_expr(e.obj, scopes)]
-                                     if mode == READ else ())
+                                     if owned else ())
             self.tf.method_calls[e.node_id] = {
                 "callee": sym.canonical, "self_mode": mode, "receiver_type": obj_t,
             }

@@ -548,7 +548,7 @@ class _AdaptMixin:
         return self._let(frame, e, typ, scopes)
 
     def _name_owner(self, e, typ, scopes):
-        """The callee only reads this owner: a value made on the spot gets a name, so it is freed here."""
+        """The callee may only read this owner: a value made on the spot gets a name, so it is freed here unless the callee keeps it."""
         if not is_place(self._final(e)):
             owner = self._name_temporary(e, typ, scopes)
             if owner is not None:

@@ -28,10 +28,10 @@ from core.types import (
 )
 from sema.names.instances import _NotYet
 from syntax.patterns import PRESENT
-from sema.forms.params import OPERATORS, READ
 
 
 WRAPPING = ("+%", "-%", "*%", "<<")
+OPERATORS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem"}  # methods that a struct may have
 EMPTY = {f"{type_node(typ).head}::{op}": typ for typ in UNKNOWN for op in ("new", "with_capacity")}
 
 
@@ -299,15 +299,6 @@ class ExpressionsMixin:
         self._outer(tree, see, scopes)
         return found[0] if found else None
 
-    def _only_looks(self, e: Match, typ) -> bool:
-        """The arms only read the parts of an owned value that has a name, or that a map holds, so it stays where it is."""
-        value = self._final(e.scrutinee)
-        in_map = self.tf.builtin_calls.get(value.node_id, {}).get("kind") == "lib_get"
-        if not self.owns(typ) or not is_place(value.obj if in_map else value):
-            return False
-        probe = replace(e, scrutinee=Var(span=e.span, node_id=0, name="__matched"))
-        return not self.read_params.keeps_part(probe, self.current_module, self._receivers(self.entries[self.tf.canonical_name]))
-
     def _check_match(self, e: Match, scopes, expected=None, in_old=False) -> str:
         if any(a.pattern.variant in (PRESENT, "None") or a.pattern.kind == "fail" for a in e.arms):
             asked = self._may_fail(e.scrutinee, scopes, expected)
@@ -416,7 +407,7 @@ class ExpressionsMixin:
                            suggested_fix=("add an arm for each, or "
                                           "'_ => ...' for all others"))
         self.tf.match_info[e.node_id] = {
-            "enum": scr_t, "result_type": result_type or "void", "borrow": self._only_looks(e, scr_t),
+            "enum": scr_t, "result_type": result_type or "void",
             "arms": arms_info, "has_wildcard": has_wildcard,
         }
         if borrows:
@@ -621,7 +612,7 @@ class ExpressionsMixin:
                         exp_params, exp_ret = parsed
                         got_ret = entry["return_type"] if entry["return_type"] is not None else "void"
                         if tuple(entry["param_types"]) == exp_params and got_ret == exp_ret:
-                            if READ in entry["param_modes"]:  # a call through a pointer gives every argument away
+                            if any(map(self.owns, exp_params)) and e.name not in self._lifts.values():  # a call through a pointer gives every argument away
                                 return self._pointer_to(e, expected, scopes)
                             self.tf.fn_ptr_calls[e.node_id] = {
                                 "kind": "fn_ref", "canonical": fsym.canonical,

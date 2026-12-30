@@ -8,7 +8,7 @@ from core.layout import PRIMITIVES
 from core.tree import Binary, Call, Cast, Compare, Field, Index, InOutArg, Lit, MethodCall, TupleIndex, Unary, Var, walk
 from codegen.library import read
 from sema.common import may_leave
-from sema.forms.params import READ
+from sema.owners.keeps import READ
 from core.c_abi import c_ext
 from core.types import made, slice_elem
 from .numbers import lower_number

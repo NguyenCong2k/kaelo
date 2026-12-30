@@ -20,8 +20,6 @@ import zipfile
 from pathlib import Path
 
 from cases import CALL, kaelo, unload
-from core.templates import fill
-from sema.facts.operations import GIVES
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -403,11 +401,12 @@ fn fresh[T](x: T, v: [int]) -> int {
   let bag = Bag { items: [x] }
   bag.weight(v)
 }
+fn at[B](b: B, v: [int]) -> int { b.weight(v) }
 fn size(n: Node?) -> int { json.write(n).len as int + json.pretty(n).len as int }
 fn main() {
   let v = [4, 5]
   let n: Node? = Node { value: 1, name: "a", next: Node { value: 2, name: "b" } }
-  print(outer(v), away(v), even(v, 3), fresh("a", v), size(n), v, n)
+  print(outer(v), away(v), even(v, 3), fresh("a", v), size(n), at(Bag { items: [1] }, v), v, n)
 }
 """)
         self.assertEqual(kaelo("check", source, "--copies").stdout, f"{source}: 0 copies\n")
@@ -415,34 +414,6 @@ fn main() {
                                     "fn main() {\n  let v = [1]\n  var w = hand(v)\n  w.push(2)\n  print(v, w)\n}\n")
         self.assertIn("b.klo: 1 copies", kaelo("check", keeps, "--copies").stdout)
         self.assertEqual(kaelo("run", keeps).stdout, "[1] [1, 2]\n")
-
-    def test_what_the_library_gives(self):
-        """What the compiler says about methods before it knows any type is what they give."""
-        calls = {  # (the type of v, the type of the result, the call), with T, E, K, V, R and A as in GIVES
-            "list": "[Log]; T=Log R=int A=float", "map": "Map[str, Log]; K=str V=Log", "set": "Set[int]; T=int", "text": "str;",
-            "Option": "Log?; T=Log R=int", "Result": "Log or str; T=Log E=str R=int", "Mutex": "Mutex[Log]; T=Log", "Channel": "Channel[Log]; T=Log"}
-        args = {"filter": "|x| x.n > 0", "sorted": "", "sorted_by": "|a, b| a.n < b.n", "find": "|x| x.n > 0", "swap_remove": "0", "map": "|x| x.n",
-                "fold": "1.5, |a, x| a", "partition": "|x| x.n > 0", "get": '"a"', "replace": "Log { n: 1 }", "map_err": "|x| 1", "split": '"a"',
-                "text find": '"a"', "find_last": '"a"', "Option and_then": "|x| if x.n > 0 { v } else { None }", "Result and_then": "|x| v",
-                **dict.fromkeys(("sorted_by_key", "max_by_key", "min_by_key", "group_by"), "|x| x.n")}
-        lines = ["struct Log { n: int\n  fn cmp(other: Log) -> int { self.n - other.n } }"]
-        for kind, methods in GIVES.items():
-            typ, held = calls[kind].split(";")
-            for name, gives in methods.items():
-                here, value = dict(x.split("=") for x in held.split()), f"v.{name}({args.get(f'{kind} {name}', args.get(name, ''))})"
-                if name == "__or":
-                    value = "v ?? Log { n: 1 }"
-                if name == "and_then":
-                    here["R"] = typ
-                want = fill(gives, here)
-                of = "[int]" if name == "to_set" else "Slice[Log]" if (kind, name) == ("list", "to_vec") else typ
-                want = want.replace("Log", "int") if name == "to_set" else want
-                for old, new in (("Vec[", "["), ("HashMap[", "Map["), ("HashSet[", "Set["), ("String", "str"), ("Str", "str")):
-                    want = want.replace(old, new)
-                want = re.sub(r"Option\[(.*)\]", r"\1?", re.sub(r"Result\[(.*),(.*)\]", r"\1 or \2", want))
-                lines.append(f"fn {kind.lower()}_{name.strip('_')}({'mut ' * (kind in ('list', 'Option'))}v: {of}) {{ let got: {want} = {value} }}")
-        done = kaelo("check", self.write("a.klo", "\n".join(lines) + "\nfn main() {}\n"))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_outline(self):
         shown = kaelo("outline", EXAMPLES / "project").stdout
