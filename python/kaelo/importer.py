@@ -60,7 +60,8 @@ def built(source: Path, project: Path) -> Path:
     new.mkdir(parents=True)
     if not (cache / ".gitignore").exists():
         (cache / ".gitignore").write_text("*\n", encoding="utf-8")
-    command = [sys.executable, "-B", str(COMPILER / "kaelo.py"), "build", str(source), "-o", str(new / f"{source.stem}.dll"), "--bindgen=py", "--no-heap-stats"]
+    ext = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+    command = [sys.executable, "-B", str(COMPILER / "kaelo.py"), "build", str(source), "-o", str(new / f"{source.stem}{ext}"), "--bindgen=py", "--no-heap-stats"]
     done = subprocess.run([*command, "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     if done.returncode:
         shutil.rmtree(new, ignore_errors=True)

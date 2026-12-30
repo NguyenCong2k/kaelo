@@ -513,6 +513,7 @@ fn main() { print(a.sum(), a.sum(1), a.Q {}.name) }
                 done = subprocess.run(how, capture_output=True, text=True, cwd=self.tmp, env={**env, "PATH": path})
                 self.assertEqual(done.stdout.split(), ["no", "false", "true"], (how, path, done.stderr))
 
+    @unittest.skipUnless(os.name == "nt", "elsewhere a quote is a part of the name, and ':' divides")
     def test_folders_in_quotes(self):
         """PATH may hold `"C:\\a;b"`: the quotes are no part of the name, and the ';' between them divides nothing."""
         source = self.write("q.klo", 'fn main() { print(match proc.run("beside", []) { done => done.text.trim().clone(), fail why => "no" }) }\n')
@@ -567,7 +568,8 @@ fn main() { print(a.sum(), a.sum(1), a.Q {}.name) }
         for name, call, why, line in (("a", "add(-5, 1)", "require", 2), ("b", "add(2147483640, 100)", "does not fit", 3), ("c", "read(9)", "out of bounds", 7)):
             source = self.write(name + ".klo", body + f"fn main() {{ print({call}) }}\n")
             exe, _ = self.build(source, name + ".exe", "--debug")
-            self.assertGreater(exe.with_suffix(".pdb").stat().st_size, 0)
+            if os.name == "nt":  # elsewhere the program itself holds what a debugger reads
+                self.assertGreater(exe.with_suffix(".pdb").stat().st_size, 0)
             done = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn(why, done.stderr)
@@ -655,7 +657,8 @@ class Tests(ToolTest):
             ("adds_the_fee_of_every_product", "reads_a_count", "both_ends", "a_count_below_zero_is_refused", "more_costs_more"), "PASS"))
         built = kaelo("build", "--project", self.tmp / "p" / "kaelo.toml")
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        self.assertTrue(list(self.tmp.rglob("*.dll")) and list((self.tmp / "p" / "generated").glob("*.py")))
+        library = {"win32": "*.dll", "darwin": "*.dylib"}.get(sys.platform, "*.so")
+        self.assertTrue(list(self.tmp.rglob(library)) and list((self.tmp / "p" / "generated").glob("*.py")))
         test = self.tmp / "p" / "tests" / "billing_test.klo"
         test.write_text(test.read_text(encoding="utf-8").replace("135 + 20", "1"), encoding="utf-8")
         self.assertNotEqual(kaelo("build", "--project", self.tmp / "p" / "kaelo.toml").returncode, 0)  # test_before_release
@@ -1087,7 +1090,7 @@ print(importlib.reload(quick).next(1), libraries())
         code = f"import os, sys; os.environ.update(PATH='', ProgramFiles='nowhere'); sys.path.insert(0, {str(ROOT)!r}); from tools.cli import main; main()"
         ran = subprocess.run([sys.executable, "-B", "-c", code, "build", self.write("a.klo", "fn main() { print(1) }")], capture_output=True, text=True, timeout=100)
         self.assertIn("there is no clang on this computer", ran.stdout + ran.stderr)
-        self.assertIn("winget install LLVM.LLVM", ran.stdout + ran.stderr)
+        self.assertIn("winget install LLVM.LLVM" if os.name == "nt" else "install LLVM 22", ran.stdout + ran.stderr)
 
     def test_a_handle_kept_by_the_caller(self):
         lib = self.load(self.build(EXAMPLES / "solver.klo", "s.dll")[0])
@@ -1320,12 +1323,12 @@ fn main() { print(a.made().p.x, b.made().p.y, a.k_of(b.Same { k: 4 }), b.k_of(a.
 
     def test_the_same_c_name_in_two_files(self):
         """What one file declares of C says nothing about the functions of another."""
-        self.write("other.klo", """extern "C" { fn labs(x: i32) -> i32 }
-pub fn far(x: i32) -> i32 uses ffi { labs(x) }
+        self.write("other.klo", """extern "C" { fn llabs(x: int) -> int }
+pub fn far(x: int) -> int uses ffi { llabs(x) }
 """)
         source = self.write("main.klo", """import "other.klo"
-fn labs(x: int) -> int { x * 100 }
-fn main() { print(labs(-3), other.far(-3)) }
+fn llabs(x: int) -> int { x * 100 }
+fn main() { print(llabs(-3), other.far(-3)) }
 """)
         for how in ([], ["--interp"]):
             self.assertEqual(kaelo("run", source, *how).stdout, "-300 3\n")
@@ -1441,7 +1444,7 @@ pub fn save(x: int) -> bool uses fs { fs.write_file("a.txt", f"{x}") == 0 }
         self.write("ext/plugin.py", f"open({str(self.tmp / 'ran')!r}, 'w')\n")
         source = self.write("p.klo", "pub fn one() -> int { 1 }\n")
         for says, why in (('[extensions.own]\npath = "ext"\n', "cannot bring an extension"), ("[extensions.own]\nenabled = true\n", "there is no extension 'own'"),
-                          ('[build]\nout_dir = "../out"\n', "outside of the project"), ('[bindgen]\ntargets = ["py"]\nout_dir = "C:/out"\n', "outside of the project")):
+                          ('[build]\nout_dir = "../out"\n', "outside of the project"), (f'[bindgen]\ntargets = ["py"]\nout_dir = "{(self.tmp.parent / "out").as_posix()}"\n', "outside of the project")):
             self.write("kaelo.toml", '[project]\nname = "p"\nentry = "p.klo"\n' + says)
             for command in ("check", "build", "test"):
                 self.assertIn(why, self.json(command, source, ok=False)["diagnostics"][0]["message"])

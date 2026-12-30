@@ -14,6 +14,7 @@ tests/programs/*.klo: whole programs; the comment lines at the top are what they
 from __future__ import annotations
 
 import ctypes
+import os
 import re
 import shutil
 import subprocess
@@ -145,13 +146,15 @@ def run_sanitized(cases, how) -> list[str]:
         if built.returncode:
             return [f"not built: {built.stdout}{built.stderr}"]
 
-        def run(numbers):
-            return subprocess.run([str(program), *map(str, numbers)], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, cwd=tmp)
+        def run(numbers, **env):
+            return subprocess.run([str(program), *map(str, numbers)], capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, cwd=tmp,
+                                  env={**os.environ, **env})
         values = [i for i, c in enumerate(cases) if c.kind == "="]
         if run(values).returncode:  # which one is it?
             wrong += [f"{cases[i].name}: {done.stderr[:3000]}" for i in values if (done := run([i])).returncode]
         for i, c in enumerate(cases):
-            if c.kind == "stops" and ((done := run([i])).returncode not in (0, 101) or "Sanitizer" in done.stderr or "runtime error" in done.stderr or not done.returncode):
+            # A program that stops itself frees nothing any more, and only on Linux the checks would call that a leak.
+            if c.kind == "stops" and ((done := run([i], ASAN_OPTIONS="detect_leaks=0")).returncode not in (0, 101) or "Sanitizer" in done.stderr or "runtime error" in done.stderr or not done.returncode):
                 wrong.append(f"{c.name}: code {done.returncode} {done.stderr[:3000]}")
     return wrong
 
