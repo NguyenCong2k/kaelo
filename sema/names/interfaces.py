@@ -17,7 +17,7 @@ def value_of_interface(face, users) -> dict[str, tuple]:
     for m in face.methods:
         own, *rest = m.params
         given = ", ".join("mut " * (p.mode == "inout") + p.name for p in rest)
-        arms = " ".join(f"{raw}(x) => x.{m.name}({given})" for raw, _ in users)
+        arms = " ".join(f"{raw}(__held0) => __held0.{m.name}({given})" for raw, _ in users)  # a parameter may have any other name
         text = f"{{ match {'mut ' * (own.mode == 'inout')}self {{ {arms} }} }}" if users else '{ panic("no value has this type") }'
         reader = Parser(tokenize(text, face.span.file), library=True)
         reader.next_id = max(x.node_id for x in walk(m))  # the parameters keep theirs

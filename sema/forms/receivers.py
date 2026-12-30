@@ -2,26 +2,30 @@
 
 Which parameters a function keeps has to be known before its body is checked, and `l.push(x)` keeps x if `l` is a list, but
 perhaps not if it is a struct with a `push` of its own. What is written says which one it is: the types of the parameters, of
-the fields and of the variables. Where it does not say so, the answer is None, and then every `push` there is counts.
+the fields and of the variables, and what functions and methods give. Where it does not say so, the answer is None, and then
+every `push` there is counts.
 """
 from __future__ import annotations
 
 from dataclasses import replace
 
-from core.templates import KNOWN, fill, known
+from core.templates import KNOWN
 from core.tree import (
-    Call, ClosureExpr, EnumDecl, Field, ForStmt, Function, IfExpr, Index, InOutArg, LetStmt, LockStmt, Match, MethodCall, Node, ParallelForStmt,
-    PatternBind, RangeExpr, StructDecl, StructLit, TupleIndex, TupleLetStmt, Var, children,
+    Call, ClosureExpr, EnumDecl, Field, ForStmt, Function, IfExpr, Index, InOutArg, LetStmt, Lit, LockStmt, Match, MatchPattern, MethodCall, Node, ParallelForStmt,
+    PatternBind, RangeExpr, ReturnStmt, BreakStmt, ContinueStmt, StructDecl, StructLit, TupleIndex, TupleLit, TupleLetStmt, Var, children,
 )
-from core.types import ARITY, args_of, element, is_a, is_fn_ptr_type, list_elem, split_tuple_types, type_node
-from sema.names.namespace import BUILT_IN, STD_TYPES, ResolutionError
+from core.types import ARITY, args_of, element, is_a, is_fn_ptr_type, list_elem, made, type_node
+from sema.facts.operations import ASKED, GIVES
+from sema.names.namespace import BOX, BUILT_IN, STD_TYPES, ResolutionError
+from syntax.patterns import PRESENT
 
 LIBRARY = ("", "")  # the owner of what lists, tables, texts and the like can do
-UNSAID = "?"  # stands for a type parameter
+UNSAID = "?"  # a type, or a part of one, that nothing says
+KINDS = {"Vec": "list", "Slice": "list", "Array": "list", "HashMap": "map", "HashSet": "set"}
 
 
 class Receivers:
-    """The variables of one function. A type is (the module where it is written, its text)."""
+    """The variables of one function. Every type here is a text that means the same in every module: `Vec[$u1::Log]`."""
 
     def __init__(self, ns, module: str, fn: Function, own: str | None):
         self.ns, self.module, self.fn, self.own = ns, module, fn, own  # own: the type of `self`
@@ -32,50 +36,72 @@ class Receivers:
         return self._declared(self._type(expr))[0]
 
     # ---- types ----
-    def _declared(self, typ):
-        """The owner, and the declaration if there is one."""
-        if typ is None:
-            return None, None
-        module, text = typ
+    def _here(self, module, text, given=None) -> str:
+        """What module `module` means by `text`; `given` says what its type parameters stand for."""
         if text.startswith(KNOWN):
             text = text.removeprefix(KNOWN)
-            symbol = self.ns.type_symbols.get(text)
-            if symbol is not None:
-                return (symbol.module_id, symbol.made[0] if symbol.made else symbol.raw), symbol.node
-        if is_fn_ptr_type(text) or split_tuple_types(text):
-            return LIBRARY, None
+            symbol = None if is_a(text, *ARITY) else self.ns.type_symbols.get(text)
+            if symbol is None:
+                return made(type_node(text).head, *(self._here(module, KNOWN + a) for a in args_of(text))) if args_of(text) else text
+            name, args = symbol.made or (symbol.raw, ())
+            return self._named(symbol.module_id, name, [self._here(module, KNOWN + a) for a in args])
+        if is_fn_ptr_type(text):
+            return text
+        if given and text in given:
+            return given[text]
         try:
             head = type_node(text).head
         except ValueError:  # reported where the type is resolved
-            return None, None
-        if head in ARITY or head in BUILT_IN:
-            return LIBRARY, None
+            return UNSAID
+        args = [self._here(module, a, given) for a in args_of(text)]
+        if head == "tuple" or head in ARITY or head in BUILT_IN:
+            return made(head, *args) if args else head
         alias, _, raw = head.rpartition("::")
         target = self.ns.module_of(module, alias)
         if target is None:
-            return None, None
-        if raw in STD_TYPES and not alias and not self.ns._names_type(target, raw):
+            return UNSAID
+        if raw == BOX or raw in STD_TYPES and not alias and not self.ns._names_type(target, raw):
             target = "$std"
         if (target, raw) in self.ns.aliases:
-            return self._declared((target, self.ns.aliases[target, raw]))
-        symbol = self.ns.types_by_module[target].get(raw)
-        node = symbol.node if symbol is not None else self.ns.unit_by_id[target].program.generics.declared.get(raw)
-        return ((target, raw), node) if node is not None and not isinstance(node, Function) else (None, None)
+            return self._here(target, self.ns.aliases[target, raw])
+        return self._named(target, raw, args) if self.ns._names_type(target, raw) or (target, raw) in self.ns.interfaces else UNSAID
+
+    def _named(self, module, name, args) -> str:
+        if name == BOX:  # methods look through it
+            return args[0] if args else UNSAID
+        full = f"{self.ns.tag(module)}::{name}"
+        return made(full, *args) if args else full
+
+    def _declared(self, typ):
+        """The owner of the methods, the declaration if there is one, and what its type parameters stand for."""
+        head = type_node(typ or UNSAID).head
+        if head == "tuple" or head in ARITY or head in BUILT_IN or is_fn_ptr_type(head):
+            return LIBRARY, None, {}
+        alias, _, raw = head.rpartition("::")
+        if not alias:
+            return None, None, {}
+        module = self.ns.module_of(self.module, alias)
+        symbol = self.ns.types_by_module[module].get(raw)
+        if symbol is not None:
+            return (module, raw), symbol.node, {}
+        templates = self.ns.unit_by_id[module].program.generics
+        decl = templates.declared.get(raw) if templates else None
+        return (module, raw), decl, self._open(decl.type_params, args_of(typ)) if decl else {}
 
     @staticmethod
-    def _parts(typ) -> tuple:
-        """What stands in the brackets of a type of the library, or in a tuple."""
-        if typ is None:
-            return ()
-        module, text = typ
-        if text.startswith(KNOWN):
-            text = known(text.removeprefix(KNOWN))  # each part can be named everywhere by itself
-        parts = split_tuple_types(text) or (args_of(text) if is_a(text, *ARITY) else ())
-        return tuple((module, p) for p in parts)
+    def _open(type_params, args=()) -> dict:
+        """What type parameters stand for: these types as far as they are given."""
+        return {name: args[i] if i < len(args) else UNSAID for i, (name, _) in enumerate(type_params)}
 
-    def _item(self, typ):
-        """What `for x in v` and `v[0]` give."""
-        return self._parts(typ)[0] if typ and list_elem(typ[1].removeprefix(KNOWN)) else None
+    def _learn(self, pattern, typ, given):
+        """`typ` stands where a declaration says `pattern`: find out what the type parameters in it are."""
+        if typ in (None, UNSAID) or not given:
+            return
+        if pattern in given:
+            given[pattern] = typ if given[pattern] == UNSAID else given[pattern]
+        elif type_node(pattern).head == type_node(typ).head or list_elem(pattern) and list_elem(typ):
+            for part, found in zip(args_of(pattern), args_of(typ)):
+                self._learn(part, found, given)
 
     # ---- values ----
     def _type(self, e):
@@ -83,70 +109,149 @@ class Receivers:
             return self._type(e.expr)
         if isinstance(e, Var):
             return self.seen.get(e.node_id)
+        if isinstance(e, Lit):
+            return "String" if isinstance(e.value, str) else None
         if isinstance(e, StructLit):
-            return self.module, e.name
+            return self._made_of(self._here(self.module, e.name), [(f.name, f.value) for f in e.fields])
         if isinstance(e, Field):
-            owner, decl = self._declared(self._type(e.obj))
+            owner, decl, given = self._declared(self._type(e.obj))
             field = next((f.type for f in decl.fields if f.name == e.name), None) if isinstance(decl, StructDecl) else None
-            return field and (owner[0], self._unsaid(field, decl.type_params))
+            return field and self._here(owner[0], field, given)
+        if isinstance(e, TupleLit):
+            return made("tuple", *(self._type(x) or UNSAID for x in e.items))
         if isinstance(e, TupleIndex):
-            parts = self._parts(self._type(e.obj))
+            parts = args_of(self._type(e.obj) or UNSAID)
             return parts[e.index] if e.index < len(parts) else None
         if isinstance(e, Index):
             typ = self._type(e.obj)
-            if isinstance(e.index, RangeExpr):
-                return typ
-            return self._parts(typ)[-1] if typ and is_a(typ[1].removeprefix(KNOWN), "HashMap") else self._item(typ)
+            return typ if isinstance(e.index, RangeExpr) else args_of(typ)[-1] if is_a(typ, "HashMap") else list_elem(typ)
         if isinstance(e, MethodCall):
             return self._answer(e)
         if isinstance(e, Call):
             return self._given(e)
+        if isinstance(e, IfExpr):
+            return self._one_of([e.then_expr, e.else_expr])
+        if isinstance(e, Match):
+            leave = (ReturnStmt, BreakStmt, ContinueStmt)
+            return self._one_of([a.body for a in e.arms if not (isinstance(a.body, tuple) and a.body and isinstance(a.body[-1], leave))])
         return None
+
+    def _one_of(self, values):
+        """The type of a choice, if all of them have the same."""
+        types = {self._type(x) for x in values}
+        return types.pop() if len(types) == 1 else None
+
+    def _made_of(self, typ, parts):
+        """A type whose value is made of these parts: (field or place, value)."""
+        owner, decl, given = self._declared(typ)
+        if given and isinstance(decl, StructDecl):
+            fields = {f.name: f.type for f in decl.fields}
+            for name, value in parts:
+                if name in fields:
+                    self._learn(fields[name], self._type(value), given)
+            return self._named(*owner, list(given.values()))
+        return typ
 
     def _answer(self, e: MethodCall):
         """What a method gives."""
-        typ = self._type(e.obj)
-        owner, _decl = self._declared(typ)
-        if owner not in (None, LIBRARY):
-            module, name = owner
-            templates, symbol = self.ns.unit_by_id[module].program.generics, self.ns.types_by_module[module].get(name)
-            if symbol is not None:
-                own = self.ns.methods_by_type.get(symbol.canonical, {}).get(e.name)
-                fn, type_params = own and own.node, ()
-            else:
-                own = templates.methods.get(name)
-                fn, type_params = next((m for m in own.methods if m.name == e.name), None) if own else None, templates.declared[name].type_params
-            if fn is not None:
-                return fn.return_type and (module, self._unsaid(fn.return_type, type_params))
-        return typ if e.name == "clone" else None
+        typ = self._asked(e.obj) if e.name in ASKED else self._type(e.obj)
+        owner, decl, given = self._declared(typ)
+        if owner is None:
+            return None
+        if owner == LIBRARY:
+            return self._of_library(e, typ)
+        module, name = owner
+        symbol = self.ns.types_by_module[module].get(name)
+        if symbol is not None:
+            own = self.ns.methods_by_type.get(symbol.canonical, {}).get(e.name)
+            fn = own and own.node
+        else:
+            templates = self.ns.unit_by_id[module].program.generics
+            impl = templates.methods.get(name) if templates else None
+            fn = next((m for m in impl.methods if m.name == e.name), None) if impl else None
+        if fn is None:
+            return typ if e.name == "clone" else None
+        return self._result(fn, module, {**given, **self._open(fn.type_params)}, fn.params[1:], e.args)
+
+    def _result(self, fn, module, given, params, args):
+        """What a function gives for these arguments."""
+        for p, a in zip(params, args):
+            self._learn(p.type, self._type(a), given)
+        return fn.return_type and self._here(module, fn.return_type, given)
+
+    def _of_library(self, e, typ):
+        """What a method of a list, a map, a text ... gives: the library says it, or the table of what the compiler does itself."""
+        if e.name == "clone":
+            return typ
+        head = type_node(typ).head
+        kind = KINDS.get(head, "text" if head in ("String", "Str") else head)
+        found = GIVES.get(kind, {}).get(e.name)
+        if found:
+            last = e.args[-1] if e.args else None
+            given = {**dict(zip("KV" if kind == "map" else "TE", args_of(typ))),
+                     "R": isinstance(last, ClosureExpr) and self._type(last.body) or UNSAID, "A": e.args and self._type(e.args[0]) or UNSAID}
+            return self._here(self.module, found, given)
+        fn = self.ns.unit_by_id["$std"].program.generics.declared.get(f"{kind}_{e.name}")
+        if not isinstance(fn, Function):
+            return None
+        given = self._open(fn.type_params)
+        self._learn(fn.params[0].type, typ, given)
+        return self._result(fn, "$std", given, fn.params[1:], e.args)
+
+    def _asked(self, e):
+        """The type of a value where the program asks whether it is there: `v.pop()` stops if there is none, or gives an Option."""
+        typ = self._type(e)
+        if isinstance(e, MethodCall) and e.name == "pop" and typ and self._declared(self._type(e.obj))[0] == LIBRARY:
+            return made("Option", typ)
+        return typ
 
     def _given(self, e: Call):
         """What a call gives."""
-        if e.name in ("__list", "__repeat"):
-            return self.module, f"Vec[{UNSAID}]"
-        if e.name == "__cut":
-            return self._type(e.args[0])
-        head = e.name.partition("::")[0]
-        if is_a(head, "Mutex", "Channel") or head in ("Mutex", "Channel"):
-            return self.module, head if "[" in head else f"{head}[{UNSAID}]"
-        try:
-            found = self.ns.resolve_function(self.module, e.name)
-        except ResolutionError:  # one of the library, a template, or a mistake that is reported later
+        if e.node_id in self.seen:  # of a variable
             return None
-        return found.node.return_type and (found.module_id, found.node.return_type)
-
-    @staticmethod
-    def _unsaid(text, type_params):
-        return fill(text, {name: UNSAID for name, _ in type_params}) if type_params else text
+        first = e.args and self._type(e.args[0]) or UNSAID
+        if e.name == "__fmt":
+            return "String"
+        if e.name == "__map":
+            return made("HashMap", first, e.args and self._type(e.args[1]) or UNSAID)
+        if e.name in ("__list", "__repeat", "Some"):
+            return made("Option" if e.name == "Some" else "Vec", first)
+        if e.name == "__cut":
+            return first
+        if e.name == "__try":
+            return element(self._asked(e.args[0]), "Option", "Result") if e.args else None
+        maker, _, name = e.name.rpartition("::")
+        if maker in BUILT_IN:
+            return maker if name in ("new", "with_capacity", "from_seed") else None
+        if type_node(maker).head in ARITY:
+            head = type_node(maker).head
+            return self._here(self.module, maker) if args_of(maker) else made(head, first if head == "Mutex" else UNSAID, *[UNSAID] * (ARITY[head] - 1))
+        typ = maker and self._here(self.module, maker)
+        owner, decl, given = self._declared(typ)
+        if isinstance(decl, EnumDecl):
+            for pattern, value in zip(next((v.payload for v in decl.variants if v.name == name), ()), e.args):
+                self._learn(pattern, self._type(value), given)
+            return self._named(*owner, list(given.values()))
+        try:
+            template = self.ns.template(self.module, e.name)
+            if template:
+                fn = self.ns.unit_by_id[template[0]].program.generics.declared[template[1]]
+                given = self._open(fn.type_params, [self._here(self.module, t) for t in e.type_args])
+                return self._result(fn, template[0], given, fn.params, e.args) if isinstance(fn, Function) else None
+            found = self.ns.resolve_function(self.module, e.name)
+        except ResolutionError:  # one of the library, or a mistake that is reported later
+            return None
+        return self._result(found.node, found.module_id, {}, (), ())
 
     # ---- variables ----
     @property
     def seen(self) -> dict:
-        """Each use of a variable -> its type. Two variables of one name, in two blocks, are two."""
+        """Each use of a variable, by the id of the node -> its type. Two variables of one name, in two blocks, are two."""
         if self._seen is None:
             self._seen = {}
-            names = {p.name: (self.module, self.own) if p.type == "__SELF__" and self.own else
-                     (self.module, self._unsaid(p.type, self.fn.type_params)) for p in self.fn.params}
+            own = self.own and self._here(self.module, self.own)
+            given = {**self._declared(own)[2], **self._open(self.fn.type_params)}
+            names = {p.name: own if p.type == "__SELF__" else self._here(self.module, p.type, given) for p in self.fn.params}
             self._visit(self.fn.body, names)
         return self._seen
 
@@ -156,9 +261,9 @@ class Receivers:
             for part in x:
                 self._visit(part, names)
                 if isinstance(part, LetStmt):
-                    names[part.name] = (self.module, part.type_ann) if part.type_ann else self._type(part.value)
+                    names[part.name] = self._here(self.module, part.type_ann) if part.type_ann else self._type(part.value)
                 elif isinstance(part, TupleLetStmt):
-                    names.update(self._each(part.names, self._parts(self._type(part.value))))
+                    names.update(self._each(part.names, args_of(self._type(part.value) or UNSAID)))
         elif isinstance(x, Var):
             self._seen[x.node_id] = names.get(x.name)
         elif isinstance(x, (ForStmt, ParallelForStmt, LockStmt)):
@@ -167,16 +272,31 @@ class Receivers:
             self._visit(x.body, {**names, **self._made(x)})
         elif isinstance(x, Match):
             self._visit(x.scrutinee, names)
-            whole = self._type(x.scrutinee)
+            asks = any(a.pattern.variant in (PRESENT, "None") or a.pattern.kind == "fail" for a in x.arms)
+            whole = self._asked(x.scrutinee) if asks else self._type(x.scrutinee)
+            absent = {(a.pattern.variant, i) for a in x.arms for i, b in enumerate(a.pattern.bindings)
+                      if isinstance(b, MatchPattern) and b.variant == "None"}
             for arm in x.arms:
-                self._visit((arm.pattern, arm.body), {**names, **self._matched(arm.pattern, whole)})
+                self._visit((arm.pattern, arm.body), {**names, **self._matched(arm.pattern, whole, absent)})
+        elif isinstance(x, MethodCall):
+            self._visit(x.obj, names)
+            for part in x.args:
+                if isinstance(part, ClosureExpr):
+                    self._visit(part.body, {**names, **self._written(part), **self._taken(x, part)})
+                else:
+                    self._visit(part, names)
+        elif isinstance(x, Call) and x.name == "ffi::with_box_mut" and x.type_args and isinstance(x.args[-1], ClosureExpr):
+            self._visit(x.args[:-1], names)
+            self._visit(x.args[-1].body, {**names, x.args[-1].params[0]: self._here(self.module, x.type_args[0])})
         elif isinstance(x, ClosureExpr):
-            self._visit(x.body, {**names, **self._each(x.params, [t and (self.module, t) for t in x.types])})
+            self._visit(x.body, {**names, **self._written(x)})
         elif isinstance(x, IfExpr):
             self._visit(x.test, names)
             self._visit((*x.then_stmts, x.then_expr), names)
             self._visit((*x.else_stmts, x.else_expr), names)
         elif isinstance(x, Node):
+            if isinstance(x, Call) and x.name in names:
+                self._seen[x.node_id] = None
             for part in children(x):
                 self._visit(part, names)
 
@@ -189,31 +309,58 @@ class Receivers:
         if isinstance(x, ParallelForStmt):
             return {x.var: None}
         if isinstance(x, LockStmt):
-            whole = self._type(x.mutex)
-            return {x.name: self._parts(whole)[0] if whole and element(whole[1].removeprefix(KNOWN), "Mutex") else None}
+            return {x.name: element(self._type(x.mutex), "Mutex")}
         whole = self._type(x.iterable)
+        item = list_elem(whole) or element(whole, "HashSet")
         if x.pair:
-            is_map = whole and is_a(whole[1].removeprefix(KNOWN), "HashMap")
-            return self._each((x.var, x.second), self._parts(whole if is_map else self._item(whole)))
-        return {x.var: self._item(whole)} if x.second is None else {x.var: None, x.second: self._item(whole)}
+            return self._each((x.var, x.second), args_of(whole if is_a(whole, "HashMap") else item or UNSAID))
+        return {x.var: item} if x.second is None else {x.var: None, x.second: item}
 
-    def _matched(self, pattern, whole) -> dict:
-        """The variables of a pattern for a value of the type `whole`."""
+    def _matched(self, pattern, whole, absent=()) -> dict:
+        """The variables of a pattern for a value of the type `whole`. A pattern of an Option or a Result stands for what is there, as in
+        sema/forms/patterns.py. `absent`: (variant, place) of the parts that another arm looks at when they are None."""
         if isinstance(pattern, PatternBind):
             return {pattern.name: whole}
-        found = {pattern.bind_name: whole} if pattern.bind_name else {}
-        for i, bind in enumerate(pattern.bindings):
-            found.update(self._matched(bind, self._payload(pattern, i, whole)))
+        if pattern.kind == "fail":
+            pattern, whole = pattern.bindings[0], args_of(whole)[-1] if is_a(whole, "Result") else None
+            return self._matched(pattern, whole)
+        if is_a(whole, "Option", "Result"):
+            if pattern.variant in (PRESENT, "Some", "Ok", "Err"):
+                part = args_of(whole)[-1 if pattern.variant == "Err" else 0]
+                return self._matched(pattern.bindings[0], part) if pattern.bindings else {}
+            whole = args_of(whole)[0]
+            if pattern.kind != "bind":
+                return self._matched(pattern, whole)
+        if pattern.kind == "bind":
+            return {pattern.bind_name: whole}
+        found = {}
+        for i, (bind, part) in enumerate(zip(pattern.bindings, self._payload(pattern, whole))):
+            there = isinstance(bind, PatternBind) and (pattern.variant, i) in absent and element(part, "Option", "Result")
+            found.update(self._matched(bind, there or part))
         return found
 
-    def _payload(self, pattern, i, whole):
-        owner, decl = self._declared(whole)
-        if isinstance(decl, EnumDecl):
-            variant = next((v for v in decl.variants if v.name == pattern.variant), None)
-            types = dict(zip(variant.names, variant.payload)) if variant and pattern.names else dict(enumerate(variant.payload)) if variant else {}
-            typ = types.get(pattern.names[i] if pattern.names else i)
-            return typ and (owner[0], self._unsaid(typ, decl.type_params))
-        parts = self._parts(whole)
-        if pattern.kind != "tuple":  # Some, Ok or Err
-            i = int(pattern.variant == "Err")
-        return parts[i] if i < len(parts) else None
+    def _payload(self, pattern, whole) -> list:
+        """The types of the parts that a pattern has."""
+        unsaid = [None] * len(pattern.bindings)
+        if pattern.kind == "tuple":
+            parts = args_of(whole or UNSAID)
+            return parts if len(parts) == len(unsaid) else unsaid
+        owner, decl, given = self._declared(whole)
+        variant = next((v for v in decl.variants if v.name == pattern.variant), None) if isinstance(decl, EnumDecl) else None
+        if variant is None:
+            return unsaid
+        types = dict(zip(variant.names if pattern.names else range(len(variant.payload)), variant.payload))
+        parts = [types.get(n) for n in pattern.names or range(len(unsaid))]
+        return [p and self._here(owner[0], p, given) for p in parts]
+
+    def _written(self, closure) -> dict:
+        types = closure.types or [None] * len(closure.params)
+        return {name: self._here(self.module, t) if t else None for name, t in zip(closure.params, types)}
+
+    def _taken(self, e: MethodCall, closure) -> dict:
+        """The variables of a closure that a method of the library calls with what the value holds."""
+        whole = self._asked(e.obj) if e.name in ASKED else self._type(e.obj)
+        if self._declared(whole)[0] != LIBRARY or not args_of(whole):
+            return {}
+        item = args_of(whole)[int(e.name == "map_err")] if e.name != "map_err" or is_a(whole, "Result") else None
+        return dict(zip(closure.params, (self._type(e.args[0]), item) if e.name == "fold" else (item, item)))

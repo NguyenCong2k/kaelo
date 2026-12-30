@@ -15,6 +15,7 @@ from core.diagnostics import ErrorCode
 from syntax.display import readable
 from core.types import args_of, is_a, is_fn_ptr_type, is_ptr, list_elem, made, own_elem, parse_fn_ptr_type, slice_elem, type_node, vec_elem
 from sema.common import is_borrow_type, ARENA_TYPE, NUMBER_METHODS, _Abort
+from sema.facts.operations import ASKED
 from sema.owners.places import field_path, owner, paths_conflict
 from sema.forms.adapt import UNKNOWN
 from sema.names.namespace import ResolutionError
@@ -453,7 +454,7 @@ class _CallsMixin:
                 return self._replace(e, loop, scopes, in_old)
             return self._replace(e, self._new(e, MethodCall, obj=self._numbers_of(e.obj, scopes), name=e.name, args=e.args), scopes, in_old)
         self._default_tells(e, scopes)
-        if e.name in ("__or", "is_some", "is_none", "is_ok", "is_err", "map_err", "ok", "and_then"):
+        if e.name in ASKED:
             if expected is None and e.name == "__or" and isinstance(e.obj, Call) and e.obj.name == "json::read":
                 expected = self._kept_type(self.check_expr(e.args[0], scopes))
             asked = self._may_fail(e.obj, scopes, expected if e.name == "__or" else None)
