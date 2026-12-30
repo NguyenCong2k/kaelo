@@ -19,9 +19,10 @@ from sema.facts.operations import OPTION_READS, TAKES
 READ = "read"  # Param.mode of an owned parameter that the function gives back
 POINTED = "__fn"  # functions made to be pointed to: a call through a pointer gives every argument away
 READING_CALLS = {"__fmt", "split_at", "println", "print", "eprintln", "panic", "__in", "__cut", "__spec",
-                 "max", "min", "abs"}
+                 "max", "min", "abs", "__json_out", "__json_quote"}
 OPERATORS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem"}  # methods that a struct may have
-READING_MODULES = ("io::", "fs::", "proc::", "env::", "str::", "math::", "clock::", "rand::", "secret::", "test::")
+READING_MODULES = ("io::", "fs::", "proc::", "env::", "str::", "math::", "clock::", "rand::", "secret::", "test::", "json::")
+STORES = frozenset("push push_front insert resize fill send replace".split())  # methods of the library that keep what they are given
 
 
 def _uses(node, reads, out):

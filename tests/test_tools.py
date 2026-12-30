@@ -383,6 +383,37 @@ fn main() { var v = [1]
         self.assertIn("a.klo:2", kaelo("check", source, "--copies").stdout)
         self.assertNotEqual(kaelo("check", source, "--no-copies").returncode, 0)
 
+    def test_a_template_only_reads_too(self):
+        """A template that hands its list to another one, or to JSON, copies as little as a function without type parameters."""
+        self.write("far.klo", "pub fn first[T](v: [T]) -> T { v[0] }\n")
+        source = self.write("a.klo", """import "far.klo"
+struct Bag[T] {
+  items: [T]
+  fn weight(other: [int]) -> int { other[0] + self.items.len as int }
+}
+struct Node { value: int, name: str, next: Node? }
+fn inner[T](v: [T]) -> T { v[0] }
+fn outer[T](v: [T]) -> T { inner(v) }
+fn away[T](v: [T]) -> T { far.first(v) }
+fn even[T](v: [T], n: int) -> int { if n == 0 { 0 } else { odd(v, n - 1) } }
+fn odd[T](v: [T], n: int) -> int { if n == 0 { 1 } else { even(v, n - 1) } }
+fn fresh[T](x: T, v: [int]) -> int {
+  let bag = Bag { items: [x] }
+  bag.weight(v)
+}
+fn size(n: Node?) -> int { json.write(n).len as int + json.pretty(n).len as int }
+fn main() {
+  let v = [4, 5]
+  let n: Node? = Node { value: 1, name: "a", next: Node { value: 2, name: "b" } }
+  print(outer(v), away(v), even(v, 3), fresh("a", v), size(n), v, n)
+}
+""")
+        self.assertEqual(kaelo("check", source, "--copies").stdout, f"{source}: 0 copies\n")
+        keeps = self.write("b.klo", "fn keep[T](v: [T]) -> [T] { v }\nfn hand[T](v: [T]) -> [T] { keep(v) }\n"
+                                    "fn main() {\n  let v = [1]\n  var w = hand(v)\n  w.push(2)\n  print(v, w)\n}\n")
+        self.assertIn("b.klo: 1 copies", kaelo("check", keeps, "--copies").stdout)
+        self.assertEqual(kaelo("run", keeps).stdout, "[1] [1, 2]\n")
+
     def test_outline(self):
         shown = kaelo("outline", EXAMPLES / "project").stdout
         self.assertIn("read_count(text: str) -> int or str", shown)
