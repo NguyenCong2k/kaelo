@@ -83,6 +83,7 @@ class _Path(threading.local):
         self.calls = []
         self.site = None
         self.indexed = {}
+        self.conditions = set()
 
 
 class _Crew(Crew):
@@ -115,7 +116,6 @@ class _Trace(Interpreter):
         self.steps, self.total, self.room = deque(), 0, 30000
         self.callers = []
         self.failure = None
-        self.conditions = set()
 
     def reach_out(self, what):
         if what != "sleep":
@@ -155,7 +155,7 @@ class _Trace(Interpreter):
             step = {"seq": self.total, "event": kind, "line": span.line, "depth": self.path.depth, "omitted": True}
             size = len(compact(step)) + 1
         if self.until:
-            while len(self.steps) >= self.limit or size > self.room:
+            while self.steps and (len(self.steps) >= self.limit or size > self.room):
                 self.room += self.steps.popleft()[0]
         elif size > self.room:
             self.room = 0
@@ -238,7 +238,7 @@ class _Trace(Interpreter):
     def eval_expr(self, e, tf, env):
         # Lowering print and list literals introduces blocks with a synthetic true test.
         if isinstance(e, IfExpr) and e.test.span != e.span:
-            self.conditions.add(id(e.test))
+            self.path.conditions.add(id(e.test))
         if isinstance(e, (Call, MethodCall)):
             outer, self.path.site = self.path.site, (tf, e, None)
             try:
@@ -247,7 +247,8 @@ class _Trace(Interpreter):
                 self.path.site = outer
         else:
             value = super().eval_expr(e, tf, env)
-        if id(e) in self.conditions:
+        if id(e) in self.path.conditions:
+            self.path.conditions.discard(id(e))
             self.event("branch", tf, e.span, taken=bool(value))
         if isinstance(e, (Call, MethodCall)):
             for a in e.args:
@@ -265,7 +266,7 @@ class _Trace(Interpreter):
         if loop:
             self.path.loops.append((stmt, count(), -1))
         elif isinstance(stmt, IfStmt):
-            self.conditions.add(id(stmt.test))
+            self.path.conditions.add(id(stmt.test))
         try:
             super().exec_stmt(stmt, tf, env)
         except KaeloDiagnosticError as e:
