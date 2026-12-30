@@ -1047,7 +1047,8 @@ for name in ("wrong", "far", "nowhere"):
     except ImportError as why:
         print(type(why).__name__, str(why).replace(chr(10), " "))
 def libraries():
-    return sum(f.endswith(".dll") for _, _, files in os.walk(".kaelo-cache") for f in files)
+    suffix = ".dll" if sys.platform == "win32" else ".dylib" if sys.platform == "darwin" else ".so"
+    return sum(f.endswith(suffix) for _, _, files in os.walk(".kaelo-cache") for f in files)
 print(libraries())
 importlib.reload(quick)
 print(libraries())
