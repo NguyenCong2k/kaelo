@@ -236,6 +236,10 @@ class _Trace(Interpreter):
             self.event("set", tf, span, [(root.name, env[key])], **element)
 
     def eval_expr(self, e, tf, env):
+        # Claim the marker before a recursive call can evaluate the same test again.
+        condition = id(e) in self.path.conditions
+        if condition:
+            self.path.conditions.remove(id(e))
         # Lowering print and list literals introduces blocks with a synthetic true test.
         if isinstance(e, IfExpr) and e.test.span != e.span:
             self.path.conditions.add(id(e.test))
@@ -247,8 +251,7 @@ class _Trace(Interpreter):
                 self.path.site = outer
         else:
             value = super().eval_expr(e, tf, env)
-        if id(e) in self.path.conditions:
-            self.path.conditions.discard(id(e))
+        if condition:
             self.event("branch", tf, e.span, taken=bool(value))
         if isinstance(e, (Call, MethodCall)):
             for a in e.args:

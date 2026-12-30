@@ -108,6 +108,19 @@ fn walk(n: int) -> int {
         self.assertEqual(writes[-1]["vars"]["a"]["length"], 9)
         self.assertEqual(trace["after"]["a"], writes[-1]["vars"]["a"])
 
+    def test_trace_recursive_condition(self):
+        for branch in ("if flip(n - 1) { return false } return true",
+                       "if flip(n - 1) { false } else { true }"):
+            self.file.write_text("""fn flip(n: int) -> bool {
+  if n <= 0 { return true }
+  """ + branch + """
+}
+fn main() { print(flip(4)) }
+""", encoding="utf-8")
+            trace = json.loads(self.tool("trace", file=str(self.file), fn="main"))
+            steps = [(s["depth"], s["taken"]) for s in trace["steps"] if s["event"] == "branch" and s["line"] == 3]
+            self.assertEqual(steps, [(4, True), (3, False), (2, True), (1, False)])
+
     def test_trace_waiting_branches(self):
         self.file.write_text("""fn send(c: Channel[int], i: int) { c.send(i) }
 fn gather() -> int {
