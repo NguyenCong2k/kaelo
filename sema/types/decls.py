@@ -22,7 +22,8 @@ from core.types import (
     LIVE, args_of, is_a, is_fn_ptr_type, is_owned_type, is_ptr, is_shared, items_of, list_elem, made, parse_fn_ptr_type, slice_elem, split_tuple_types,
     type_node, vec_elem,
 )
-from sema.forms.params import READ, STORES, ReadParams
+from sema.forms.params import READ, ReadParams
+from sema.forms.receivers import Receivers
 from sema.facts.effects import calls, check_uses
 from sema.types.contracts import check_contract_clauses
 from sema.facts.analysis import float_compares
@@ -406,17 +407,19 @@ class _DeclsMixin:
             made = unit.program.generics
             for name, decl in made.declared.items():
                 if isinstance(decl, Function):
-                    yield decl, ("function", self._template_key(unit.unit_id, name)), unit.unit_id
-            for impl in made.methods.values():
+                    yield decl, ("function", self._template_key(unit.unit_id, name)), Receivers(self.ns, unit.unit_id, decl, None)
+            for name, impl in made.methods.items():
                 for fn in impl.methods:
-                    if fn.name not in STORES:  # `v.push(x)` may be that of a list, which keeps x whatever this one does
-                        yield fn, ("method", fn.name), unit.unit_id
+                    yield fn, ("method", ((unit.unit_id, name), fn.name)), Receivers(self.ns, unit.unit_id, fn, name)
 
-    @staticmethod
-    def _read_key(entry):
-        """(function, kind and name by which calls find it, module); every method of one name counts as one."""
-        fn = entry["ast"]
-        return fn, ("method", fn.name) if entry["is_method"] else ("function", entry["canonical"]), entry["module_id"]
+    def _read_key(self, entry):
+        """(function, kind and name by which calls find it, what is known of its variables). The instances of a type count as one."""
+        fn, own = entry["ast"], entry["receiver_type"]
+        key = "function", entry["canonical"]
+        if entry["is_method"]:
+            symbol = self.ns.type_symbols[own]
+            key = "method", ((symbol.module_id, symbol.made[0] if symbol.made else symbol.raw), fn.name)
+        return fn, key, Receivers(self.ns, entry["module_id"], fn, own and KNOWN + own)
 
     def _parameter_mode(self, entry, i: int, param, typ: str) -> str:
         reads = param.mode == "" and self.owns(typ) and self.read_params.is_read(self._read_key(entry), i)

@@ -15,6 +15,7 @@ from core.tree import (
 from core.templates import KNOWN
 from core.types import is_a
 from sema.facts.operations import OPTION_READS, TAKES
+from sema.forms.receivers import LIBRARY, Receivers
 
 READ = "read"  # Param.mode of an owned parameter that the function gives back
 POINTED = "__fn"  # functions made to be pointed to: a call through a pointer gives every argument away
@@ -26,7 +27,8 @@ STORES = frozenset("push push_front insert resize fill send replace".split())  #
 
 
 def _uses(node, reads, out):
-    """Collect (variable name, reason): None if it is kept, else the call position that decides."""
+    """Collect (variable name, reason): None if it is kept, else the call position that decides: (kind, function, position). A method is
+    (owner, name), where the owner is None if nothing says whose it is."""
     if isinstance(node, tuple):
         for x in node:
             _uses(x, reads, out)
@@ -51,14 +53,15 @@ def _uses(node, reads, out):
     elif isinstance(node, ForStmt):
         safe = (node.iterable,)
     elif isinstance(node, Binary):
-        safe = _decided((node.left, node.right), "operator", OPERATORS.get(node.op), 0, out)
+        safe = _decided((node.left, node.right), "operator", (None, OPERATORS.get(node.op)), 0, out)
     elif isinstance(node, Compare):
         safe = (node.left, node.right)
     elif isinstance(node, Cast):
         safe = (node.expr,)
     elif isinstance(node, MethodCall):
-        out += [(node.obj.name, ("own method", node.name, 0))] if isinstance(node.obj, Var) else []
-        safe = (node.obj, *_decided(node.args, "method", node.name, 1, out))
+        method = reads.owner(node), node.name
+        out += [(node.obj.name, ("own method", method, 0))] if isinstance(node.obj, Var) else []
+        safe = (node.obj, *_decided(node.args, "method", method, 1, out))
     elif isinstance(node, Call):
         own = reads.called(reads.module, node.name)
         if node.name in READING_CALLS and not own or node.name.startswith(READING_MODULES):
@@ -81,27 +84,35 @@ class ReadParams:
     """The answer for every function of a program; more can be added later (generic instances)."""
 
     def __init__(self):
-        self.kept: dict[tuple, set[int]] = {}  # (kind, name) -> positions that some such function keeps
+        self.kept: dict[tuple, set[int]] = {}  # (kind, name) -> positions that it keeps; ("method", (None, name)): that any of this name keeps
         self.waiting: dict[tuple, list] = {}  # (function, position) -> the parameters that are kept as soon as this one is
         self.module = self.called = None  # where the tree in hand stands, and (module, name) -> the function that a call there means
+        self.receivers = None  # what is known of the variables there
         self.owned_parts: dict[str, set[int]] = {}  # variant -> payload positions that may own something
 
     def may_own(self, pattern, bind) -> bool:
         owned = self.owned_parts.get(pattern.variant)
         return owned is None or bind is pattern or bool(pattern.names) or next(i for i, b in enumerate(pattern.bindings) if b is bind) in owned
 
-    def keeps_part(self, match, module) -> bool:
+    def owner(self, call: MethodCall):
+        """The type whose method this is. It only matters if a type of the program has a method of this name."""
+        return self.receivers.owner(call.obj) if ("method", (None, call.name)) in self.kept else None
+
+    def keeps_part(self, match, module, receivers) -> bool:
         """Does an arm of this match keep an owned part of the value?"""
-        self.module = module
+        self.module, self.receivers = module, receivers
         found: list = []
         _uses((match,), self, found)
         return any(name == match.scrutinee.name and self._keeps(why) for name, why in found)
 
-    def add(self, functions: list[tuple[Function, tuple, str]], called):
+    def add(self, functions: list[tuple[Function, tuple, Receivers]], called):
         self.called = called
-        for _fn, key, _module in functions:
+        for _fn, key, _receivers in functions:
             self.kept.setdefault(key, set())
-        for fn, key, self.module in functions:
+            if key[0] == "method":
+                self.kept.setdefault(("method", (None, key[1][1])), set())
+        for fn, key, self.receivers in functions:
+            self.module = self.receivers.module
             if fn.name.startswith(POINTED):
                 for i in range(len(fn.params)):
                     self._keep(key, i)
@@ -112,7 +123,7 @@ class ReadParams:
                 if name in params:
                     i, optional = params[name]
                     if why and why[0] == "own method":
-                        why = None if optional and why[1] not in OPTION_READS else ("method", *why[1:])
+                        why = None if optional and why[1][1] not in OPTION_READS else ("method", *why[1:])
                     if self._keeps(why):
                         self._keep(key, i)
                     else:
@@ -125,19 +136,25 @@ class ReadParams:
             if i not in self.kept[key]:
                 self.kept[key].add(i)
                 todo += self.waiting.pop((key, i), ())
+                if key[0] == "method" and key[1][0]:
+                    todo.append((("method", (None, key[1][1])), i))
 
-    @staticmethod
-    def _function(why):
-        return ("method" if why[0] != "function" else why[0], why[1])
+    def _function(self, why):
+        """The key in `kept`. A method that nothing says whose it is, or that its type does not have, counts as one of any type."""
+        kind, name, _i = why
+        if kind == "function":
+            return kind, name
+        return ("method", name) if name[0] == LIBRARY or ("method", name) in self.kept else ("method", (None, name[1]))
 
     def _keeps(self, why) -> bool:
         if why is None:
             return True
         kind, name, i = why
-        known = self.kept.get(self._function(why))
+        function = self._function(why)
+        known = self.kept.get(function)
         if known is None:  # a library operation
-            return kind == "function" or kind != "operator" and (i > 0 or name in TAKES)
-        return i in known
+            return kind == "function" or kind != "operator" and (i > 0 or name[1] in TAKES)
+        return i in known or kind == "method" and i > 0 and function[1][0] is None and name[1] in STORES  # it may be that of a list
 
     def is_read(self, function, i: int) -> bool:
         return i not in self.kept[function[1]]

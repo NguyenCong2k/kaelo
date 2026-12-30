@@ -29,7 +29,7 @@ People write the short form, and the core knows only one form. While `sema/` wor
 |---|---|---|
 | `names/` | whose name it is, what the library has | `namespace.py`, `library.py`, `prelude.py`; `constants.py` the values of constants |
 | | a version of its own for each generic function and type | `instances.py`, `interfaces.py` |
-| `forms/` | short forms into core forms | `adapt.py`, `arguments.py`, `loops.py`, `patterns.py`, `closures.py`, `methods.py`, `functions.py`, `derived.py`, `keys.py`, `rewrite.py`, `params.py` |
+| `forms/` | short forms into core forms | `adapt.py`, `arguments.py`, `loops.py`, `patterns.py`, `closures.py`, `methods.py`, `functions.py`, `derived.py`, `keys.py`, `rewrite.py`, `params.py`, `receivers.py` |
 | | JSON: a function is made for each type (what they share is in `std/json.klo`) | `json.py` |
 | `types/` | checks types | `checker.py` puts all parts together; `decls.py`, `stmts.py`, `exprs.py`, `calls.py`, `parallel.py`, `contracts.py`; `fixed.py` only for `[T; N]`, `shared.py` only for `Mutex`, `Channel` and `AtomicI64`, `holes.py` for `???` |
 | `owners/` | who holds a value, who borrows it, when it ends | `ownership.py`, `loans.py`, `places.py` |
