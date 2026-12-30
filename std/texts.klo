@@ -67,6 +67,7 @@ pub fn text_lower(text: str) -> str { in_case(text, false) }
 
 // How many characters, where `len` is how many bytes.
 fn width_of(text: str) -> usize { text.as_bytes().count(|c| (c & 192) != 128) }
+pub fn text_char_count(text: str) -> usize { width_of(text) }
 
 pub fn text_repeat(text: str, count: usize) -> str {
   var out = ""

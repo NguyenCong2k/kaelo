@@ -26,7 +26,7 @@ from tools.report import print_json, refuse
 from tools.tests import compiler
 
 # the options that decide what is in the file
-SAYS_HOW = ("target", "cpu", "emit", "fast", "keep_ensure", "bindgen", "debug_traps", "no_heap_stats", "unchecked_entry",
+SAYS_HOW = ("target", "cpu", "emit", "fast", "keep_ensure", "keep_contracts", "bindgen", "debug_traps", "no_heap_stats", "unchecked_entry",
             "enable_exts", "disable_exts", "libs")
 FILES, FOLDERS = ("link_files",), ("include_dirs", "search_dirs")
 

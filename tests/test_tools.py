@@ -302,6 +302,44 @@ fn main() {
         self.write("p.klo", "fn need(n: int) require n > 0 { print(n) }\nfn g(n: int) { need(n) }\n")
         self.assertIn("no mistakes", kaelo("check", source).stdout)  # who calls `g` may keep to it
 
+    def test_broken_require_in_main_and_keep_contracts(self):
+        """A parameterless entrypoint whose call breaks a `require` fails `check`, and `--keep-contracts` checks `require` in release."""
+        source = self.write("shelf.klo", """fn shelf_width(width: int, side: int = 18) -> int
+  require side > 0 and width > 2 * side
+  ensure result > 0
+{ width - 2 * side }
+fn main() { print(shelf_width(30)) }
+""")
+        done = kaelo("check", source)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("wrong for main(): calls 'shelf_width' against its 'require side > 0 and width > 2 * side'", done.stdout)
+        self.assertIn("a promise does not hold", done.stdout)
+        data = self.json("check", source, ok=False)
+        self.assertEqual((data["ok"], data["broken"]), (False, True))
+        main_calls = next(f["calls"] for f in data["functions"] if f["name"] == "main")
+        self.assertTrue(main_calls[0]["wrong_for"]["certain"])
+        exe = self.tmp / ("shelf.exe" if os.name == "nt" else "shelf.out")
+        built = kaelo("build", source, "--keep-contracts", "-o", exe)
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        ran = subprocess.run([exe], capture_output=True, text=True)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("'require side > 0 and width > 2 * side' does not hold", ran.stdout + ran.stderr)
+
+    def test_text_byte_len_and_char_count(self):
+        """`.byte_len` and `.char_count()` distinguish UTF-8 bytes from Unicode scalar values without allocating."""
+        source = self.write("txt.klo", """fn main() {
+  let vn = "Tủ áo"
+  let zh = "衣柜"
+  var buf = ""
+  buf.push_str(vn)
+  print(vn.byte_len, vn.char_count(), zh.byte_len, zh.char_count(), buf.byte_len, buf.char_count(), "".byte_len, "".char_count())
+}
+""")
+        for how in ([], ["--interp"]):
+            ran = kaelo("run", source, *how)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(ran.stdout.strip(), "8 5 6 2 8 5 0 0", how)
+
     def test_what_is_not_proven_is_said_and_can_be_kept(self):
         source = self.write("k.klo", """fn half(x: int) -> int ensure result == x / 2 { x / 2 }
 fn add[T](mut v: [int], x: T) -> int
@@ -382,6 +420,22 @@ fn main() { var v = [1]
         source = self.write("a.klo", 'struct A { name: str }\nfn f(a: A) -> A { A { name: a.name } }\n')
         self.assertIn("a.klo:2", kaelo("check", source, "--copies").stdout)
         self.assertNotEqual(kaelo("check", source, "--no-copies").returncode, 0)
+        loop_src = self.write("loop_copy.klo", """fn keep(xs: [int]) -> [int] { xs }
+fn work(xs: [int]) -> int {
+  var total = 0
+  for i in 0..3 {
+    for j in 0..2 {
+      let c = keep(xs)
+      total += c.len
+    }
+  }
+  total
+}
+fn main() { print(work([1, 2])) }
+""")
+        out = kaelo("check", loop_src, "--copies").stdout
+        self.assertIn("copied inside a loop (depth 2)", out)
+        self.assertIn("Slice[int]", out)
 
     def test_a_template_only_reads_too(self):
         """A template that hands its list to another one, or to JSON, copies as little as a function without type parameters."""

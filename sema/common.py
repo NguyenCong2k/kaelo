@@ -214,6 +214,7 @@ class TypedProgram:
     sanitize: str | None = None  # "address" or "thread": clang puts checks around every use of memory
     heap_stats: bool = True
     check_entry_contracts: bool = False # also in a release, where C calls an @export_c function
+    keep_contracts: bool = False        # also check every `require` and unproven `ensure` in release builds
     clang_flags: list[str] = field(default_factory=lambda: ["-mavx2"])
     gpu: bool = False                   # the loops of @gpu functions run on a graphics card if there is one
     # What codegen finds out on the way.

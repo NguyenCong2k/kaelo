@@ -982,6 +982,9 @@ class ExpressionsMixin:
         if e.name == "len" and obj_t in UNKNOWN and obj_t != "Vec[?]":
             self._not_known_yet(e, e.obj, obj_t)
         own = obj_t in self.structs  # a field of this name goes before the built-in one
+        if e.name == "byte_len" and obj_t in ("Str", "String"):
+            self.tf.builtin_calls[e.node_id] = {"kind": "lib_len", "receiver": obj_t}
+            return self._store(e, "usize")
         if e.name=="len" and (obj_t in ("Str","String") or library.is_map(obj_t) or is_a(obj_t, "HashSet")):
             self.tf.builtin_calls[e.node_id]={"kind":"lib_len","receiver":obj_t}
             return self._store(e,"usize")

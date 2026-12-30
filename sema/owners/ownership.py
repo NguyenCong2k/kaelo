@@ -8,16 +8,16 @@ from dataclasses import dataclass, field
 
 from core.tree import (
     AssignStmt, Binary, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare, CompoundAssignStmt, ContinueStmt, DeferStmt, EnumInit,
-    ExprStmt, Field, ForStmt, IfExpr, IfStmt, Implies, InOutArg, Index, LetStmt, Lit, LockStmt, Match, MethodCall, OldExpr,
+    ExprStmt, Field, ForStmt, IfExpr, IfStmt, Implies, InOutArg, Index, LetStmt, Lit, LockStmt, Match, MethodCall, Node, OldExpr,
     ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary,
-    UnsafeStmt, Var, WhileStmt, operands, render, walk,
+    UnsafeStmt, Var, WhileStmt, children, operands, render, walk,
 )
 from core.diagnostics import Diagnostic, ErrorCode
 from syntax.display import readable
 from sema.owners.loans import live_views
 from sema.owners.keeps import READ, only_looks
 from core.flow import is_panic
-from core.types import is_a, is_owned_type, slice_elem
+from core.types import is_a, is_owned_type, slice_elem, vec_elem
 from sema.common import MUTATING_KINDS, can_clone, is_borrow_type, storage_origins
 from sema.names.prelude import UNIT
 from sema.owners.places import PARTS, before_call, field_path, has_index, owner, paths_conflict
@@ -1066,17 +1066,34 @@ def run_ownership(typed, ns) -> list[Diagnostic]:
     return OwnershipPass(typed, ns).run()
 
 
-def whole_copies(typed) -> list[Diagnostic]:
+def whole_copies(typed, *, in_loops_only: bool = False) -> list[Diagnostic]:
     """Where the program copies a whole text, list or the like without the word `clone`."""
     found = {}
+
+    def scan(node, tf, depth: int):
+        if isinstance(node, (tuple, list)):
+            for child in node:
+                scan(child, tf, depth)
+            return
+        if not isinstance(node, Node):
+            return
+        next_depth = depth + int(isinstance(node, (ForStmt, WhileStmt, ParallelForStmt)))
+        if tf.builtin_calls.get(node.node_id, {}).get("kind") == "lib_copy" and (not in_loops_only or depth > 0):
+            typ = tf.expr_types[node.node_id]
+            kind = readable(typ)
+            elem = vec_elem(typ)
+            where = f"inside a loop (depth {depth})" if depth > 0 else "here"
+            fix = (f"nothing is wrong; where speed counts, pass a view (Slice[{readable(elem)}]), use the value here for the last time, or let the function only look at it"
+                   if elem is not None else "nothing is wrong; where speed counts, use the value here for the last time, or let the function only look at it")
+            found.setdefault((node.span.file, node.span.line, node.span.col, kind), Diagnostic(
+                ErrorCode.W301_WHOLE_COPY, f"'{render(node)}' is copied {where} ({kind}), because its owner keeps it",
+                severity="warning", span=node.span, node_id=node.node_id, suggested_fix=fix))
+        for child in children(node):
+            scan(child, tf, next_depth)
+
     for tf in typed.functions.values():
         if tf.module_id == UNIT:
             continue
-        for x in walk(tf.ast.body):
-            if tf.builtin_calls.get(x.node_id, {}).get("kind") == "lib_copy":
-                kind = readable(tf.expr_types[x.node_id])
-                found.setdefault((x.span.file, x.span.line, x.span.col, kind), Diagnostic(
-                    ErrorCode.W301_WHOLE_COPY, f"'{render(x)}' is copied here ({kind}), because its owner keeps it",
-                    severity="warning", span=x.span, node_id=x.node_id,
-                    suggested_fix="nothing is wrong; where speed counts, use the value here for the last time, or let the function only look at it"))
+        for stmt in tf.ast.body:
+            scan(stmt, tf, 0)
     return [found[key] for key in sorted(found)]

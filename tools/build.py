@@ -69,7 +69,7 @@ def races_object() -> str:
 
 
 def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu: str | None = None, profile="release", quick=False, fast=False,
-                    test_runner=False, heap_stats=True, check_entry=True, debug_traps=False, with_bindings=False, sanitize=None,
+                    test_runner=False, heap_stats=True, check_entry=True, keep_contracts=False, debug_traps=False, with_bindings=False, sanitize=None,
                     link=((), (), ())) -> dict:
     """Write `out`; returns what there is to say about it."""
     typed, arm, debug = checked.typed, target.endswith("arm64"), profile == "debug"
@@ -89,7 +89,7 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     typed.emit_exe, typed.emit_test_runner = kind == "exe" and not test_runner, test_runner
     typed.lto = kind in ("exe", "dll") and not debug and not test_runner and not sanitize and can_lto(target)
     typed.sanitize = sanitize
-    typed.heap_stats, typed.check_entry_contracts = heap_stats, check_entry
+    typed.heap_stats, typed.check_entry_contracts, typed.keep_contracts = heap_stats, check_entry, keep_contracts
     text, wrong = generate(typed)
     checked.stop_for(wrong)
     text = checked.stage("on_ir", text)
@@ -170,7 +170,9 @@ def build(ns) -> int:
                code=ErrorCode.E236_NOT_WRITTEN_YET)
     checked.typed.checked = profile == "debug" or not ns.fast
     doubts = {} if profile == "debug" else not_proven(checked.typed)
-    if ns.keep_ensure and profile == "release":
+    keep_contracts = bool(getattr(ns, "keep_contracts", False))
+    keep_ensure = bool(ns.keep_ensure or keep_contracts)
+    if keep_ensure and profile == "release":
         for name, tf in checked.typed.functions.items():  # what is proven counts on numbers that never wrap around
             tf.kept = tuple(range(len(tf.ensures))) if ns.fast and not of_library(tf.ast.span) else tuple(i for i, *_ in doubts.get(name, ()))
     is_program = "main" in checked.typed.functions
@@ -186,7 +188,7 @@ def build(ns) -> int:
     heap_stats = ns.sanitize == "address" or not ns.no_heap_stats and (counted if counted is not None else kind != "exe" or profile == "debug")
     try:
         made = compile_program(checked, out, kind, target=target, cpu=cpu, profile=profile, fast=ns.fast, heap_stats=heap_stats, sanitize=ns.sanitize,
-                               check_entry=not ns.unchecked_entry, debug_traps=ns.debug_traps,
+                               check_entry=not ns.unchecked_entry, keep_contracts=keep_contracts, debug_traps=ns.debug_traps,
                                with_bindings=bool(languages),
                                link=(ns.search_dirs, ns.libs, ns.link_files))
         if languages:
@@ -205,7 +207,7 @@ def build(ns) -> int:
         "gpu": context.metadata.get("gpu_info"), "extensions": {"active": [e.name for e in checked.active], "hook_trace": context.hook_trace},
         "functions": [{"name": n, "signature": f.signature_text, "contract_hash": f.contract_hash} for n, f in checked.own_functions()],
         "diagnostics": [],
-        "not_proven": [{"file": span.file, "line": span.line, "ensure": text, "checked": ns.keep_ensure} for found in doubts.values() for _, span, text in found],
+        "not_proven": [{"file": span.file, "line": span.line, "ensure": text, "checked": keep_ensure} for found in doubts.values() for _, span, text in found],
     }
     if ns.cert:
         from tools.cert import write
@@ -215,9 +217,9 @@ def build(ns) -> int:
         print_json(answer | {"sources": [str(Path(f).resolve()) for f in sources(checked, ns)]})
         return 0
     seen = dict.fromkeys((span.file, span.line, text) for found in doubts.values() for _, span, text in found)  # a generic function has it once for each type
-    for file, line, text in seen if not ns.keep_ensure else ():
+    for file, line, text in seen if not keep_ensure else ():
         print(f"{file}:{line}: warning: not proven, and nothing checks it in this build: ensure {text}")
-    if seen and not ns.keep_ensure:
+    if seen and not keep_ensure:
         print("  'kaelo test' tries it with many inputs; with --keep-ensure the finished program checks it")
     print(f"wrote {out}")
     if ns.cert:

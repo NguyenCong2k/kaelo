@@ -152,7 +152,7 @@ CAFÉ 5 4
 a+b 1,250,000 Hello there
 ```
 
-Text is UTF-8, so every language works, in text and in comments. `.len` counts bytes, and `.chars()` gives the letters. `s.as_bytes()` gives the bytes of a text; `bytes.decode()` turns them back, and gives `None` if they are not text.
+Text is UTF-8, so every language works, in text and in comments. `.len` (and `.byte_len`) counts UTF-8 bytes; `.char_count()` counts Unicode characters without allocating a list, and `.chars()` gives the characters as a list. `s.as_bytes()` gives the bytes of a text; `bytes.decode()` turns them back, and gives `None` if they are not text.
 
 ## Lists
 
@@ -445,6 +445,8 @@ Ann
 | `match x { y => ..., fail e => ... }` | deal with both |
 
 The right side of `??` is only worked out if it is needed. A function that may fail and has no result is written `fn save() or str`. To forget a result that may have failed is a mistake that the compiler reports. Next to another operator, `??` needs parentheses: `(x ?? 0) + 1`.
+
+As a rule of thumb: prefer `?` to pass an error up, `??` for a default value, `let ... else` to leave early when a value is missing, `if let` when only the present case matters, and `match` to handle each failure case explicitly.
 
 ## What has to be true
 

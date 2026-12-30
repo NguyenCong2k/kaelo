@@ -30,7 +30,7 @@ from tools.front import Front
 from tools.report import Refused
 
 QUIET = 0.15  # seconds without a new letter: then the file is checked
-ERROR, INFORMATION, HINT = 1, 3, 4
+ERROR, WARNING, INFORMATION, HINT = 1, 2, 3, 4
 METHOD, FUNCTION, FIELD = 2, 3, 5  # kinds of what can be put in
 WORD = re.compile(r"\w+")
 
@@ -102,8 +102,14 @@ class Server:
         marks = {uri: []}
         try:
             self.as_open()
-            for line, says, kind in remarks(examined(str(text.path))):
+            found = examined(str(text.path), copies="loops")
+            for line, says, kind in remarks(found):
                 marks[uri].append({"range": text.range(line), "severity": {"wrong": ERROR, "open": INFORMATION, "proven": HINT}[kind], "source": "kaelo", "message": says})
+            for d in found["diagnostics"]:
+                there, at = self.where(d.span, text)
+                marks.setdefault(there, []).append({
+                    "range": at, "severity": WARNING, "source": "kaelo", "code": str(d.code),
+                    "message": readable(d.message) + (f"\nfix: {d.suggested_fix}" if d.suggested_fix else "")})
         except (Refused, ParseError) as no:
             for d in no.diagnostics if isinstance(no, Refused) else [no.diagnostic]:
                 there, at = self.where(d.span, text)

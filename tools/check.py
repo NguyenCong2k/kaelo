@@ -13,7 +13,7 @@ from tools.report import Refused, print_diagnostic, print_json
 
 def examined(file, project=None, include_dirs=(), copies=False, remember=True, **extensions) -> dict:
     """Everything there is to say about a file whose checks have all passed; `kaelo check --json` prints it as it is."""
-    checked = Front(file, project, include_dirs).read(remember=remember and not copies, **extensions)
+    checked = Front(file, project, include_dirs).read(remember=remember and copies is not True, **extensions)
     own = checked.own_functions()
     prover = Prover(checked.typed)
     again = partial(examined, file, project, include_dirs, copies, remember=False, **extensions)
@@ -32,17 +32,21 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
         wrong = refuted(checked.typed, checked.program.span.file, prover, [n for n, _ in own])
     else:
         wrong = {}
-    broken = any(f.certain for found in wrong.values() for _, f in found)
+    def is_certain(name, f):
+        tf = checked.typed.functions[name]
+        return bool(f.certain or (not tf.ast.params and not tf.ast.requires))
+
+    broken = any(is_certain(name, f) for name, found in wrong.items() for _, f in found)
 
     def told(name, promise):
         """The promise, and a call that breaks it if one was found."""
         f = next((f for p, f in wrong.get(name, ()) if p is promise), None)
-        return {**promise._asdict(), "wrong_for": f and {"call": f.call, "problem": f.problem}}
+        return {**promise._asdict(), "wrong_for": f and {"call": f.call, "problem": f.problem, "certain": is_certain(name, f)}}
     return {"ok": not broken and not holes, "broken": broken, "file": checked.path, "holes": holes, "functions": [
         {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
          "require": list(tf.requires), "ensure": [told(n, p) for p in promises[n][0]], "calls": [told(n, p) for p in promises[n][1]]} for n, tf in own],
         "extensions": {"active": [e.name for e in checked.active], "hook_trace": checked.context.hook_trace},
-        "diagnostics": whole_copies(checked.typed) if copies else []}
+        "diagnostics": whole_copies(checked.typed, in_loops_only=copies == "loops") if copies else []}
 
 
 def remarks(found):
@@ -50,7 +54,7 @@ def remarks(found):
     for f in found["functions"]:
         for p in (*f["ensure"], *(p for p in f["calls"] if not p["proven"])):
             bad = p["wrong_for"]
-            if p in f["calls"]:  # who calls `f` may keep it from ever happening, so this is a doubt and no mistake
+            if p in f["calls"] and not (bad and bad.get("certain")):  # who calls `f` may keep it from ever happening, so this is a doubt and no mistake
                 yield p["line"], f"not proven for this call: {p['text']}" + (f"; {bad['call']} {bad['problem']}" if bad else ""), "open"
             elif bad:
                 yield p["line"], f"wrong for {bad['call']}: {bad['problem']}", "wrong"

@@ -855,7 +855,7 @@ class _Walk(LoopProofs):
         for s, obj in self.eval(e.obj, state):
             if not isinstance(obj, Obj):
                 v = self.fresh(self.type_of(e))
-            elif key == "len" and obj.typ not in self.typed.structs:
+            elif (key == "len" or key == "byte_len" and obj.typ in TEXT) and obj.typ not in self.typed.structs:
                 v = self.length(obj)
             else:
                 v = obj.part(key, lambda: self.fresh(self.type_of(e)))

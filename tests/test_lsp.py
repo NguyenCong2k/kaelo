@@ -160,6 +160,28 @@ class Edited(unittest.TestCase):
         self.marks("fn main() { print(1 }\n")
         self.assertIsNone(self.ask("textDocument/formatting", textDocument={"uri": self.uri}, options={}))
 
+    def test_loop_copy_warning_in_editor(self):
+        """Whole copies inside loops show up directly as editor warnings with a Slice[T] hint, and broken main() requires as errors."""
+        marks = self.marks("""fn keep(xs: [int]) -> [int] { xs }
+fn work(xs: [int]) -> int {
+  var n = 0
+  for i in 0..3 {
+    let c = keep(xs)
+    n += c.len
+  }
+  n
+}
+fn main() { print(work([1, 2])) }
+""", "didOpen")
+        warns = [m for m in marks if m[2] == 2]
+        self.assertEqual(len(warns), 1, marks)
+        self.assertIn("inside a loop (depth 1)", warns[0][3])
+        self.assertIn("Slice[int]", warns[0][3])
+        broken = self.marks("fn need(x: int) -> int require x > 0 { x }\nfn main() { print(need(0)) }\n")
+        errs = [m for m in broken if m[2] == 1]
+        self.assertEqual(len(errs), 1, broken)
+        self.assertIn("wrong for main()", errs[0][3])
+
 
 if __name__ == "__main__":
     unittest.main()
