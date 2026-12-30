@@ -8,19 +8,15 @@ from core.tree import (
     ParallelScopeStmt, RangeExpr, ReturnStmt, TupleLetStmt, UnsafeStmt, Var, WhileStmt, walk,
 )
 from core.types import list_elem, slice_elem
-from sema.common import MUTATING_KINDS, int_range
+from sema.common import affine_index, int_range
 from tools import floats as fl
 from tools.floats import FVal
-from tools.linear import FALSE, TRUE, both, either, eq, le, lt, negated, number, plus, times
+from tools.linear import FALSE, TRUE, both, either, eq, is_number as _is_number, le, lt, negated, number, plus, times
 
 UNFOLLOWED_LOOP_NODES = (
     ForStmt, ParallelForStmt, WhileStmt, BreakStmt, ContinueStmt, ReturnStmt,
     LockStmt, DeferStmt, UnsafeStmt, ClosureExpr, ParallelScopeStmt, InOutArg,
 )
-
-
-def _is_number(v) -> bool:
-    return isinstance(v, tuple) and isinstance(v[0], tuple)
 
 
 class LoopProofs:
@@ -53,25 +49,21 @@ class LoopProofs:
             pinfo = self.tf.parallel_info.get(s.node_id, {})
             if pinfo.get("together") or pinfo.get("mutexes"):
                 return None
-        body_nodes = [n for st in s.body for n in walk(st)]
-        if any(isinstance(n, UNFOLLOWED_LOOP_NODES) or (isinstance(n, Match) and n.inout)
-               or getattr(n, "unsafe", False) or n.node_id in self.tf.extern_calls for n in body_nodes):
-            return None
-        locals_in = {s.node_id}
+        return self._loop_body(s.body, {s.node_id})
+
+    def _loop_body(self, body, locals_in):
+        body_nodes = [n for st in body for n in walk(st)]
         for n in body_nodes:
+            if (isinstance(n, UNFOLLOWED_LOOP_NODES) or (isinstance(n, Match) and n.inout)
+                    or getattr(n, "unsafe", False) or n.node_id in self.tf.extern_calls
+                    or (isinstance(n, MethodCall) and self.tf.mutates_receiver(n))):
+                return None
             if isinstance(n, LetStmt):
                 locals_in.add(n.node_id)
             elif isinstance(n, TupleLetStmt):
                 tl = self.tf.tuple_lets.get(n.node_id, {})
                 locals_in.update(d for d, _, _ in tl.get("decls", ()) if d is not None)
         return body_nodes, locals_in
-
-    def _mutates_via_method(self, n) -> bool:
-        return isinstance(n, MethodCall) and (
-            self.tf.builtin_calls.get(n.node_id, {}).get("kind") in MUTATING_KINDS
-            or n.receiver_inout
-            or self.tf.method_calls.get(n.node_id, {}).get("self_mode") == "inout"
-        )
 
     def pointwise_map(self, s, state):
         """Summarize a pure `for i in 0..n` / `parallel for i in 0..n` loop that fills every `dst[i]` independently."""
@@ -83,8 +75,6 @@ class LoopProofs:
         dst_decl = None
         write_obj_ids: set[int] = set()
         for n in body_nodes:
-            if self._mutates_via_method(n):
-                return None
             if isinstance(n, CompoundAssignStmt):
                 d, _, _, _ = self.place(n.target)
                 if d not in locals_in:
@@ -146,27 +136,7 @@ class LoopProofs:
 
     def _affine_index(self, expr, loop_decl: int) -> tuple[int, int] | None:
         """(stride, offset) when `expr` is `stride * i + offset` with integer constants, 2 <= stride <= 4, 0 <= offset < stride."""
-        def lin(e):
-            if isinstance(e, Cast) and e.type in ("i64", "usize"):
-                return lin(e.expr)
-            if isinstance(e, Var) and self.tf.resolved.get(e.node_id) == loop_decl:
-                return 1, 0
-            if isinstance(e, Lit) and type(e.value) is int:
-                return 0, e.value
-            if isinstance(e, Binary) and e.op in ("+", "-", "*"):
-                l, r = lin(e.left), lin(e.right)
-                if l is None or r is None:
-                    return None
-                if e.op == "+":
-                    return l[0] + r[0], l[1] + r[1]
-                if e.op == "-":
-                    return l[0] - r[0], l[1] - r[1]
-                if l[0] == 0:
-                    return l[1] * r[0], l[1] * r[1]
-                if r[0] == 0:
-                    return r[1] * l[0], r[1] * l[1]
-            return None
-        got = lin(expr)
+        got = affine_index(expr, lambda var: self.tf.resolved.get(var.node_id) == loop_decl)
         return got if got is not None and 2 <= got[0] <= 4 and 0 <= got[1] < got[0] else None
 
     def pointwise_map_strided(self, s, state):
@@ -180,8 +150,6 @@ class LoopProofs:
         write_obj_ids: set[int] = set()
         offsets_seen: set[int] = set()
         for n in body_nodes:
-            if self._mutates_via_method(n):
-                return None
             if isinstance(n, CompoundAssignStmt):
                 d, _, _, _ = self.place(n.target)
                 if d not in locals_in:
@@ -299,8 +267,6 @@ class LoopProofs:
         dst_decl = None
         write_obj_ids: set[int] = set()
         for n in body_nodes:
-            if self._mutates_via_method(n):
-                return None
             if isinstance(n, CompoundAssignStmt):
                 d, _, _, _ = self.place(n.target)
                 if d not in locals_in:
@@ -631,21 +597,11 @@ class LoopProofs:
             return None
         body, loop_decl = ginfo["body"], ginfo["loop_decl"]
         acc_decl, local_decl, op = ginfo["acc_decl"], ginfo["local_acc_decl"], ginfo["op"]
-        body_nodes = [n for st in body for n in walk(st)]
-        if any(isinstance(n, UNFOLLOWED_LOOP_NODES) or (isinstance(n, Match) and n.inout)
-               or getattr(n, "unsafe", False) or n.node_id in self.tf.extern_calls for n in body_nodes):
+        if (pure := self._loop_body(body, {loop_decl, local_decl})) is None:
             return None
-        locals_in = {loop_decl, local_decl}
-        for n in body_nodes:
-            if isinstance(n, LetStmt):
-                locals_in.add(n.node_id)
-            elif isinstance(n, TupleLetStmt):
-                tl = self.tf.tuple_lets.get(n.node_id, {})
-                locals_in.update(d for d, _, _ in tl.get("decls", ()) if d is not None)
+        body_nodes, locals_in = pure
         acc_ids: set[int] = set()
         for n in body_nodes:
-            if self._mutates_via_method(n):
-                return None
             if isinstance(n, CompoundAssignStmt):
                 d, path, inside, _ = self.place(n.target)
                 if d == local_decl and op == "+" and n.op in ("+", "+%") and not path and not inside and isinstance(n.target, Var):
@@ -675,8 +631,6 @@ class LoopProofs:
         acc_decl, op = None, None
         acc_ids: set[int] = set()
         for n in body_nodes:
-            if self._mutates_via_method(n):
-                return None
             if isinstance(n, CompoundAssignStmt):
                 d, path, inside, _ = self.place(n.target)
                 if d in locals_in:

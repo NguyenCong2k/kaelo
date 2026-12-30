@@ -42,6 +42,10 @@ class _Part(Fuel):
         super().burn(steps)
 
 
+def is_number(v) -> bool:
+    return isinstance(v, tuple) and isinstance(v[0], tuple)
+
+
 def number(n):
     return (), n
 

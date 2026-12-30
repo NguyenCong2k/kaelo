@@ -16,7 +16,7 @@ from core.tree import (
 from core.diagnostics import ErrorCode
 from core.types import args_of, is_a, made, slice_elem, split_tuple_types
 from sema.owners import places
-from sema.common import MUTATING_KINDS, VarInfo, int_bits, is_borrow_type, storage_origins
+from sema.common import VarInfo, affine_index, bare_index as bare, int_bits, is_borrow_type, storage_origins
 from sema.names.library import is_map
 
 PARALLEL = "parallel for"  # stands among the names of the loops: it can go on with the next number, but not stop
@@ -32,11 +32,6 @@ class Access:
     way: tuple  # from the variable to the place: ("part", x), ("at", index), ("key", index) or ("chunk", size)
     write: bool
     node: Any
-
-
-def bare(x):
-    """The number itself, without the change of its type that makes it a position."""
-    return bare(x.expr) if isinstance(x, Cast) and x.type in ("i64", "usize") else x
 
 
 class _AccessScan:
@@ -167,26 +162,7 @@ class _AccessScan:
 
     def _affine(self, index) -> tuple[int, int] | None:
         """(stride, offset) when `index` is `stride * i + offset` with integer constants and stride > 0."""
-        def lin(e) -> tuple[int, int] | None:
-            e = bare(e)
-            if self._own_index(e):
-                return 1, 0
-            if isinstance(e, Lit) and isinstance(e.value, int) and not isinstance(e.value, bool):
-                return 0, e.value
-            if isinstance(e, Binary) and e.op in ("+", "-", "*"):
-                l, r = lin(e.left), lin(e.right)
-                if l is None or r is None:
-                    return None
-                if e.op == "+":
-                    return l[0] + r[0], l[1] + r[1]
-                if e.op == "-":
-                    return l[0] - r[0], l[1] - r[1]
-                if l[0] == 0:
-                    return l[1] * r[0], l[1] * r[1]
-                if r[0] == 0:
-                    return r[1] * l[0], r[1] * l[1]
-            return None
-        got = lin(index)
+        got = affine_index(index, self._own_index)
         return got if got is not None and 0 < got[0] < (1 << 30) and 0 <= got[1] < (1 << 30) else None
 
     def _fixed_stride(self, x) -> tuple | None:
@@ -301,10 +277,8 @@ class _AccessScan:
             self.scan_expr(x)
 
     def scan_method_call(self, e):
-        bi = self.tc.tf.builtin_calls.get(e.node_id, {})
-        mc = self.tc.tf.method_calls.get(e.node_id, {})
-        if (bi.get("kind") in MUTATING_KINDS or bi.get("kind") == "arena_alloc" or e.receiver_inout
-                or mc.get("self_mode") == "inout"):
+        tf = self.tc.tf
+        if tf.mutates_receiver(e) or tf.builtin_calls.get(e.node_id, {}).get("kind") == "arena_alloc":
             self._note(e.obj, True, e)
             self._scan_inside(e.obj)
         else:

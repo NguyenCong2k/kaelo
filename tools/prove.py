@@ -30,7 +30,7 @@ from sema.common import int_bits, int_range
 from sema.owners.places import owner, steps
 from tools import floats as fl
 from tools.floats import FVal
-from tools.linear import FALSE, TRUE, Fuel, GiveUp, atom, both, either, eq, impossible, le, lt, negated, number, plus, solutions, times
+from tools.linear import FALSE, TRUE, Fuel, GiveUp, atom, both, either, eq, impossible, is_number as _is_number, le, lt, negated, number, plus, solutions, times
 from tools.loops import LoopProofs
 
 STEPS = 1_000_000  # for one function
@@ -49,7 +49,7 @@ TEXT = ("Str", "String")
 SAME = {"slice_view", "vec_clone", "deep_clone", "lib_copy", "lib_str_clone", "lib_as_str", "lib_as_bytes", "lib_from_str", "lib_take"}
 LOOKS = SAME | {"lib_len", "lib_get", "lib_look", "lib_contains", "lib_cut", "lib_eq", "lib_cmp", "lib_opt_is_some", "lib_opt_is_none", "lib_res_is_ok",
                 "lib_res_is_err", "lib_unwrap_or", "slice_first", "slice_last", "vec_capacity", "lib_map_keys", "lib_set_contains"}
-SHORTER = {"vec_pop", "vec_try_pop", "vec_swap_remove", "vec_remove"}
+SHORTER = {"vec_pop", "vec_try_pop", "vec_swap_remove"}
 NEVER_STOPS = LOOKS - {"lib_cut"} | {"vec_resize", "vec_push"}  # what a contract may use without a proof that it can be computed
 REORDER = {"vec_swap", "vec_sort", "vec_reverse"}
 
@@ -1785,10 +1785,6 @@ class _Walk(LoopProofs):
                 if kind == "vec_push" or kind in SHORTER:
                     return 1 if kind == "vec_push" else -1
         return 0
-
-
-def _is_number(v):
-    return isinstance(v, tuple) and isinstance(v[0], tuple)
 
 
 def _is_bool(v):

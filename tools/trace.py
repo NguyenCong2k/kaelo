@@ -13,7 +13,6 @@ from core.tree import Call, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt, M
 from interp.crew import Crew
 from interp.library import Table, Text
 from interp.machine import CMP_FUNCS, EnumValue, Interpreter, SliceView, _KaeloVec
-from sema.common import MUTATING_KINDS
 from sema.names.prelude import of_library
 from sema.owners.places import owner, written
 from syntax.display import plain_name
@@ -257,11 +256,8 @@ class _Trace(Interpreter):
             for a in e.args:
                 if isinstance(a, InOutArg):
                     self.changed(a.expr, tf, env, e.span)
-            if isinstance(e, MethodCall):
-                kind = tf.builtin_calls.get(e.node_id, {}).get("kind")
-                mode = tf.method_calls.get(e.node_id, {}).get("self_mode")
-                if kind in MUTATING_KINDS or mode == "inout" or e.receiver_inout:
-                    self.changed(e.obj, tf, env, e.span)
+            if isinstance(e, MethodCall) and tf.mutates_receiver(e):
+                self.changed(e.obj, tf, env, e.span)
         return value
 
     def exec_stmt(self, stmt, tf, env):

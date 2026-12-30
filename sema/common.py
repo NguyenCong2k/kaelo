@@ -6,7 +6,7 @@ from functools import cached_property, lru_cache
 from typing import Any
 
 from core.layout import INT_TYPES, PRIM_SIZES, SIGNED_INTS, in_memory
-from core.tree import BlockExpr, Call, IfExpr, Lit, Match, operands
+from core.tree import Binary, BlockExpr, Call, Cast, IfExpr, Lit, Match, Var, operands
 from core.types import LIVE, args_of, is_a, is_shared
 
 MUTATING_KINDS = frozenset("""
@@ -50,6 +50,38 @@ def wrap_int(v: int, typ: str) -> int:
     """The bits of `v` that fit into `typ`, as a number of that type."""
     lo, hi = int_range(typ)
     return v if lo <= v <= hi else (v - lo) % (hi - lo + 1) + lo
+
+
+def bare_index(e):
+    """The index without casts to i64 or usize."""
+    while isinstance(e, Cast) and e.type in ("i64", "usize"):
+        e = e.expr
+    return e
+
+
+def affine_index(e, is_index) -> tuple[int, int] | None:
+    """Return (stride, offset) for stride * i + offset. Callers restrict the allowed range."""
+    e = bare_index(e)
+    if isinstance(e, Var) and is_index(e):
+        return 1, 0
+    if isinstance(e, Lit) and type(e.value) is int:
+        return 0, e.value
+    if not isinstance(e, Binary) or e.op not in ("+", "-", "*"):
+        return None
+    left, right = affine_index(e.left, is_index), affine_index(e.right, is_index)
+    if left is None or right is None:
+        return None
+    a, b = left
+    c, d = right
+    if e.op == "+":
+        return a + c, b + d
+    if e.op == "-":
+        return a - c, b - d
+    if a == 0:
+        return b * c, b * d
+    if c == 0:
+        return d * a, d * b
+    return None
 
 
 @dataclass
@@ -100,6 +132,10 @@ class TypedFunction:
         """Changes when the name, the types or the promises do."""
         from sema.types.contracts import compute_contract_hash
         return compute_contract_hash(self.ast)
+
+    def mutates_receiver(self, call) -> bool:
+        return (self.builtin_calls.get(call.node_id, {}).get("kind") in MUTATING_KINDS
+                or call.receiver_inout or self.method_calls.get(call.node_id, {}).get("self_mode") == "inout")
 
     def promised(self, profile) -> list[tuple]:
         """Each `ensure` that is checked when the function ends, with its text."""
