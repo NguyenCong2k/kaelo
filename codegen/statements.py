@@ -12,7 +12,7 @@ from core.types import is_a, list_elem, made, slice_elem, vec_elem
 from sema import is_unsigned
 from sema.owners.places import has_index
 
-from .base import VarLoc
+from .base import U64_MAX, VarLoc
 from .clear import conditions
 
 def _always_there(place, test) -> bool:
@@ -642,6 +642,12 @@ class StatementsMixin:
 
         start_v = self.lower_expr(s.iterable.start)
         end_v = self.lower_expr(s.iterable.end)
+        stride, offset = pinfo.get("affine_guard", (1, 0))
+        if stride > 1 or offset > 0:
+            limit = (U64_MAX - offset) // stride
+            nonempty = self.let(f"icmp ult i64 {start_v}, {end_v}")
+            over = self.let(f"icmp ugt i64 {end_v}, {limit}")
+            self.guard_fail_if(self.let(f"and i1 {nonempty}, {over}"), "index out of bounds", s.iterable.end)
         nthreads_v = "-1"
         if s.threads is not None:
             nthreads_v = self.lower_expr(s.threads)

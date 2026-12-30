@@ -666,6 +666,161 @@ fn parallel_case() -> int {
 """)
         self.assertEqual([(False, "pos: require x > 0")], [(p.proven, p.text) for p in par["parallel_case"][1]])
 
+    def test_guarded_conditional_forall(self):
+        """Conditional forall facts apply on branches where their guard holds, and never leak across branches."""
+        good = self.promises("""
+fn select_pos(a: [int], b: [int], flag: bool) -> int
+  require a.len > 0 and b.len > 0
+  require forall x in (if flag { a } else { b }): x > 0
+  ensure result > 0
+{ if flag { a[0] } else { b[0] } }
+fn select_pos_flip(a: [int], b: [int], flag: bool) -> int
+  require a.len > 0 and b.len > 0
+  require forall x in (if flag { a } else { b }): x > 0
+  ensure result > 0
+{ if not flag { b[0] } else { a[0] } }
+fn guarded_order(a: [int], flag: bool) -> bool
+  require a.len >= 2
+  require forall i in 1..(if flag { a.len } else { 1 }): a[i - 1] <= a[i]
+  ensure result
+{ if flag { a[0] <= a[1] } else { true } }
+""")
+        for name in ("select_pos", "select_pos_flip", "guarded_order"):
+            self.assertEqual([True], [p.proven for p in good[name][0]], name)
+
+        prover, found = self.broken("""
+fn pick_wrong(a: [int], b: [int], flag: bool) -> int
+  require a.len > 0 and b.len > 0
+  require forall x in (if flag { a } else { b }): x > 0
+  ensure result > 0
+{ a[0] }
+fn leak_order(a: [int], flag: bool) -> bool
+  require a.len >= 2
+  require forall i in 1..(if flag { a.len } else { 1 }): a[i - 1] <= a[i]
+  ensure result
+{ if flag { let ok = a[0] <= a[1]
+    ok } else { a[0] <= a[1] } }
+""")
+        for name in ("pick_wrong", "leak_order"):
+            self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
+            self.assertTrue(found.get(name), name)
+
+    def test_pointwise_loop_equivalence(self):
+        """Pure element-wise loops prove equivalence against a reference function, while buggy or partial ones fail."""
+        good = self.promises("""
+fn plain_blur(a: [int]) -> [int] {
+  var out = [0; a.len]
+  for i in 0..a.len {
+    let left = if i > 0 { a[i - 1] } else { 0 }
+    out[i] = left / 2 + a[i] / 2
+  }
+  out
+}
+@gpu
+fn blur_gpu(a: [int], mut out: [int])
+  require a.len == out.len
+  ensure out == plain_blur(a)
+{
+  parallel for i in 0..out.len {
+    let left = if i > 0 { a[i - 1] } else { 0 }
+    out[i] = left / 2 + a[i] / 2
+  }
+}
+fn blur_seq(a: [int], mut out: [int])
+  require a.len == out.len
+  ensure out == plain_blur(a)
+{
+  for i in 0..out.len {
+    let left = if i > 0 { a[i - 1] } else { 0 }
+    out[i] = left / 2 + a[i] / 2
+  }
+}
+fn plain_two(a: [int]) -> [int] {
+  var out = [0; a.len]
+  for i in 0..a.len { out[i] = 2 }
+  out
+}
+fn overwrite_ok(a: [int], mut out: [int])
+  require a.len == out.len
+  ensure out == plain_two(a)
+{
+  parallel for i in 0..out.len {
+    out[i] = 1
+    out[i] = 2
+  }
+}
+""")
+        for name in ("blur_gpu", "blur_seq", "overwrite_ok"):
+            self.assertEqual([True], [p.proven for p in good[name][0]], name)
+
+        prover, found = self.broken("""
+fn plain_blur(a: [int]) -> [int] {
+  var out = [0; a.len]
+  for i in 0..a.len {
+    let left = if i > 0 { a[i - 1] } else { 0 }
+    out[i] = left / 2 + a[i] / 2
+  }
+  out
+}
+@gpu
+fn blur_buggy(a: [int], mut out: [int])
+  require a.len == out.len
+  ensure out == plain_blur(a)
+{
+  parallel for i in 0..out.len {
+    let left = if i > 1 { a[i - 1] } else { 0 }
+    out[i] = left / 2 + a[i] / 2
+  }
+}
+fn blur_partial(a: [int], mut out: [int])
+  require a.len == out.len
+  ensure out == plain_blur(a)
+{
+  for i in 0..out.len {
+    if i > 0 { out[i] = a[i - 1] / 2 + a[i] / 2 }
+  }
+}
+fn plain_zero(a: [int]) -> [int] {
+  var out = [0; a.len]
+  for i in 0..a.len { out[i] = 0 }
+  out
+}
+fn overwrite_bad(a: [int], mut out: [int])
+  require a.len == out.len
+  ensure out == plain_zero(a)
+{
+  parallel for i in 0..out.len {
+    out[i] = 1
+    out[i] = 2
+  }
+}
+fn bad_ref(a: [int]) -> [int] {
+  var out = [0; a.len]
+  for i in 0..a.len { out[i] = a[i + 10] }
+  out
+}
+fn vs_oob_ref(a: [int], mut out: [int])
+  require a.len == out.len
+  ensure out == bad_ref(a)
+{
+  parallel for i in 0..out.len { out[i] = a[i] }
+}
+fn ref_panics_at_1(a: [int]) -> [int] {
+  var out = [0; a.len]
+  for i in 0..a.len { out[i] = if i == 1 { a[100] } else { a[i] } }
+  out
+}
+fn sneaky_forall(a: [int], mut out: [int])
+  require a.len == out.len and a.len == 2
+  ensure forall i in 0..1: out[i] == ref_panics_at_1(a)[i]
+{
+  parallel for i in 0..out.len { out[i] = a[i] }
+}
+""")
+        for name in ("blur_buggy", "blur_partial", "overwrite_bad", "vs_oob_ref", "sneaky_forall"):
+            self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
+            self.assertTrue(found.get(name), name)
+
     def test_the_arithmetic_against_trying_all_numbers(self):
         rnd = random.Random(7)
         def formula(depth):

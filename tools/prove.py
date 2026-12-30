@@ -39,7 +39,7 @@ LAPS = 8         # a loop with so few rounds is followed round by round
 LINKED = 6       # so many elements of a list are compared with a new one
 SHORT = 60       # a function with so few parts is followed where it is called
 DOUBTS = 8       # so many ways are remembered on which one promise is not shown
-NOT_FOLLOWED = (ClosureExpr, DeferStmt, LockStmt, ParallelForStmt, ParallelScopeStmt, UnsafeStmt)
+NOT_FOLLOWED = (ClosureExpr, DeferStmt, LockStmt, ParallelScopeStmt, UnsafeStmt)
 COMPARE = {"<": lt, "<=": le, "==": eq, ">": lambda x, y: lt(y, x), ">=": lambda x, y: le(y, x), "!=": lambda x, y: either(lt(x, y), lt(y, x))}
 LONGEST = (1 << 63) - 1
 TEXT = ("Str", "String")
@@ -47,7 +47,7 @@ SAME = {"slice_view", "vec_clone", "deep_clone", "lib_copy", "lib_str_clone", "l
 LOOKS = SAME | {"lib_len", "lib_get", "lib_look", "lib_contains", "lib_cut", "lib_eq", "lib_cmp", "lib_opt_is_some", "lib_opt_is_none", "lib_res_is_ok",
                 "lib_res_is_err", "lib_unwrap_or", "slice_first", "slice_last", "vec_capacity", "lib_map_keys", "lib_set_contains"}
 SHORTER = {"vec_pop", "vec_try_pop", "vec_swap_remove", "vec_remove"}
-NEVER_STOPS = LOOKS - {"lib_cut"}  # what a contract may use without a proof that it can be computed
+NEVER_STOPS = LOOKS - {"lib_cut"} | {"vec_resize", "vec_push"}  # what a contract may use without a proof that it can be computed
 REORDER = {"vec_swap", "vec_sort", "vec_reverse"}
 
 Promise = namedtuple("Promise", "line text proven")  # `text` as it is written; of a function that is called, with its name in front
@@ -196,10 +196,12 @@ class _Walk:
         self.at_one = False  # `self.at` is an element that a `forall` speaks about right now
         self.inside = (name,)  # the functions whose body is followed now
         self.contract = None   # what runs is a contract: "shown" has to be computed without a stop, "trusted" was computed already
-        self.each = []  # (a list, the `require forall x in list` about it)
-        self.orders = []  # (a list, "<" or "<=" ..., first, last): each of these elements stands so to the next one
-        self.spans = []  # (a list, the `require forall i in a..b` that reads it, what it adds to i to do so)
+        self.each = []  # (guard, a list, the `require forall x in list` about it)
+        self.orders = []  # (guard, a list, "<" or "<=" ..., first, last): each of these elements stands so to the next one
+        self.spans = []  # (guard, a list, the `require forall i in a..b` that reads it, what it adds to i to do so)
         self.at = atom(next(self.numbers))  # any number at all, a negative one too: `forall i in -5..5`
+        self._in_computed = False
+        self._pw_target = None  # (dst_decl, loop_decl, new_dst, elem_type) during pointwise loop evaluation
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
@@ -214,12 +216,12 @@ class _Walk:
                     continue
                 if isinstance(part.iterable, RangeExpr):
                     for of, more in self.reads(part):
-                        if (obj := self._only_certain(self.quietly(of, state), state)) is not None:
-                            self.spans.append((obj, part, more))
+                        for end, obj in self.quietly(of, state):
+                            self.spans.append((self._guard_of(end, state), obj, part, more))
                     self.orders += self.ordered(part, state)
                 else:
-                    if (obj := self._only_certain(self.quietly(part.iterable, state), state)) is not None:
-                        self.each.append((obj, part))
+                    for end, obj in self.quietly(part.iterable, state):
+                        self.each.append((self._guard_of(end, state), obj, part))
         self.own = own = [[] for _ in fn.ensures]
         if state is not None:
             self.entry = State(self.entry.env, state.facts)
@@ -724,15 +726,17 @@ class _Walk:
                 out.append(found)
         return out
 
+    def _guard_of(self, end, state):
+        """The path condition added on top of `state` to reach `end`."""
+        extra = end.facts[len(state.facts):] if end.facts[:len(state.facts)] == state.facts else end.facts
+        return both(*extra) if extra else TRUE
+
     def _only_certain(self, ways, state):
         """The single value of `ways` only if evaluating it did not depend on an unproven branch condition."""
         if len(ways) != 1:
             return None
-        end, value = ways[0]
-        extra = end.facts[len(state.facts):] if end.facts[:len(state.facts)] == state.facts else end.facts
-        if not extra or self.proven(state, both(*extra)):
-            return value
-        return None
+        guard = self._guard_of(ways[0][0], state)
+        return ways[0][1] if guard == TRUE or self.proven(state, guard) else None
 
     def ordered(self, clause, state) -> list:
         """`forall i in 1..v.len: v[i - 1] <= v[i]` says more: every element is <= each one behind it."""
@@ -744,18 +748,20 @@ class _Walk:
         (of, n), (_, m) = reads  # as they stand in the text: the left one first
         op = body.op if n < m else {"<": ">", "<=": ">=", ">": "<", ">=": "<="}[body.op]
         found = self.quietly(TupleLit(items=(of, clause.iterable.start, clause.iterable.end), span=clause.span, node_id=clause.node_id), state)
-        value = self._only_certain(found, state)
-        if value is None:
-            return []
-        obj, a, b = value.parts.values()
-        return [(obj, op, plus(a, number(min(n, m))), plus(b, number(max(n, m) - (not clause.iterable.inclusive))))] if _is_number(a) and _is_number(b) else []
+        out = []
+        for end, value in found:
+            obj, a, b = value.parts.values()
+            if _is_number(a) and _is_number(b):
+                out.append((self._guard_of(end, state), obj, op, plus(a, number(min(n, m))), plus(b, number(max(n, m) - (not clause.iterable.inclusive)))))
+        return out
 
     def in_order(self, state, obj, i, value, others):
         """What the order of the whole list says about two of its elements."""
-        for about, op, first, last in self.orders:
-            if state and self.tf is self.root and about.itself() is obj.itself() and state.age == 0:
+        for guard, about, op, first, last in self.orders:
+            if state and self.tf is self.root and about.itself() is obj.itself() and state.age == 0 and (guard == TRUE or self.proven(state, guard)):
+                guarded = () if guard == TRUE else (negated(guard),)
                 for j, other in others:
-                    outside = [lt(i, first), lt(last, i), lt(j, first), lt(last, j)]
+                    outside = [*guarded, lt(i, first), lt(last, i), lt(j, first), lt(last, j)]
                     state = state and state.add(either(le(j, i), *outside, self.compared(op, value, other)), either(le(i, j), *outside, self.compared(op, other, value)))
         return state
 
@@ -782,8 +788,8 @@ class _Walk:
         """What follows from `value` being the element `i` of the list `obj`."""
         state = state and state.add(self.if_at(i, value, self.element(obj, typ, state.age)))
         state = self.in_order(state, obj, i, value, [(self.at, self.element(obj, typ, 0))])
-        for about, clause, more in self.spans:
-            if state and self.tf is self.root and about.itself() is obj.itself() and state.age == 0:
+        for guard, about, clause, more in self.spans:
+            if state and self.tf is self.root and about.itself() is obj.itself() and state.age == 0 and (guard == TRUE or self.proven(state, guard)):
                 known, self.spans = self.spans, []
                 env, at = {**self.entry.env}, plus(i, number(more), -1)
                 kept = self.contract
@@ -799,8 +805,8 @@ class _Walk:
                             state = State(state.env, res[0][0].facts, state.age).add(true)
                 finally:
                     self.spans, self.contract = known, kept
-        for about, clause in self.each:
-            if state and self.tf is self.root and about.itself() is obj.itself() and state.age == 0:
+        for guard, about, clause in self.each:
+            if state and self.tf is self.root and about.itself() is obj.itself() and state.age == 0 and (guard == TRUE or self.proven(state, guard)):
                 known, self.each = self.each, []  # the clause may read elements itself
                 then = State({**self.entry.env, clause.node_id: value}, state.facts)  # it was true when the function began
                 ways = self.quietly(clause.body, then)
@@ -953,15 +959,17 @@ class _Walk:
         if callee.before:
             raise Bodiless(name)
         if name in self.inside or self.typed.functions[name].extern_calls or callee.ast.return_type in (None, "void") \
-                or any(isinstance(n, (*NOT_FOLLOWED, WhileStmt, ForStmt)) or getattr(n, "unsafe", False) for s in callee.ast.body for n in walk(s)):
+                or any(isinstance(n, (*NOT_FOLLOWED, ParallelForStmt, WhileStmt)) or getattr(n, "unsafe", False) for s in callee.ast.body for n in walk(s)):
             return None
-        kept = self.tf, self.entry, self.exits, self.inside
-        self.tf, self.entry, self.exits, self.inside = callee, before, [], (*self.inside, name)
+        kept = self.tf, self.entry, self.exits, self.inside, self._in_computed
+        self.tf, self.entry, self.exits, self.inside, self._in_computed = callee, before, [], (*self.inside, name), True
         try:
             self.block(callee.ast.body, before)
             return None if any(end.age != before.age for end, _, _ in self.exits) else [(end.facts, value) for end, _, value in self.exits]
+        except GiveUp:
+            return None
         finally:
-            self.tf, self.entry, self.exits, self.inside = kept
+            self.tf, self.entry, self.exits, self.inside, self._in_computed = kept
 
     def helper(self, name, callee, before):
         """The same for a short function that promises nothing itself, called by one that runs: what is true if it comes back."""
@@ -1164,12 +1172,127 @@ class _Walk:
                         st = st.put(decl, v.part(i, lambda: self.fresh(typ)) if isinstance(v, Obj) else self.fresh(typ))
                 out.append(st)
             return out
+        if isinstance(s, ParallelForStmt):
+            res = self.pointwise_map(s, state)
+            if res is None:
+                raise GiveUp("ParallelForStmt")
+            return res
         if isinstance(s, (WhileStmt, ForStmt)):
+            if isinstance(s, ForStmt) and (self._in_computed or any(self.of_each(n) for c in self.tf.ast.ensures for n in walk(c))):
+                if (res := self.pointwise_map(s, state)) is not None:
+                    return res
+            if self._in_computed:
+                raise GiveUp(type(s).__name__)
             return self.loop(s, state)
         raise GiveUp(type(s).__name__)
 
+    def _always_writes_at(self, stmts, dst_decl: int, loop_decl: int) -> bool:
+        """Every path through `stmts` assigns `dst[loop_var] = ...`."""
+        for s in reversed(stmts or ()):
+            if isinstance(s, AssignStmt) and isinstance(s.target, Index) and isinstance(s.target.obj, Var) and isinstance(s.target.index, Var):
+                if self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self.tf.resolved.get(s.target.index.node_id) == loop_decl:
+                    return True
+            if isinstance(s, IfStmt) and s.else_body:
+                if self._always_writes_at(s.then_body, dst_decl, loop_decl) and self._always_writes_at(s.else_body, dst_decl, loop_decl):
+                    return True
+        return False
+
+    def pointwise_map(self, s, state):
+        """Summarize a pure `for i in 0..n` / `parallel for i in 0..n` loop that fills every `dst[i]` independently."""
+        if self.at_one or not isinstance(s.iterable, RangeExpr) or s.iterable.inclusive:
+            return None
+        if isinstance(s, ForStmt) and (s.inout or s.second or s.pair or s.mutable):
+            return None
+        if isinstance(s, ParallelForStmt):
+            pinfo = self.tf.parallel_info.get(s.node_id, {})
+            if pinfo.get("gathers") or pinfo.get("together") or pinfo.get("mutexes"):
+                return None
+        body_nodes = [n for st in s.body for n in walk(st)]
+        if any(isinstance(n, (ForStmt, ParallelForStmt, WhileStmt, BreakStmt, ContinueStmt, ReturnStmt,
+                              LockStmt, DeferStmt, UnsafeStmt, ClosureExpr, ParallelScopeStmt, InOutArg))
+               or (isinstance(n, Match) and n.inout)
+               or getattr(n, "unsafe", False) or n.node_id in self.tf.extern_calls for n in body_nodes):
+            return None
+        locals_in = {s.node_id}
+        for n in body_nodes:
+            if isinstance(n, LetStmt):
+                locals_in.add(n.node_id)
+            elif isinstance(n, TupleLetStmt):
+                tl = self.tf.tuple_lets.get(n.node_id, {})
+                locals_in.update(d for d, _, _ in tl.get("decls", ()) if d is not None)
+        dst_decl = None
+        write_obj_ids: set[int] = set()
+        for n in body_nodes:
+            if isinstance(n, MethodCall) and (
+                    self.tf.builtin_calls.get(n.node_id, {}).get("kind") in (SHORTER | REORDER | {"vec_push", "vec_clear", "vec_resize", "vec_extend_from_slice"})
+                    or n.receiver_inout or self.tf.method_calls.get(n.node_id, {}).get("self_mode") == "inout"):
+                return None
+            if isinstance(n, CompoundAssignStmt):
+                d, _, _, _ = self.place(n.target)
+                if d not in locals_in:
+                    return None
+            elif isinstance(n, AssignStmt):
+                if isinstance(n.target, Var) and self.tf.resolved.get(n.target.node_id) in locals_in:
+                    continue
+                if isinstance(n.target, Index) and isinstance(n.target.obj, Var) and isinstance(n.target.index, Var):
+                    d = self.tf.resolved.get(n.target.obj.node_id)
+                    idx_d = self.tf.resolved.get(n.target.index.node_id)
+                    if d is not None and d not in locals_in and idx_d == s.node_id:
+                        if dst_decl is None:
+                            dst_decl = d
+                        elif dst_decl != d:
+                            return None
+                        write_obj_ids.add(n.target.obj.node_id)
+                        continue
+                return None
+        if dst_decl is None or not self._always_writes_at(s.body, dst_decl, s.node_id):
+            return None
+        if any(isinstance(n, Var) and self.tf.resolved.get(n.node_id) == dst_decl and n.node_id not in write_obj_ids for n in body_nodes):
+            return None
+        dst_obj = state.env.get(dst_decl)
+        elem = list_elem(dst_obj.typ) if isinstance(dst_obj, Obj) else None
+        if not elem or elem not in (*INT_TYPES, "bool"):
+            return None
+        ends = self.eval_all((s.iterable.start, s.iterable.end), state)
+        if (ab := self._only_certain(ends, state)) is None:
+            return None
+        a, b = ab
+        if a != number(0) or not _is_number(b) or not self.proven(state, eq(b, self.length(dst_obj))):
+            return None
+        new_dst = Obj(dst_obj.typ)
+        base = ends[0][0].add(eq(self.length(new_dst), self.length(dst_obj)))
+        if base is None:
+            return []
+        inside, outside = self.split(base, both(le(number(0), self.at), lt(self.at, b)))
+        out: list[State] = []
+        if outside is not None:
+            out.append(outside.put(dst_decl, new_dst))
+        if inside is not None:
+            pw_key = ("_pw", s.node_id)
+            kept_pw, kept_calls = self._pw_target, dict(self.calls)
+            self._pw_target = (dst_decl, s.node_id, pw_key)
+            try:
+                ran = self.block(s.body, inside.put(s.node_id, self.at).put(dst_decl, new_dst))
+            finally:
+                self._pw_target = kept_pw
+            if any(pw_key not in st.env for st in ran):
+                self.calls = kept_calls
+                return None
+            for st in ran:
+                val = st.env[pw_key]
+                clean_env = {k: v for k, v in st.env.items() if k not in (pw_key, s.node_id)}
+                bound = State(clean_env, st.facts, st.age).add(self.compared("==", self.element(new_dst, elem, st.age), val))
+                if bound is not None:
+                    out.append(bound)
+        return self.few(out)
+
     def assign(self, s, state):
         """As the program does it: `=` takes the value first, `+=` the place; an index is computed once."""
+        if self._pw_target is not None and isinstance(s, AssignStmt) and isinstance(s.target, Index) \
+                and isinstance(s.target.obj, Var) and isinstance(s.target.index, Var):
+            dst_decl, loop_decl, pw_key = self._pw_target
+            if self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self.tf.resolved.get(s.target.index.node_id) == loop_decl:
+                return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
         target, step = s.target, isinstance(s, CompoundAssignStmt)
         decl, path, inside, _ = self.place(target)
         if inside and not isinstance(target, Index):  # v[i].x = ...

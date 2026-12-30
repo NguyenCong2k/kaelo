@@ -639,3 +639,60 @@ fn t0() -> int {
     }
     1
 }
+#affine_interleave = 6512
+fn t0() -> int {
+    let n: usize = 8
+    var a = [0; 8]
+    var b = [0; 8]
+    var out = [0; 16]
+    for i in 0..n {
+        a[i] = (i as int) * 10
+        b[i] = (i as int) * 10 + 1
+    }
+    parallel for i in 0..n {
+        out[2 * i] = a[i]
+        out[2 * i + 1] = b[i]
+    }
+    var s = 0
+    for i in 0..16 { s += out[i] * ((i as int) + 1) }
+    s
+}
+#affine_rgba = 240
+fn t0() -> int {
+    var rgba = [0; 40]
+    parallel for i in 0..10 {
+        let v = i as int
+        rgba[4 * i] = v
+        rgba[4 * i + 1] = v + 1
+        rgba[4 * i + 2] = v + 2
+        rgba[4 * i + 3] = v + 3
+    }
+    rgba.sum()
+}
+#affine_clash_2_4 refused E235
+fn t0() -> int {
+    var out = [0; 100]
+    parallel for i in 0..10 {
+        out[2 * i] = i as int
+        out[4 * i] = i as int
+    }
+    0
+}
+#affine_clash_shift refused E235
+fn t0() -> int {
+    var out = [0; 100]
+    parallel for i in 0..10 {
+        out[2 * i] = i as int
+        out[2 * i + 2] = i as int
+    }
+    0
+}
+#affine_clash_adjacent refused E235
+fn t0() -> int {
+    var out = [0; 100]
+    parallel for i in 0..10 {
+        out[i] = i as int
+        out[i + 1] = i as int
+    }
+    0
+}

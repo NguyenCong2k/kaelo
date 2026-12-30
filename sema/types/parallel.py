@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -154,7 +155,45 @@ class _AccessScan:
             elif self._own_index(x) and self._own_index(y) or (
                     isinstance(x, Lit) and isinstance(y, Lit) and x.value != y.value):
                 return True
+            elif (ax := self._affine(x)) is not None and (ay := self._affine(y)) is not None:
+                (s1, o1), (s2, o2) = ax, ay
+                if (s1 == s2 and o1 == o2) or (o2 - o1) % math.gcd(s1, s2) != 0:
+                    return True
         return False
+
+    def _affine(self, index) -> tuple[int, int] | None:
+        """(stride, offset) when `index` is `stride * i + offset` with integer constants and stride > 0."""
+        def lin(e) -> tuple[int, int] | None:
+            e = bare(e)
+            if self._own_index(e):
+                return 1, 0
+            if isinstance(e, Lit) and isinstance(e.value, int) and not isinstance(e.value, bool):
+                return 0, e.value
+            if isinstance(e, Binary) and e.op in ("+", "-", "*"):
+                l, r = lin(e.left), lin(e.right)
+                if l is None or r is None:
+                    return None
+                if e.op == "+":
+                    return l[0] + r[0], l[1] + r[1]
+                if e.op == "-":
+                    return l[0] - r[0], l[1] - r[1]
+                if l[0] == 0:
+                    return l[1] * r[0], l[1] * r[1]
+                if r[0] == 0:
+                    return r[1] * l[0], r[1] * l[1]
+            return None
+        got = lin(index)
+        return got if got is not None and 0 < got[0] < (1 << 30) and 0 <= got[1] < (1 << 30) else None
+
+    def affine_guard(self) -> tuple[int, int]:
+        """(max_stride, max_offset) of affine writes, so codegen prevents wrap-around aliasing even under --fast."""
+        stride, offset = 1, 0
+        for w in self.writes():
+            for kind, x in w.way:
+                if kind == "at" and (ax := self._affine(x)) is not None and ax != (1, 0):
+                    stride = max(stride, ax[0])
+                    offset = max(offset, max(0, ax[1]))
+        return stride, offset
 
     def _own_index(self, index) -> bool:
         index = bare(index)
@@ -503,6 +542,7 @@ class _ParallelMixin:
             "written": {w.decl for w in acc.writes()},  # also the lists it only sees
             "together": self._wait_for_each_other(acc.captured),
             "mutexes": self._mutexes_of(acc.captured),
+            "affine_guard": acc.affine_guard(),
         }
 
     def _changed_in_place(self, acc) -> list[int]:
