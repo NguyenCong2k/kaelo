@@ -15,7 +15,7 @@ from core.tree import (
 from core.diagnostics import Diagnostic, ErrorCode
 from syntax.display import readable
 from sema.owners.loans import live_views
-from sema.forms.params import READ
+from sema.owners.keeps import READ, only_looks
 from core.flow import is_panic
 from core.types import is_a, is_owned_type, slice_elem
 from sema.common import MUTATING_KINDS, can_clone, is_borrow_type, storage_origins
@@ -488,6 +488,7 @@ class FunctionOwnership:
 
     def _expr_match(self, e, mode, state, active_iters):
         info = self.tf.match_info.get(e.node_id, {})
+        info.setdefault("borrow", only_looks(e, self.tf, self.typed))
         if e.node_id in self.copied:  # an arm changes what the match looks at
             info["borrow"] = False
             self.copied.add(e.scrutinee.node_id)

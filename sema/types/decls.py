@@ -22,8 +22,7 @@ from core.types import (
     LIVE, args_of, is_a, is_fn_ptr_type, is_owned_type, is_ptr, is_shared, items_of, list_elem, made, parse_fn_ptr_type, slice_elem, split_tuple_types,
     type_node, vec_elem,
 )
-from sema.forms.params import READ, ReadParams
-from sema.forms.receivers import Receivers
+from sema.owners.keeps import decide
 from sema.facts.effects import calls, check_uses
 from sema.types.contracts import check_contract_clauses
 from sema.facts.analysis import float_compares
@@ -51,7 +50,6 @@ class _DeclsMixin:
         self.enum_ast: dict[str, EnumDecl] = {}
         self.entries: dict[str, dict] = {}
         self.entry_order: list[str] = []
-        self.read_params = ReadParams()
         self._lifts: dict[tuple, tuple] = {}  # see _lifted
         self._json_made: set[tuple] = set()  # (type, "read", "write" or "whole") made so far
         self._derivations: set[tuple] = set()  # (type, "show" or "equal") written so far
@@ -307,9 +305,6 @@ class _DeclsMixin:
                                   self.struct_ast[name])
             if name not in self.settled:
                 self.unsettled.append(name)
-            for variant, payload in self.enums.get(name, ()):
-                if variant not in ("Some", "Ok", "Err"):  # Option and Result hold anything
-                    self.read_params.owned_parts.setdefault(variant, set()).update(i for i, t in enumerate(payload) if self.owns(t))
         return not self.diagnostics
 
     def _check_promises(self, units):
@@ -384,55 +379,8 @@ class _DeclsMixin:
                                     is_method=True, receiver_type=tsym.canonical,
                                     self_mode=self_mode)
 
-    def _called(self, module, name):
-        """The function or the template that a call in this module means, or None: one of the library."""
-        try:
-            return self.ns.resolve_function(module, name).canonical
-        except ResolutionError:
-            pass
-        try:
-            found = self.ns.template(module, name)
-        except ResolutionError:  # it is private there
-            return None
-        return self._template_key(*found) if found else None
-
-    @staticmethod
-    def _template_key(module, name):
-        return f"{module}::{name}[]"  # no function has such a name
-
-    def _templates(self):
-        """What `_read_key` gives, for every function with type parameters. An instance is made when a call needs it, often after the
-        function that calls it was looked at: until then the template says what it keeps, which is the same for all types."""
-        for unit in self.ns.units:
-            made = unit.program.generics
-            for name, decl in made.declared.items():
-                if isinstance(decl, Function):
-                    yield decl, ("function", self._template_key(unit.unit_id, name)), Receivers(self.ns, unit.unit_id, decl, None)
-            for name, impl in made.methods.items():
-                for fn in impl.methods:
-                    yield fn, ("method", ((unit.unit_id, name), fn.name)), Receivers(self.ns, unit.unit_id, fn, name)
-
-    def _read_key(self, entry):
-        """(function, kind and name by which calls find it, what is known of its variables). The instances of a type count as one."""
-        fn, key = entry["ast"], ("function", entry["canonical"])
-        if entry["is_method"]:
-            symbol = self.ns.type_symbols[entry["receiver_type"]]
-            key = "method", ((symbol.module_id, symbol.made[0] if symbol.made else symbol.raw), fn.name)
-        return fn, key, self._receivers(entry)
-
-    def _receivers(self, entry) -> Receivers:
-        if "receivers" not in entry:
-            own = entry["receiver_type"]
-            entry["receivers"] = Receivers(self.ns, entry["module_id"], entry["ast"], own and KNOWN + own)
-        return entry["receivers"]
-
-    def _parameter_mode(self, entry, i: int, param, typ: str) -> str:
-        reads = param.mode == "" and self.owns(typ) and self.read_params.is_read(self._read_key(entry), i)
-        return READ if reads else param.mode
-
-    def _resolve_signatures(self, names, templates=()) -> bool:
+    def _resolve_signatures(self, names) -> bool:
         """Types and modes of the parameters of these functions."""
-        self.read_params.add([*templates, *(self._read_key(self.entries[n]) for n in names)], self._called)
         for canonical in names:
             entry = self.entries[canonical]
             fn = entry["ast"]
@@ -458,7 +406,7 @@ class _DeclsMixin:
                     ok = False
                     break
                 param_types.append(pt)
-                param_modes.append(self._parameter_mode(entry, len(param_modes), p, pt))
+                param_modes.append(p.mode)
             if not ok:
                 continue
             ret_t = None
@@ -580,7 +528,7 @@ class _DeclsMixin:
         if self.diagnostics:
             return None, self.diagnostics
         self._functions_known = True
-        if self.diagnostics or not self._resolve_signatures(list(self.entry_order), self._templates()) or not self._collect_externs():
+        if self.diagnostics or not self._resolve_signatures(list(self.entry_order)) or not self._collect_externs():
             return None, self.diagnostics
         try:
             self._take_fresh()
@@ -612,6 +560,7 @@ class _DeclsMixin:
             function_order=tuple(order), struct_meta=dict(self.struct_meta),
             enum_meta=dict(self.enum_meta), namespace=self.ns,
             externs=dict(self.externs), owning_structs=self.owning_structs, ends=self.ends)
+        decide(checked, self.memory.modes if self.memory else {})
         self.diagnostics += check_uses(checked)
         return (None, self.diagnostics) if self.diagnostics else (checked, [])
 

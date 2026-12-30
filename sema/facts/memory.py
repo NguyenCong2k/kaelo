@@ -3,14 +3,17 @@
 A function that had no mistake has none now if nothing changed that its checking looks at:
 
 - the text of the function itself;
-- the head of each function that it names (what stands in front of the body), together with what the compiler found out about the
-  parameters (which ones are only read), and the heads of those that such a head names;
+- the head of each function that it names (what stands in front of the body), and the heads of those that such a head names;
 - everything else in the program that is no function body: structs, methods as they are declared, constants, imports, templates;
 - the compiler.
 
 `Memory` makes one key of all that for each function. If it is the one from the last time, the checker takes the function as it is
 declared (`TypedFunction.before`) and leaves its body alone. What the body does besides computing is remembered with the key, since
 others need to know: `sema/facts/effects.py`.
+
+Which parameters a function only reads counts for those that call it, too, but is only known after its body was looked at
+(`sema/owners/keeps.py`). So these answers are remembered as well (`Memory.modes`), and if one of them is another one now, the program is
+checked again as a whole.
 
 It only ever says "no mistake". As soon as there is one anywhere, the program is checked again as a whole, so every message comes from
 there; so does whatever `check` says about a promise that it cannot prove, or about a `???`. A build does not ask the memory at all.
@@ -60,9 +63,9 @@ class Memory:
         self.keys: dict[str, bytes] = {}  # function -> its key
         self.looked_at = set()  # the functions of `followed`, and what they call
         try:
-            self.known = marshal.loads(load(self.file, self.made_from) or b"")  # function -> (its key, *Acts)
+            self.known, self.modes = marshal.loads(load(self.file, self.made_from) or b"")  # function -> (its key, *Acts); -> those of its parameters
         except (EOFError, ValueError, TypeError):  # not there yet, or not whole
-            self.known = {}
+            self.known, self.modes = {}, {}
 
     def look(self, checker):
         """Makes the keys, as soon as the checker knows what each function takes and gives."""
@@ -91,7 +94,7 @@ class Memory:
                 body = text.rfind("{", start, first)
                 if first == end or _code(text[body + 1:first]):  # nobody wrote that statement: then all of it is the head
                     body = end
-                head = unit.unit_id, text[start:body], fn.is_pub, repr(fn.attributes), entry["param_modes"]
+                head = unit.unit_id, text[start:body], fn.is_pub, repr(fn.attributes)
                 if entry["is_method"]:  # it is found by the type of a value: nobody can say from the text who means it
                     rest.append(repr(head))
                 else:
@@ -121,13 +124,21 @@ class Memory:
         for name, text in self.texts.items():
             entry = entries[name]
             if name not in followed and entry["ast"].name not in ("main", "__main"):
-                self.keys[name] = digest(around, name, text, entry["ast"].is_pub, repr(entry["ast"].attributes), entry["param_modes"], named(words[name]))
+                self.keys[name] = digest(around, name, text, entry["ast"].is_pub, repr(entry["ast"].attributes), named(words[name]))
 
     def lacks(self, typed) -> bool:
         """Is the body of a function not there that an extension looks at? Then the program is read again with all of them."""
         first = [name for name, tf in typed.functions.items() if any(a.name in self.followed for a in tf.ast.attributes)]
         self.looked_at = reached(first, what_runs(typed)) if first else set()
         return any(name in self.looked_at and tf.before for name, tf in typed.functions.items())
+
+    def outdated(self, typed) -> bool:
+        """Did a function that is new here keep other parameters the last time? Then those that call it may say something else."""
+        now = self._modes(typed)
+        return any(tf.before for tf in typed.functions.values()) and any(now[name] != old for name, old in self.modes.items() if name in now)
+
+    def _modes(self, typed) -> dict:
+        return {name: tuple(p.mode for p in tf.ast.params) for name, tf in typed.functions.items() if name in self.plain}
 
     def before(self, name) -> Acts | None:
         """What the function did the last time, if nothing changed since."""
@@ -178,5 +189,6 @@ class Memory:
                 continue
             promises = [tuple((p.line - tf.ast.span.line, p.text) for p in part) for part in promises] if promises else (None, None)
             known[name] = key, *(tuple(sorted(x)) for x in (uses, touches, runs)), *promises, self._relied(relied(name))
-        if known != self.known:
-            save(self.file, self.made_from, marshal.dumps(known))
+        modes = self._modes(typed) if known else {}
+        if (known, modes) != (self.known, self.modes):
+            save(self.file, self.made_from, marshal.dumps((known, modes)))

@@ -13,7 +13,7 @@ from core.diagnostics import Diagnostic, ErrorCode
 from core.tree import AssignStmt, BreakStmt, Call, ContinueStmt, ExprStmt, LockStmt, MethodCall, ReturnStmt, StructLit, walk
 from syntax.display import readable
 from sema.names.library import APIS
-from sema.forms.params import READ
+from sema.owners.keeps import READ
 
 SHARED = ("lib_atomic_", "lib_chan_", "lib_mutex_", "lib_into_inner")  # kinds of calls: the value belongs to several threads
 OF_KIND = {"lib_" + kind: effect for effect, _params, _result, kind in APIS.values() if effect}

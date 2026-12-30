@@ -29,10 +29,10 @@ People write the short form, and the core knows only one form. While `sema/` wor
 |---|---|---|
 | `names/` | whose name it is, what the library has | `namespace.py`, `library.py`, `prelude.py`; `constants.py` the values of constants |
 | | a version of its own for each generic function and type | `instances.py`, `interfaces.py` |
-| `forms/` | short forms into core forms | `adapt.py`, `arguments.py`, `loops.py`, `patterns.py`, `closures.py`, `methods.py`, `functions.py`, `derived.py`, `keys.py`, `rewrite.py`, `params.py`, `receivers.py` |
+| `forms/` | short forms into core forms | `adapt.py`, `arguments.py`, `loops.py`, `patterns.py`, `closures.py`, `methods.py`, `functions.py`, `derived.py`, `keys.py`, `rewrite.py` |
 | | JSON: a function is made for each type (what they share is in `std/json.klo`) | `json.py` |
 | `types/` | checks types | `checker.py` puts all parts together; `decls.py`, `stmts.py`, `exprs.py`, `calls.py`, `parallel.py`, `contracts.py`; `fixed.py` only for `[T; N]`, `shared.py` only for `Mutex`, `Channel` and `AtomicI64`, `holes.py` for `???` |
-| `owners/` | who holds a value, who borrows it, when it ends | `ownership.py`, `loans.py`, `places.py` |
+| `owners/` | who holds a value, who borrows it, when it ends | `keeps.py` which parameters are only read; `ownership.py`, `loans.py`, `places.py` |
 | `facts/` | what a function does besides computing | `effects.py` |
 | | which functions need no new check after the last `check` | `memory.py` |
 | | what is certain about numbers and their order, to leave out needless work | `analysis.py`, `natural.py`, `operations.py` |
@@ -42,6 +42,8 @@ People write the short form, and the core knows only one form. While `sema/` wor
 `core/types.py` is the only place that knows how a type is written: `Vec[i64]`, `HashMap[String,i64]`. Others ask `args_of`, `is_a` and `list_elem`, and put types together with `made`.
 
 `ownership.py` is the only place that decides who holds a value. It writes two tables into the `TypedFunction`: `given_away` (which use takes the value out of the variable) and `never_runs` (which statements are never reached). `codegen/` and `interp/` only read them, and never guess.
+
+`keeps.py` decides which parameters a function only reads (`Param.mode` is `READ`), after all types are known and before anything is said about owners. No check of types may ask for it: what a call makes on the spot always gets a name there, which serves both.
 
 A struct with a `drop` is a type that has to end, like every type that holds memory, so it needs no rule of its own. `syntax/parser.py` adds a hidden field `LIVE` = `true` at its end; a value that was taken away leaves only zeros behind, so that field becomes `false`, and `glue.py` knows not to call `drop`. `typed.ends` says which types have a `drop`, and `typed.ends_in(type)` which ones run when a value ends; `effects.py` asks it for `uses`. What came last always ends first: variables, fields, items, entries of a table.
 
