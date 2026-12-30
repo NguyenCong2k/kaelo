@@ -251,6 +251,47 @@ fn input() { print(io.read_line()) }
         self.assertEqual(last["steps"][0]["vars"], {"i": 1499})
         self.assertIsNone(last["next_skip"])
 
+    def test_trace_dynamic_backward_slice(self):
+        """`trace` with `slice` extracts only causally relevant steps, dropping unrelated loop noise."""
+        path = str(self.file)
+        self.file.write_text("""fn bump(v: int) -> int { v + 5 }
+fn calc(x: int, flag: bool) -> int {
+  var noise = 0
+  for i in 0..40 { noise += i }
+  var a = x * 2
+  if flag { a = bump(a) }
+  var more_noise = noise * 3
+  let _ = more_noise
+  a + 1
+}
+fn boom(x: int) -> int {
+  var noise = 0
+  for i in 0..30 { noise += i }
+  let d = x - 3
+  100 / d
+}
+""", encoding="utf-8")
+        res = json.loads(self.tool("trace", file=path, fn="calc", args="4, true", slice="result"))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["result"], 14)
+        self.assertEqual(res["slice"]["target"], "result")
+        self.assertLess(res["slice"]["kept"], 15)
+        self.assertGreater(res["slice"]["recorded"], 80)
+        names_in_slice = {k for s in res["steps"] for k in s.get("vars", {})}
+        self.assertIn("a", names_in_slice)
+        self.assertNotIn("noise", names_in_slice)
+        self.assertNotIn("more_noise", names_in_slice)
+        self.assertTrue(any(s["event"] == "branch" and s.get("taken") is True for s in res["steps"]))
+        self.assertTrue(any(s["fn"] == "bump" and s["event"] == "return" and s.get("result") == 13 for s in res["steps"]))
+
+        err = json.loads(self.tool("trace", file=path, fn="boom", args="3", slice="error", ok=False))
+        self.assertFalse(err["ok"])
+        self.assertEqual(err["slice"]["target"], "error")
+        self.assertLess(err["slice"]["kept"], 10)
+        err_vars = {k for s in err["steps"] for k in s.get("vars", {})}
+        self.assertIn("d", err_vars)
+        self.assertNotIn("noise", err_vars)
+
     def test_running_one(self):
         path = str(self.file)
         self.file.write_text('fn twice(n: int) -> int { n * 2 }\nfn main() {\n  print(io.read_line() ?? "nothing")\n  print(env.args())\n  while env.args().len > 1 {}\n}\n',

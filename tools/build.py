@@ -11,6 +11,7 @@ from codegen import generate
 from codegen.c_abi import shims
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import TRIPLES
+from core.tree import Var, walk
 from core.clang import cache_dir, clang, digest, ensure_llvm_path, keep, run_clang
 from runtime.cache import can_lto, linker_flags
 from sema.names.prelude import of_library
@@ -137,15 +138,46 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     return made
 
 
-def not_proven(typed) -> dict[str, list]:
+def not_proven(typed, prover: Prover | None = None) -> dict[str, list]:
     """{function: [(which, where, its text)]} for each `ensure` in the program that is not proven."""
-    prover, found = Prover(typed), {}
+    prover, found = prover or Prover(typed), {}
     for name, tf in typed.functions.items():
         if tf.ensures and not of_library(tf.ast.span):
             open_ = [(i, clause.span, text) for i, (clause, text, p) in enumerate(zip(tf.ast.ensures, tf.ensures, prover.promises(name)[0], strict=True)) if not p.proven]
             if open_:
                 found[name] = open_
     return found
+
+
+def unproven_requires(typed, prover: Prover, kind: str, fast: bool) -> dict[str, tuple[int, ...]]:
+    """Sound gradual verification: {function: indices of `require` clauses that still need a runtime check}.
+    A `require` is omitted in `--keep-contracts` release builds ONLY when the prover proved every caller satisfies it,
+    the function is neither exported nor taken as a first-class function value, and arithmetic is checked (`not fast`)."""
+    # Collect names that may be invoked indirectly through function pointers / closures.
+    indirect: set[str] = set()
+    for tf in typed.functions.values():
+        for n in walk(tf.ast.body):
+            if isinstance(n, Var) and tf.expr_types.get(n.node_id, "").startswith("fn("):
+                indirect.add(n.name)
+    open_call_texts: set[str] = set()
+    for name, tf in typed.functions.items():
+        if of_library(tf.ast.span) or not prover.has(name):
+            continue
+        for p in prover.promises(name)[1]:
+            if not p.proven:
+                open_call_texts.add(p.text)
+    needed: dict[str, tuple[int, ...]] = {}
+    for name, tf in typed.functions.items():
+        if not tf.requires or of_library(tf.ast.span):
+            continue
+        is_export = any(a.name == "export_c" for a in tf.ast.attributes)
+        if fast or is_export or (kind != "exe" and tf.is_pub) or tf.ast.name in indirect or name in indirect:
+            needed[name] = tuple(range(len(tf.requires)))
+            continue
+        keep_idx = tuple(i for i, req in enumerate(tf.requires) if f"{tf.ast.name}: require {req}" in open_call_texts)
+        if keep_idx:
+            needed[name] = keep_idx
+    return needed
 
 
 def build(ns) -> int:
@@ -169,16 +201,21 @@ def build(ns) -> int:
         refuse(f"{checked.path}:{holes[0]['line']}: this part is not written yet", "'kaelo check' says what belongs there; 'kaelo build --debug' builds it all the same",
                code=ErrorCode.E236_NOT_WRITTEN_YET)
     checked.typed.checked = profile == "debug" or not ns.fast
-    doubts = {} if profile == "debug" else not_proven(checked.typed)
+    is_program = "main" in checked.typed.functions
+    kind = ns.emit or (KINDS.get(out.suffix) if ns.out else None) or (project.emit if project else "exe" if is_program else "dll")
+    if kind == "exe" and not is_program:
+        refuse("a program needs a 'main'", "write 'fn main() { ... }', or build a library with --emit=dll")
+    prover = None if profile == "debug" else Prover(checked.typed)
+    doubts = {} if profile == "debug" else not_proven(checked.typed, prover)
     keep_contracts = bool(getattr(ns, "keep_contracts", False))
     keep_ensure = bool(ns.keep_ensure or keep_contracts)
     if keep_ensure and profile == "release":
         for name, tf in checked.typed.functions.items():  # what is proven counts on numbers that never wrap around
             tf.kept = tuple(range(len(tf.ensures))) if ns.fast and not of_library(tf.ast.span) else tuple(i for i, *_ in doubts.get(name, ()))
-    is_program = "main" in checked.typed.functions
-    kind = ns.emit or (KINDS.get(out.suffix) if ns.out else None) or (project.emit if project else "exe" if is_program else "dll")
-    if kind == "exe" and not is_program:
-        refuse("a program needs a 'main'", "write 'fn main() { ... }', or build a library with --emit=dll")
+    if keep_contracts and profile == "release":
+        req_needed = unproven_requires(checked.typed, prover, kind, ns.fast)
+        for name, tf in checked.typed.functions.items():
+            tf.kept_requires = req_needed.get(name, ())
     out = out or Path(front.path).with_suffix(suffix(kind, target))
     languages = [x for x in ("cs", "py") if x in (ns.bindgen.split(",") if ns.bindgen else project.bindgen_targets if project else ())]
     if ns.bindgen and len(languages) != len(set(ns.bindgen.split(","))):

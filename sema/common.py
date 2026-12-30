@@ -96,6 +96,7 @@ class TypedFunction:
     requires: tuple[str, ...] = ()  # as it is written
     ensures: tuple[str, ...] = ()
     kept: tuple[int, ...] = ()      # which of `ensures` a release build checks too; tools/build.py decides
+    kept_requires: tuple[int, ...] = ()  # which of `requires` a release build with --keep-contracts checks
     result_decl_id: int | None = None
     param_types: dict[int, str] = field(default_factory=dict)
     decl_types: dict[int, str] = field(default_factory=dict)

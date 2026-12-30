@@ -61,6 +61,7 @@ TOOLS = {
               {"file": FILE, "fn": _text("function"), "args": _text("as for run"),
                "watch": {"type": "array", "items": {"type": "string"}, "description": "only show these variable names"},
                "until": _text("Keep the last steps up to 'error' or the first matching input, loop variable or write, e.g. 'sum < 0', 'blur::out[7] == 9'. Omit skip."),
+               "slice": _text("Dynamic backward slice keeping only causally relevant steps: 'error', 'result', or a variable name (e.g. 'total', 'calc::out'). Omit skip."),
                "skip": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "use next_skip for the next page"},
                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "maximum events (default 100)"},
                "seconds": SECONDS}, ("file", "fn"), RUNS),
@@ -170,7 +171,7 @@ def call(name, given) -> dict:
             says, fine = outside(["diff", a["old"], a["new"]])
         elif name == "trace":
             flag += [f"--watch={v}" for v in a.get("watch", ())]
-            flag += [f"--{k}={a[k]}" for k in ("skip", "limit", "until") if k in a]
+            flag += [f"--{k}={a[k]}" for k in ("skip", "limit", "until", "slice") if k in a]
             says, fine = outside([name, a["file"], *flag], seconds=a.get("seconds", 60))
         elif name == "build":
             says, fine = outside(["build", a["file"], "-o", a["out"]], seconds=300)

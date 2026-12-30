@@ -474,9 +474,12 @@ class BaseMixin:
     def _emit_debug_requires(self):
         is_export = any(a.name == "export_c" for a in self.fn.attributes)
         check_entry = self.typed.check_entry_contracts and is_export
-        if self.profile != "debug" and not check_entry and not getattr(self.typed, "keep_contracts", False):
+        all_reqs = self.profile == "debug" or check_entry
+        if not all_reqs and not (getattr(self.typed, "keep_contracts", False) and self.tf.kept_requires):
             return
-        for req, written in zip(self.fn.requires, self.tf.requires):
+        for i, (req, written) in enumerate(zip(self.fn.requires, self.tf.requires)):
+            if not all_reqs and i not in self.tf.kept_requires:
+                continue
             self._cur_node = req
             ok_v = self._lower_contract_bool(req)
             self.guard_ok_if(ok_v, f"'require {written}' does not hold", req)

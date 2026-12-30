@@ -368,6 +368,34 @@ fn bad(x: int) -> int
         by_fn = {f["name"]: f["ensure"][0]["reason"] for f in data["functions"]}
         self.assertEqual(by_fn, {"vac": "vacuous_require", "stops": "unreachable_return", "unfollowed": "unsupported", "bad": "counterexample"})
 
+    def test_gradual_verification_elides_proven_requires(self):
+        """With `--keep-contracts`, proven internal `require` checks are omitted in release IR while unproven ones are kept."""
+        source = self.write("grad.klo", """fn proven_helper(x: int) -> int
+  require x > 0
+{ x + 1 }
+fn open_helper(x: int) -> int
+  require x > 10
+{ x * 2 }
+fn main() {
+  let a = proven_helper(5)
+  let b = open_helper(a)
+  print(b)
+}
+""")
+        ll_path = self.tmp / "grad.ll"
+        built = kaelo("build", source, "--keep-contracts", "--emit=ll", "-o", ll_path)
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        ir = ll_path.read_text(encoding="utf-8")
+        proven_ir = ir.split("; function proven_helper", 1)[1].split("; function open_helper", 1)[0]
+        open_ir = ir.split("; function open_helper", 1)[1].split("; function main", 1)[0]
+        self.assertNotIn("icmp sgt", proven_ir)
+        self.assertIn("icmp sgt i64", open_ir)
+        exe = self.tmp / ("grad.exe" if os.name == "nt" else "grad.out")
+        self.assertEqual(kaelo("build", source, "--keep-contracts", "-o", exe).returncode, 0)
+        ran = subprocess.run([exe], capture_output=True, text=True)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("'require x > 10' does not hold", ran.stdout + ran.stderr)
+
     def test_what_is_not_proven_is_said_and_can_be_kept(self):
         source = self.write("k.klo", """fn half(x: int) -> int ensure result == x / 2 { x / 2 }
 fn add[T](mut v: [int], x: T) -> int

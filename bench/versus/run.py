@@ -9,7 +9,9 @@ Three kernels measure a library more than a compiler: `sort` (Kaelo has its own,
 small blocks; the others ask the one of the system) and `hash_*` (std::unordered_map must keep its addresses stable).
 """
 import ctypes
+import math
 import os
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -40,29 +42,62 @@ def pin_to_one_core():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
 
 
+def run_with_peak_mb(exe: Path) -> tuple[list[str], float]:
+    """Run `exe` and return (stdout tokens, peak RSS in MB)."""
+    if os.name == "nt":
+        class PMC(ctypes.Structure):
+            _fields_ = [("cb", ctypes.c_uint32), ("PageFaultCount", ctypes.c_uint32),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+        proc = subprocess.Popen([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out, err = proc.communicate()
+        if proc.returncode != 0:
+            raise subprocess.CalledProcessError(proc.returncode, [str(exe)], out, err)
+        pmc = PMC(cb=ctypes.sizeof(PMC))
+        ok = ctypes.WinDLL("psapi").GetProcessMemoryInfo(ctypes.c_void_p(int(proc._handle)), ctypes.byref(pmc), pmc.cb)
+        peak_mb = pmc.PeakWorkingSetSize / (1024 * 1024) if ok else 0.0
+        return out.split(), peak_mb
+    done = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+    return done.stdout.split(), 0.0
+
+
+def p95(samples: list[float]) -> float:
+    s = sorted(samples)
+    return s[min(len(s) - 1, math.ceil(0.95 * len(s)) - 1)]
+
+
 def main():
+    rounds = int(os.environ.get("KAELO_BENCH_ROUNDS", "5"))
     with tempfile.TemporaryDirectory() as tmp:
         exes = {}
         for lang, cmd in BUILD.items():
             exes[lang] = Path(tmp) / f"kernels{len(exes)}.exe"
             subprocess.run([*map(str, cmd), str(exes[lang])], cwd=tmp, check=True, stdout=subprocess.DEVNULL)
         pin_to_one_core()
-        best = {lang: [(None, float("inf"))] * len(KERNELS) for lang in exes}
-        for _ in range(3):
+        vals: dict[str, list[str | None]] = {lang: [None] * len(KERNELS) for lang in exes}
+        times: dict[str, list[list[float]]] = {lang: [[] for _ in KERNELS] for lang in exes}
+        peaks: dict[str, float] = {lang: 0.0 for lang in exes}
+        for _ in range(rounds):
             for lang, exe in exes.items():
-                out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.split()
+                out, mb = run_with_peak_mb(exe)
+                peaks[lang] = max(peaks[lang], mb)
                 for i, name in enumerate(KERNELS):
                     val, ms = out[2 * i], float(out[2 * i + 1])
-                    old_val, old_ms = best[lang][i]
-                    if old_val is not None and old_val != val:
-                        sys.exit(f"{name} ({lang}): results differ across runs: {old_val} vs {val}")
-                    best[lang][i] = (val, min(old_ms, ms))
-    print(f"{'ms':9}" + "".join(f"{lang:>9}" for lang in best) + "   checked/C++  checked/Rust")
+                    if vals[lang][i] is not None and vals[lang][i] != val:
+                        sys.exit(f"{name} ({lang}): results differ across runs: {vals[lang][i]} vs {val}")
+                    vals[lang][i] = val
+                    times[lang][i].append(ms)
+    print(f"{'ms (min)':9}" + "".join(f"{lang:>9}" for lang in exes) + "   checked/C++  checked/Rust  med(chk)  p95(chk)")
     for i, name in enumerate(KERNELS):
-        if len({rows[i][0] for rows in best.values()}) != 1:
-            sys.exit(f"{name}: results differ: {[rows[i][0] for rows in best.values()]}")
-        c, r, _fast, checked = (rows[i][1] for rows in best.values())
-        print(f"{name:9}{c:9.2f}{r:9.2f}{_fast:9.2f}{checked:9.2f}{checked / c:13.2f}x{checked / r:13.2f}x")
+        if len({v[i] for v in vals.values()}) != 1:
+            sys.exit(f"{name}: results differ: {[v[i] for v in vals.values()]}")
+        c, r, fast, checked = (min(times[lang][i]) for lang in exes)
+        med_c, p95_c = statistics.median(times["checked"][i]), p95(times["checked"][i])
+        print(f"{name:9}{c:9.2f}{r:9.2f}{fast:9.2f}{checked:9.2f}{checked / c:13.2f}x{checked / r:13.2f}x{med_c:10.2f}{p95_c:10.2f}")
+    if any(peaks.values()):
+        print("peak RAM (MB): " + ", ".join(f"{lang}={peaks[lang]:.1f}" for lang in exes))
 
 
 if __name__ == "__main__":
