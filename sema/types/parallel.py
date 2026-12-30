@@ -46,6 +46,8 @@ class _AccessScan:
         self.tc, self.names, self.loop_decl = tc, outer_names, loop_decl
         self.locals = set(local_decls)
         self.spans: dict[int, str] = {}  # loop variable that stays in the chunk of this iteration -> the size of the chunk
+        self.inner_bounds: dict[int, tuple[tuple, Any]] = {}  # inner `for j in 0..cols` -> (stride_key, cols_expr)
+        self.stride_guards: list[Any] = []  # dynamic stride expressions used in row-major writes (for --fast overflow check)
         self.captured: list[int] = []
         self.accesses: list[Access] = []
         self.views: dict[int, tuple] = {}  # local view -> ((outer variable, way), ...) it reaches
@@ -66,6 +68,8 @@ class _AccessScan:
                 way.append(("key", x.index))  # a new key may move the whole map, so two keys are never two places
             elif isinstance(x, Index) and (span := self.spans.get(self.tc.tf.resolved.get(bare(x.index).node_id))):
                 way += ("at", x.index), ("chunk", span)
+            elif isinstance(x, Index) and (row := self._row_major(x.index)) is not None:
+                way += ("at", x.index), ("chunk", row[0])
             elif isinstance(x, Index):
                 way.append(("at", x.index))
             elif isinstance(x, (Field, TupleIndex)):
@@ -185,14 +189,51 @@ class _AccessScan:
         got = lin(index)
         return got if got is not None and 0 < got[0] < (1 << 30) and 0 <= got[1] < (1 << 30) else None
 
+    def _fixed_stride(self, x) -> tuple | None:
+        """Canonical key for a non-negative constant or immutable outer integer variable usable as a row stride."""
+        x = bare(x)
+        if isinstance(x, Lit) and isinstance(x.value, int) and not isinstance(x.value, bool) and 0 < x.value < (1 << 30):
+            return ("lit", x.value)
+        if isinstance(x, Var):
+            d = self.tc.tf.resolved.get(x.node_id)
+            if d in self.names and not self.tc.now.mutable.get(d, True) and self.tc.tf.expr_types.get(x.node_id) in ("i64", "usize"):
+                return ("var", d)
+        return None
+
+    def _row_major(self, index) -> tuple[str, Any] | None:
+        """(chunk_key, stride_expr) when `index` is `i * cols + j` (any operand order) with `j` looping `0..cols`."""
+        e = bare(index)
+        if self.loop_decl is None or not isinstance(e, Binary) or e.op != "+":
+            return None
+        for mul, inner in ((e.left, e.right), (e.right, e.left)):
+            mul, inner = bare(mul), bare(inner)
+            if not (isinstance(mul, Binary) and mul.op == "*" and isinstance(inner, Var)):
+                continue
+            j_decl = self.tc.tf.resolved.get(inner.node_id)
+            bound = self.inner_bounds.get(j_decl)
+            if bound is None:
+                continue
+            b_key, b_expr = bound
+            for a, b in ((mul.left, mul.right), (mul.right, mul.left)):
+                if self._own_index(a) and self._fixed_stride(b) == b_key:
+                    return f"row:{b_key[0]}:{b_key[1]}", b_expr
+        return None
+
     def affine_guard(self) -> tuple[int, int]:
         """(max_stride, max_offset) of affine writes, so codegen prevents wrap-around aliasing even under --fast."""
         stride, offset = 1, 0
         for w in self.writes():
             for kind, x in w.way:
-                if kind == "at" and (ax := self._affine(x)) is not None and ax != (1, 0):
-                    stride = max(stride, ax[0])
-                    offset = max(offset, max(0, ax[1]))
+                if kind == "at":
+                    if (ax := self._affine(x)) is not None and ax != (1, 0):
+                        stride = max(stride, ax[0])
+                        offset = max(offset, max(0, ax[1]))
+                    elif (row := self._row_major(x)) is not None:
+                        s_expr = row[1]
+                        if isinstance(s_expr, Lit):
+                            stride = max(stride, s_expr.value)
+                        elif s_expr not in self.stride_guards:
+                            self.stride_guards.append(s_expr)
         return stride, offset
 
     def _own_index(self, index) -> bool:
@@ -324,8 +365,12 @@ class _AccessScan:
             elif isinstance(s, ForStmt):
                 self.scan_expr(s.iterable)
                 self.locals.add(s.node_id)
-                if isinstance(s.iterable, RangeExpr) and not s.iterable.inclusive and (span := self._chunk(s.iterable.start, s.iterable.end)):
-                    self.spans[s.node_id] = span
+                if isinstance(s.iterable, RangeExpr) and not s.iterable.inclusive:
+                    if (span := self._chunk(s.iterable.start, s.iterable.end)):
+                        self.spans[s.node_id] = span
+                    elif isinstance(bare(s.iterable.start), Lit) and bare(s.iterable.start).value == 0 \
+                            and (s_key := self._fixed_stride(s.iterable.end)) is not None:
+                        self.inner_bounds[s.node_id] = (s_key, bare(s.iterable.end))
                 self.scan_stmts(s.body)
             elif isinstance(s, ParallelForStmt):
                 self.scan_expr(s.iterable)
@@ -475,7 +520,21 @@ class _ParallelMixin:
                    iterable=replace(stmt.iterable, start=number(stmt, 0), end=var(stmt, runs), node_id=number(stmt, 0).node_id))
         self.now.runs[loop.node_id] = rounds.node_id
         some = new(stmt, Compare, op=">", left=var(stmt, runs), right=number(stmt, 0))
-        return self._scope(stmt, (*lets, loop, self._when(stmt, some, *after)))
+        scope = self._scope(stmt, (*lets, loop, self._when(stmt, some, *after)))
+        if len(gathers) == 1 and not stmt.iterable.inclusive:
+            gname, gwhat = next(iter(gathers.items()))
+            if gwhat in ("+", "max", "min"):
+                self.tf.parallel_info[scope.node_id] = {
+                    "kind": "gathered",
+                    "start": lets[0].value,
+                    "end": lets[1].value,
+                    "loop_decl": rounds.node_id,
+                    "body": rounds.body,
+                    "acc_decl": scopes.lookup(gname).decl_id,
+                    "local_acc_decl": starts[0].node_id,
+                    "op": gwhat,
+                }
+        return scope
 
     def _check_parallel_for(self, stmt: ParallelForStmt, scopes, return_type):
         iterable = stmt.iterable
@@ -543,6 +602,7 @@ class _ParallelMixin:
             "together": self._wait_for_each_other(acc.captured),
             "mutexes": self._mutexes_of(acc.captured),
             "affine_guard": acc.affine_guard(),
+            "stride_guards": tuple(acc.stride_guards),
         }
 
     def _changed_in_place(self, acc) -> list[int]:

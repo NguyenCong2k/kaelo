@@ -845,6 +845,188 @@ fn slice_alias_split(mut a: [int])
             self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
             self.assertTrue(found.get(name), name)
 
+    def test_pointwise_reduction_and_congruence(self):
+        """Parallel reductions prove equivalence to sequential references when overflow-safe; pinned congruences prove."""
+        good = self.promises("""
+fn impossible_parity(x: int, y: int) -> int
+  require x == 0
+  require 3 * x - 2 * y == 1
+  ensure result == 999
+{ 0 }
+fn plain_max(a: [int]) -> int {
+  var best = 0
+  for i in 0..a.len { best = best.max(a[i]) }
+  best
+}
+fn fast_max(a: [int]) -> int
+  ensure result == plain_max(a)
+  ensure result >= 0
+{
+  var best = 0
+  parallel for i in 0..a.len { best = best.max(a[i]) }
+  best
+}
+fn plain_count(a: [int]) -> int {
+  var c = 0
+  for i in 0..a.len {
+    if a[i] > 0 { c += 1 }
+  }
+  c
+}
+fn fast_count(a: [int]) -> int
+  ensure result == plain_count(a)
+  ensure result >= 0
+{
+  var c = 0
+  parallel for i in 0..a.len { c += (a[i] > 0) as int }
+  c
+}
+fn plain_sum2(a: [int]) -> int {
+  var s = 0
+  for i in 0..a.len { s += a[i] + a[i] }
+  s
+}
+fn fast_sum2(a: [int]) -> int
+  require a.len <= 1000
+  require forall x in a: x >= -1000 and x <= 1000
+  ensure result == plain_sum2(a)
+{
+  var s = 0
+  parallel for i in 0..a.len { s += a[i] * 2 }
+  s
+}
+""")
+        self.assertEqual([True], [p.proven for p in good["impossible_parity"][0]])
+        self.assertEqual([True, True], [p.proven for p in good["fast_max"][0]])
+        self.assertEqual([True, True], [p.proven for p in good["fast_count"][0]])
+        self.assertEqual([True], [p.proven for p in good["fast_sum2"][0]])
+
+        prover, found = self.broken("""
+fn plain_max(a: [int]) -> int {
+  var best = 0
+  for i in 0..a.len { best = best.max(a[i]) }
+  best
+}
+fn fast_max_bug(a: [int]) -> int
+  ensure result == plain_max(a)
+{
+  var best = 1
+  parallel for i in 0..a.len { best = best.max(a[i]) }
+  best
+}
+fn plain_count(a: [int]) -> int {
+  var c = 0
+  for i in 0..a.len {
+    if a[i] > 0 { c += 1 }
+  }
+  c
+}
+fn fast_count_bug(a: [int]) -> int
+  ensure result == plain_count(a)
+{
+  var c = 0
+  parallel for i in 0..a.len {
+    if a[i] >= 0 { c += 1 }
+  }
+  c
+}
+fn sneaky_mut(mut a: [int]) -> int
+  require a.len > 0
+  ensure result == plain_max(a)
+{
+  var best = 0
+  parallel for i in 0..a.len { best = best.max(a[i]) }
+  a[0] = 9999
+  best
+}
+fn sneaky_branch(a: [int], flag: bool) -> int
+  ensure result == plain_max(a)
+{
+  if flag {
+    var best = 0
+    parallel for i in 0..a.len { best = best.max(a[i]) }
+    best
+  } else {
+    999
+  }
+}
+fn plain_sum(a: [int]) -> int {
+  var s = 0
+  for i in 0..a.len { s += a[i] }
+  s
+}
+fn fast_sum_unbounded(a: [int]) -> int
+  ensure result == plain_sum(a)
+{
+  var s = 0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+""")
+        for name in ("fast_max_bug", "fast_count_bug", "sneaky_mut", "sneaky_branch"):
+            self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
+            self.assertTrue(found.get(name), name)
+        self.assertEqual([False], [p.proven for p in prover.done["fast_sum_unbounded"][0]])
+
+        par_req = self.promises("""
+fn pos(x: int) -> int
+  require x > 0
+{ x }
+fn reduce_bad_call(a: [int]) -> int {
+  var best = 0
+  parallel for i in 0..a.len { best = best.max(pos(0)) }
+  best
+}
+""")
+        self.assertEqual([(False, "pos: require x > 0")], [(p.proven, p.text) for p in par_req["reduce_bad_call"][1]])
+
+    def test_prover_soundness_fuzzer(self):
+        """Nothing marked proven by the prover may fail an ensure in the interpreter across seeded random programs."""
+        rnd = random.Random(202612)
+        proven = 0
+        for idx in range(150):
+            kind = idx % 5
+            if kind == 0:
+                op = rnd.choice(("max", "min"))
+                i1, i2 = rnd.choice(("0", "1", "-5")), rnd.choice(("0", "1", "-5"))
+                loop = rnd.choice(("for", "parallel for"))
+                e1, e2 = rnd.choice(("a[i]", "a[i] + 1")), rnd.choice(("a[i]", "a[i] + 1"))
+                src = f"fn r(a: [int]) -> int {{ var b = {i2}\n for i in 0..a.len {{ b = b.{op}({e2}) }}\n b }}\n" \
+                      f"fn f(a: [int]) -> int ensure result == r(a) {{ var b = {i1}\n {loop} i in 0..a.len {{ b = b.{op}({e1}) }}\n b }}\nfn main() {{}}"
+            elif kind == 1:
+                loop = rnd.choice(("for", "parallel for"))
+                b1 = rnd.choice(("if a[i] > 0 { s += 1 }", "s += (a[i] > 0) as int", "if a[i] >= 0 { s += 1 }"))
+                b2 = rnd.choice(("if a[i] > 0 { s += 1 }", "s += 1"))
+                src = f"fn r(a: [int]) -> int {{ var s = 0\n for i in 0..a.len {{ {b2} }}\n s }}\n" \
+                      f"fn f(a: [int]) -> int ensure result == r(a) {{ var s = 0\n {loop} i in 0..a.len {{ {b1} }}\n s }}\nfn main() {{}}"
+            elif kind == 2:
+                loop = rnd.choice(("for", "parallel for"))
+                val = rnd.choice(("0", "77"))
+                src = f"fn f(mut a: [int]) require forall x in a: x == 0 ensure forall x in a: x == 0 {{ var s = a[0..a.len]\n {loop} i in 0..s.len {{ s[i] = {val} }} }}\nfn main() {{}}"
+            elif kind == 3:
+                cond = rnd.choice(("flag", "not flag"))
+                ret = rnd.choice(("if flag { a[0] } else { b[0] }", "a[0]", "b[0]"))
+                src = f"fn f(a: [int], b: [int], flag: bool) -> int require a.len > 0 and b.len > 0 require forall x in (if {cond} {{ a }} else {{ b }}): x > 0 ensure result > 0 {{ {ret} }}\nfn main() {{}}"
+            else:
+                k1, k2 = rnd.choice((1, 2, 3, -2)), rnd.choice((1, 2, -2))
+                c1, c2 = rnd.randint(-3, 3), rnd.randint(-3, 3)
+                lo = rnd.randint(-2, 2)
+                hi = lo + rnd.randint(0, 3)
+                op = rnd.choice(("==", "<=", ">=", "!="))
+                v = rnd.randint(-4, 4)
+                src = f"fn f(x: int, y: int) -> int require x >= {lo} and x <= {hi} and y >= -4 and y <= 4 and {k1} * x + {k2} * y <= {c1} and {k1} * x + {k2} * y >= {c2} ensure result {op} {v} {{ x + y }}\nfn main() {{}}"
+            typed, wrong = check(src)
+            if wrong:
+                continue
+            pr = Prover(typed)
+            own, _ = pr.promises("f")
+            if own and all(p.proven for p in own):
+                proven += 1
+                got = autotest.find(typed, typed.functions["f"].ast.span.file, cases=40, only=lambda n: n == "f")
+                bad = [x for x in got.findings if x.certain or x.clause.startswith("ensure")]
+                self.assertEqual([], bad, src)
+        self.assertGreater(proven, 20)
+
     def test_the_arithmetic_against_trying_all_numbers(self):
         rnd = random.Random(7)
         def formula(depth):

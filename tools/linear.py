@@ -234,10 +234,105 @@ def _numbers(removed, wish) -> dict | None:
     return found
 
 
+def _tighten(sums: dict, fuel) -> tuple[dict, bool]:
+    """Fast integer interval propagation and pinned-atom substitution before Fourier-Motzkin.
+    Returns (possibly simplified sums, True if definitely impossible)."""
+    lo: dict[int, int] = {}
+    hi: dict[int, int] = {}
+    for terms, c in sums.items():
+        if len(terms) == 1:
+            a, k = terms[0]
+            if k == 1:
+                hi[a] = -c if a not in hi else min(hi[a], -c)
+            else:
+                lo[a] = c if a not in lo else max(lo[a], c)
+            if a in lo and a in hi and lo[a] > hi[a]:
+                return sums, True
+    if not lo and not hi:
+        return sums, False
+    for _ in range(3):
+        changed = False
+        fuel.burn(len(sums))
+        for terms, c in sums.items():
+            if len(terms) <= 1:
+                continue
+            missing = 0
+            miss_a = miss_k = 0
+            total = c
+            for a, k in terms:
+                b = lo.get(a) if k > 0 else hi.get(a)
+                if b is None:
+                    missing += 1
+                    if missing > 1:
+                        break
+                    miss_a, miss_k = a, k
+                else:
+                    total += k * b
+            if missing > 1:
+                continue
+            if missing == 0:
+                if total > 0:
+                    return sums, True
+                for a, k in terms:
+                    rest = total - k * (lo[a] if k > 0 else hi[a])
+                    if k > 0:
+                        bound = (-rest) // k
+                        if a not in hi or bound < hi[a]:
+                            hi[a] = bound
+                            changed = True
+                            if a in lo and lo[a] > bound:
+                                return sums, True
+                    else:
+                        m = -k
+                        bound = (rest + m - 1) // m
+                        if a not in lo or bound > lo[a]:
+                            lo[a] = bound
+                            changed = True
+                            if a in hi and bound > hi[a]:
+                                return sums, True
+            else:
+                if miss_k > 0:
+                    bound = (-total) // miss_k
+                    if miss_a not in hi or bound < hi[miss_a]:
+                        hi[miss_a] = bound
+                        changed = True
+                        if miss_a in lo and lo[miss_a] > bound:
+                            return sums, True
+                else:
+                    m = -miss_k
+                    bound = (total + m - 1) // m
+                    if miss_a not in lo or bound > lo[miss_a]:
+                        lo[miss_a] = bound
+                        changed = True
+                        if miss_a in hi and bound > hi[miss_a]:
+                            return sums, True
+        if not changed:
+            break
+    pinned = {a: v for a, v in lo.items() if hi.get(a) == v}
+    if not pinned:
+        return sums, False
+    reduced: dict = {}
+    for terms, c in sums.items():
+        rest_terms = []
+        const = c
+        for a, k in terms:
+            if a in pinned:
+                const += k * pinned[a]
+            else:
+                rest_terms.append((a, k))
+        if not _add(reduced, (tuple(rest_terms), const)):
+            return reduced, True
+    return reduced, False
+
+
 def _no_solution(sums, fuel, removed=None) -> bool:
     """Fourier and Motzkin: remove one atom after the other. What is left contradicts itself, or not.
     `removed` gets each atom with the sums it stood in."""
     sums = dict(sums)
+    if removed is None:
+        sums, bad = _tighten(sums, fuel)
+        if bad:
+            return True
     while sums:
         fuel.burn(len(sums))
         same = next(((t, c) for t, c in sums.items() if sums.get(tuple((a, -k) for a, k in t)) == -c and any(abs(k) == 1 for _, k in t)), None)

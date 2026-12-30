@@ -648,6 +648,15 @@ class StatementsMixin:
             nonempty = self.let(f"icmp ult i64 {start_v}, {end_v}")
             over = self.let(f"icmp ugt i64 {end_v}, {limit}")
             self.guard_fail_if(self.let(f"and i1 {nonempty}, {over}"), "index out of bounds", s.iterable.end)
+        for s_expr in pinfo.get("stride_guards", ()):
+            stride_v = self.lower_expr(s_expr)
+            nonempty = self.let(f"icmp ult i64 {start_v}, {end_v}")
+            s_ty = self.tf.expr_types.get(s_expr.node_id, "usize")
+            pos = self.let(f"icmp {'ugt' if is_unsigned(s_ty) else 'sgt'} i64 {stride_v}, 0")
+            active = self.let(f"and i1 {nonempty}, {pos}")
+            pair = self.let(f"call {{i64, i1}} @llvm.umul.with.overflow.i64(i64 {end_v}, i64 {stride_v})")
+            ov = self.let(f"extractvalue {{i64, i1}} {pair}, 1")
+            self.guard_fail_if(self.let(f"and i1 {active}, {ov}"), "index out of bounds", s_expr)
         nthreads_v = "-1"
         if s.threads is not None:
             nthreads_v = self.lower_expr(s.threads)

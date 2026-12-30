@@ -696,3 +696,40 @@ fn t0() -> int {
     }
     0
 }
+#row_major_2d = 2583
+fn t0() -> int {
+    let rows: usize = 6
+    let cols: usize = 7
+    var out = [0; 42]
+    parallel for i in 0..rows {
+        for j in 0..cols {
+            out[i * cols + j] = ((i * cols + j) as int) * 3
+        }
+    }
+    out.sum()
+}
+#row_major_clash_offset refused E235
+fn t0() -> int {
+    let rows: usize = 6
+    let cols: usize = 7
+    var out = [0; 50]
+    parallel for i in 0..rows {
+        for j in 0..cols {
+            out[i * cols + j + 1] = 1
+        }
+    }
+    0
+}
+#row_major_clash_bound refused E235
+fn t0() -> int {
+    let rows: usize = 6
+    let cols: usize = 7
+    let other: usize = 8
+    var out = [0; 60]
+    parallel for i in 0..rows {
+        for j in 0..other {
+            out[i * cols + j] = 1
+        }
+    }
+    0
+}

@@ -201,7 +201,9 @@ class _Walk:
         self.spans = []  # (guard, a list, the `require forall i in a..b` that reads it, what it adds to i to do so)
         self.at = atom(next(self.numbers))  # any number at all, a negative one too: `forall i in -5..5`
         self._in_computed = False
-        self._pw_target = None  # (dst_decl, loop_decl, new_dst, elem_type) during pointwise loop evaluation
+        self._pw_target = None  # (dst_decl, loop_decl, pw_key) during pointwise map evaluation
+        self._red_target = None  # (acc_decl, op, red_key, hit_key) during pointwise reduction evaluation
+        self._active_reds = ()  # reduction summaries executed along the current path before checking `ensure`
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
@@ -231,8 +233,12 @@ class _Walk:
                 if how != "return":
                     raise GiveUp("a loop was left in a way that is not followed")
                 end = end if value is None else end.put(tf.result_decl_id, value)
-                for i, clause in enumerate(fn.ensures):
-                    own[i] += self.doubts(clause, end) if len(own[i]) < DOUBTS else ()
+                self._active_reds = tuple(v for k, v in end.env.items() if isinstance(k, tuple) and k[0] == "_red")
+                try:
+                    for i, clause in enumerate(fn.ensures):
+                        own[i] += self.doubts(clause, end) if len(own[i]) < DOUBTS else ()
+                finally:
+                    self._active_reds = ()
         return ([Promise(c.span.line, text, not doubts) for c, text, doubts in zip(fn.ensures, tf.ensures, own)],
                 {key: Promise(line, text, not doubts) for key, (line, text, doubts) in self.calls.items()})
 
@@ -1159,6 +1165,11 @@ class _Walk:
             self.exits.append((state, "break" if isinstance(s, BreakStmt) else "continue", s.label))
             return []
         if isinstance(s, IfStmt):
+            ginfo = self.tf.parallel_info.get(s.node_id)
+            if ginfo and ginfo.get("kind") == "gathered":
+                if (res := self.pointwise_reduce_gathered(ginfo, state)) is not None:
+                    return res
+                raise GiveUp("ParallelForStmt")
             return [end for st, test in self.eval(s.test, state)
                     for inner, body in zip(self.split(st, test), (s.then_body, s.else_body or ())) if inner is not None
                     for end in self.block(body, inner)]
@@ -1175,12 +1186,19 @@ class _Walk:
         if isinstance(s, ParallelForStmt):
             res = self.pointwise_map(s, state)
             if res is None:
+                res = self.pointwise_reduce(s, state)
+            if res is None:
                 raise GiveUp("ParallelForStmt")
             return res
         if isinstance(s, (WhileStmt, ForStmt)):
-            if isinstance(s, ForStmt) and (self._in_computed or any(self.of_each(n) for c in self.tf.ast.ensures for n in walk(c))):
-                if (res := self.pointwise_map(s, state)) is not None:
-                    return res
+            if isinstance(s, ForStmt):
+                if self._in_computed or any(self.of_each(n) for c in self.tf.ast.ensures for n in walk(c)):
+                    if (res := self.pointwise_map(s, state)) is not None:
+                        return res
+                if self._in_computed or any(isinstance(n, Call) and self.tf.call_targets.get(n.node_id) in self.typed.functions
+                                            for c in self.tf.ast.ensures for n in walk(c)):
+                    if (res := self.pointwise_reduce(s, state)) is not None:
+                        return res
             if self._in_computed:
                 raise GiveUp(type(s).__name__)
             return self.loop(s, state)
@@ -1286,6 +1304,228 @@ class _Walk:
                     out.append(bound)
         return self.few(out)
 
+    def _pure_loop_locals(self, s):
+        """None if `s` is not a pure 0..n loop body without control-flow/external side effects, else (body_nodes, locals_in)."""
+        if self.at_one or not isinstance(s.iterable, RangeExpr) or s.iterable.inclusive:
+            return None
+        if isinstance(s, ForStmt) and (s.inout or s.second or s.pair or s.mutable):
+            return None
+        if isinstance(s, ParallelForStmt):
+            pinfo = self.tf.parallel_info.get(s.node_id, {})
+            if pinfo.get("together") or pinfo.get("mutexes"):
+                return None
+        body_nodes = [n for st in s.body for n in walk(st)]
+        if any(isinstance(n, (ForStmt, ParallelForStmt, WhileStmt, BreakStmt, ContinueStmt, ReturnStmt,
+                              LockStmt, DeferStmt, UnsafeStmt, ClosureExpr, ParallelScopeStmt, InOutArg))
+               or (isinstance(n, Match) and n.inout)
+               or getattr(n, "unsafe", False) or n.node_id in self.tf.extern_calls for n in body_nodes):
+            return None
+        locals_in = {s.node_id}
+        for n in body_nodes:
+            if isinstance(n, LetStmt):
+                locals_in.add(n.node_id)
+            elif isinstance(n, TupleLetStmt):
+                tl = self.tf.tuple_lets.get(n.node_id, {})
+                locals_in.update(d for d, _, _ in tl.get("decls", ()) if d is not None)
+        return body_nodes, locals_in
+
+    def _reduce_safe(self, base, op: str, typ: str, init, b, ran, red_key) -> bool:
+        """True if accumulating `op` over `0..b` can never overflow `typ` (regardless of evaluation order)."""
+        if op in ("max", "min"):
+            return True
+        lo_t, hi_t = int_range(typ)
+        if all(self.proven(st, both(le(number(0), st.env[red_key]), le(st.env[red_key], number(1)))) for st in ran):
+            if self.proven(base, both(le(number(0), init), le(plus(init, b), number(hi_t))), wide=True):
+                return True
+        for m in (1, 255, 1_000, 10_000, 1_000_000, 1 << 30):
+            if all(self.proven(st, both(le(number(-m), st.env[red_key]), le(st.env[red_key], number(m)))) for st in ran):
+                if self.proven(base, both(le(number(lo_t), plus(init, times(b, -m))), le(plus(init, times(b, m)), number(hi_t))), wide=True):
+                    return True
+                break
+        return False
+
+    def _run_reduce(self, body, start_expr, end_expr, loop_decl: int, acc_decl: int, target_decl: int, op: str, red_id: int, state):
+        """Core soundness-checked reduction summarizer shared by `for` and lowered `parallel for` reductions."""
+        init = state.env.get(acc_decl)
+        typ = self.tf.decl_types.get(acc_decl, "")
+        if not _is_number(init) or typ not in INT_TYPES:
+            return None
+        ends = self.eval_all((start_expr, end_expr), state)
+        if (ab := self._only_certain(ends, state)) is None:
+            return None
+        a, b = ab
+        if a != number(0) or not _is_number(b):
+            return None
+        base = ends[0][0]
+        inside, _outside = self.split(base, both(le(number(0), self.at), lt(self.at, b)))
+        red_key, hit_key = ("_rv", red_id), ("_rh", red_id)
+        ran: list[State] = []
+        if inside is not None:
+            kept_red, kept_calls = self._red_target, dict(self.calls)
+            self._red_target = (target_decl, op, typ, red_key, hit_key)
+            seed = inside.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, TRUE if op == "+" else FALSE)
+            try:
+                ran = self.block(body, seed)
+            finally:
+                self._red_target = kept_red
+            if any(st.env.get(hit_key) == "multi" for st in ran):
+                self.calls = kept_calls
+                return None
+            if op == "+" and not self._reduce_safe(base, op, typ, init, b, ran, red_key):
+                self.calls = kept_calls
+                return None
+        if inside is not None and not ran:
+            base = base.add(le(b, number(0)))
+            if base is None:
+                return []
+        matched_res = None
+        if self.contract and self._active_reds:
+            for r1 in self._active_reds:
+                res1, op1, typ1, init1, b1, age1, ran1 = r1
+                if op1 != op or typ1 != typ or base.age != age1:
+                    continue
+                if not self.proven(base, both(eq(init1, init), eq(b1, b))):
+                    continue
+                if inside is not None and not ran1:
+                    continue
+                ok = True
+                if inside is not None:
+                    kept_red = self._red_target
+                    self._red_target = (target_decl, op, typ, red_key, hit_key)
+                    try:
+                        for f1, val1, hit1 in ran1:
+                            start2 = State(base.env, base.facts, base.age).add(*f1)
+                            if start2 is None:
+                                continue
+                            seed2 = start2.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, TRUE if op == "+" else FALSE)
+                            ran2 = self.block(body, seed2)
+                            if not ran2 and self.possible(start2):
+                                ok = False
+                                break
+                            for st2 in ran2:
+                                h2, v2 = st2.env[hit_key], st2.env[red_key]
+                                if h2 == "multi" or not self.proven(st2, self.compared("==", hit1, h2)):
+                                    ok = False
+                                    break
+                                if hit1 != FALSE and (v2 is None or val1 is None or not self.proven(st2, either(negated(hit1), eq(val1, v2)))):
+                                    ok = False
+                                    break
+                            if not ok:
+                                break
+                    finally:
+                        self._red_target = kept_red
+                if ok:
+                    matched_res = res1
+                    break
+        res = matched_res if matched_res is not None else self.unknown(typ)
+        facts = [either(lt(number(0), b), eq(res, init))]
+        if matched_res is None:
+            if op == "max" or (op == "+" and all(self.proven(st, le(number(0), st.env[red_key])) for st in ran)):
+                facts.append(le(init, res))
+            elif op == "min" or (op == "+" and all(self.proven(st, le(st.env[red_key], number(0))) for st in ran)):
+                facts.append(le(res, init))
+        after = base.add(*facts)
+        if after is None:
+            return []
+        after = after.put(acc_decl, res)
+        if not self.contract:
+            base_len = len(base.facts)
+            ran_specs = tuple((tuple(f for f in st.facts[base_len:] if f[0] != "wide"), st.env[red_key], st.env[hit_key]) for st in ran)
+            after = after.put(("_red", red_id), (res, op, typ, init, b, base.age, ran_specs))
+        return [after]
+
+    def pointwise_reduce_gathered(self, ginfo: dict, state):
+        """Summarize a lowered `parallel for` reduction (`+=`, `max`, `min`) recorded by sema."""
+        if self.at_one:
+            return None
+        body, loop_decl = ginfo["body"], ginfo["loop_decl"]
+        acc_decl, local_decl, op = ginfo["acc_decl"], ginfo["local_acc_decl"], ginfo["op"]
+        body_nodes = [n for st in body for n in walk(st)]
+        if any(isinstance(n, (ForStmt, ParallelForStmt, WhileStmt, BreakStmt, ContinueStmt, ReturnStmt,
+                              LockStmt, DeferStmt, UnsafeStmt, ClosureExpr, ParallelScopeStmt, InOutArg))
+               or (isinstance(n, Match) and n.inout)
+               or getattr(n, "unsafe", False) or n.node_id in self.tf.extern_calls for n in body_nodes):
+            return None
+        locals_in = {loop_decl, local_decl}
+        for n in body_nodes:
+            if isinstance(n, LetStmt):
+                locals_in.add(n.node_id)
+            elif isinstance(n, TupleLetStmt):
+                tl = self.tf.tuple_lets.get(n.node_id, {})
+                locals_in.update(d for d, _, _ in tl.get("decls", ()) if d is not None)
+        acc_ids: set[int] = set()
+        for n in body_nodes:
+            if isinstance(n, MethodCall) and (
+                    self.tf.builtin_calls.get(n.node_id, {}).get("kind") in (SHORTER | REORDER | {"vec_push", "vec_clear", "vec_resize", "vec_extend_from_slice"})
+                    or n.receiver_inout or self.tf.method_calls.get(n.node_id, {}).get("self_mode") == "inout"):
+                return None
+            if isinstance(n, CompoundAssignStmt):
+                d, path, inside, _ = self.place(n.target)
+                if d == local_decl and op == "+" and n.op in ("+", "+%") and not path and not inside and isinstance(n.target, Var):
+                    acc_ids.add(n.target.node_id)
+                    continue
+                if d not in locals_in:
+                    return None
+            elif isinstance(n, AssignStmt):
+                if isinstance(n.target, Var) and self.tf.resolved.get(n.target.node_id) == local_decl \
+                        and isinstance(n.value, MethodCall) and n.value.name == op and len(n.value.args) == 1 \
+                        and isinstance(n.value.obj, Var) and self.tf.resolved.get(n.value.obj.node_id) == local_decl:
+                    acc_ids.add(n.target.node_id)
+                    acc_ids.add(n.value.obj.node_id)
+                    continue
+                if isinstance(n.target, Var) and self.tf.resolved.get(n.target.node_id) in locals_in and self.tf.resolved.get(n.target.node_id) != local_decl:
+                    continue
+                return None
+        if any(isinstance(n, Var) and self.tf.resolved.get(n.node_id) == local_decl and n.node_id not in acc_ids for n in body_nodes):
+            return None
+        return self._run_reduce(body, ginfo["start"], ginfo["end"], loop_decl, acc_decl, local_decl, op, loop_decl, state)
+
+    def pointwise_reduce(self, s, state):
+        """Summarize a pure `for i in 0..n` / `parallel for i in 0..n` reduction (`+=`, `max`, `min`) on one integer variable."""
+        if (pure := self._pure_loop_locals(s)) is None:
+            return None
+        body_nodes, locals_in = pure
+        acc_decl, op = None, None
+        acc_ids: set[int] = set()
+        for n in body_nodes:
+            if isinstance(n, MethodCall) and (
+                    self.tf.builtin_calls.get(n.node_id, {}).get("kind") in (SHORTER | REORDER | {"vec_push", "vec_clear", "vec_resize", "vec_extend_from_slice"})
+                    or n.receiver_inout or self.tf.method_calls.get(n.node_id, {}).get("self_mode") == "inout"):
+                return None
+            if isinstance(n, CompoundAssignStmt):
+                d, path, inside, _ = self.place(n.target)
+                if d in locals_in:
+                    continue
+                if n.op == "+" and not path and not inside and isinstance(n.target, Var) and d is not None:
+                    if acc_decl is None:
+                        acc_decl, op = d, "+"
+                    elif acc_decl != d or op != "+":
+                        return None
+                    acc_ids.add(n.target.node_id)
+                    continue
+                return None
+            elif isinstance(n, AssignStmt):
+                if isinstance(n.target, Var) and self.tf.resolved.get(n.target.node_id) in locals_in:
+                    continue
+                if isinstance(n.target, Var) and isinstance(n.value, MethodCall) and n.value.name in ("max", "min") \
+                        and len(n.value.args) == 1 and isinstance(n.value.obj, Var):
+                    d = self.tf.resolved.get(n.target.node_id)
+                    d_obj = self.tf.resolved.get(n.value.obj.node_id)
+                    if d is not None and d not in locals_in and d == d_obj:
+                        if acc_decl is None:
+                            acc_decl, op = d, n.value.name
+                        elif acc_decl != d or op != n.value.name:
+                            return None
+                        acc_ids.add(n.target.node_id)
+                        acc_ids.add(n.value.obj.node_id)
+                        continue
+                return None
+        if acc_decl is None:
+            return None
+        if any(isinstance(n, Var) and self.tf.resolved.get(n.node_id) == acc_decl and n.node_id not in acc_ids for n in body_nodes):
+            return None
+        return self._run_reduce(s.body, s.iterable.start, s.iterable.end, s.node_id, acc_decl, acc_decl, op, s.node_id, state)
+
     def assign(self, s, state):
         """As the program does it: `=` takes the value first, `+=` the place; an index is computed once."""
         if self._pw_target is not None and isinstance(s, AssignStmt) and isinstance(s.target, Index) \
@@ -1293,6 +1533,27 @@ class _Walk:
             dst_decl, loop_decl, pw_key = self._pw_target
             if self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self.tf.resolved.get(s.target.index.node_id) == loop_decl:
                 return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
+        if self._red_target is not None:
+            acc_decl, op, acc_typ, red_key, hit_key = self._red_target
+            if op == "+" and isinstance(s, CompoundAssignStmt) and s.op in ("+", "+%") and isinstance(s.target, Var) \
+                    and self.tf.resolved.get(s.target.node_id) == acc_decl:
+                val_expr = s.value.expr if s.op == "+%" and isinstance(s.value, Cast) else s.value
+                out = []
+                for st, v in self.eval(val_expr, state):
+                    cur = st.env[red_key]
+                    for st2, added in self.compute("+", cur, v, acc_typ, st):
+                        out.append(st2.put(red_key, added))
+                return out
+            if op in ("max", "min") and isinstance(s, AssignStmt) and isinstance(s.target, Var) \
+                    and self.tf.resolved.get(s.target.node_id) == acc_decl and isinstance(s.value, MethodCall) \
+                    and s.value.name == op and len(s.value.args) == 1:
+                out = []
+                for st, v in self.eval(s.value.args[0], state):
+                    if st.env[hit_key] == TRUE:
+                        out.append(st.put(hit_key, "multi"))
+                    else:
+                        out.append(st.put(red_key, v).put(hit_key, TRUE))
+                return out
         target, step = s.target, isinstance(s, CompoundAssignStmt)
         decl, path, inside, _ = self.place(target)
         if inside and not isinstance(target, Index):  # v[i].x = ...
