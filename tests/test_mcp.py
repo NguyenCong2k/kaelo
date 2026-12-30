@@ -126,6 +126,81 @@ fn gather() -> int {
         calls = [s for s in trace["steps"] if s["event"] == "call" and s["fn"] == "send"]
         self.assertEqual([(s["depth"], s["rounds"], s["vars"]["i"]) for s in calls], [(1, [i], i) for i in range(4)])
 
+        hit = json.loads(self.tool("trace", file=str(self.file), fn="gather", until="x == 2", limit=1, seconds=6))
+        self.assertEqual(hit["stopped"], "condition")
+        self.assertEqual(hit["steps"][0]["vars"], {"x": 2})
+
+    def test_trace_until(self):
+        path = str(self.file)
+        self.file.write_text("""fn divide(n: int) -> int { 12 / n }
+fn identity(n: int) -> int { n }
+fn walk(n: int) -> int {
+  var s = 0
+  for i in 0..n {
+    s += i
+    if i == 1000 { return identity(divide(i - 1000)) }
+  }
+  s
+}
+fn forever() { var n = 0
+  while true { n += 1 } }
+""", encoding="utf-8")
+        args = dict(file=path, fn="walk", args="2000", limit=4)
+        failed = json.loads(self.tool("trace", **args, until="error", ok=False))
+        self.assertEqual(failed["stopped"], "error")
+        self.assertEqual(failed["failed_at"], dict(fn="divide", depth=1, line=1, rounds=[1000]))
+        self.assertEqual(failed["callers"], [dict(fn="walk", line=7)])
+        self.assertEqual([s["seq"] for s in failed["steps"]], list(range(failed["total"] - 3, failed["total"] + 1)))
+        hit = json.loads(self.tool("trace", **args, until="divide::n == 0", watch=["s"]))
+        self.assertEqual(hit["stopped"], "condition")
+        self.assertEqual(hit["steps"][-1]["vars"], {"n": 0})
+        self.assertNotIn("result", hit)
+        self.assertIsNone(hit["next_skip"])
+        early = json.loads(self.tool("trace", file=path, fn="forever", until="n >= 10000", limit=1, seconds=6))
+        self.assertEqual(early["steps"][0]["rounds"], [9999])
+        missed = json.loads(self.tool("trace", file=path, fn="walk", args="3", until="s < 0", limit=2))
+        self.assertEqual((missed["stopped"], missed["result"]), ("return", 3))
+        self.assertIn("without skip", self.tool("trace", **args, until="error", skip=1, ok=False))
+        for invalid in ("n", "n == f()", "n == 1 or true", "n > true", "n < 1e999", "n < []"):
+            self.assertFalse(json.loads(self.tool("trace", **args, until=invalid, ok=False))["ok"])
+
+    def test_trace_first_list_difference(self):
+        path = str(self.file)
+        self.file.write_text("""fn same(a: [int], b: [int]) -> bool { a == b }
+fn check_lists(a: [int], b: [int])
+  ensure a == b
+{}
+""", encoding="utf-8")
+        a = "[0,1,2,3,4,5,6,7,8]"
+        bad = json.loads(self.tool("trace", file=path, fn="check_lists", args=a + ",[0,1,2,3,4,5,6,9,0]", until="error", limit=1, ok=False))
+        self.assertEqual(bad["diagnostics"][0]["code"], "E302_ENSURE_FAILED")
+        step, = bad["steps"]
+        self.assertEqual((step["event"], step["index"], step["left"], step["right"]), ("difference", 7, 7, 9))
+        short = json.loads(self.tool("trace", file=path, fn="same", args=a + ",[0]"))
+        diff, = [s for s in short["steps"] if s["event"] == "difference"]
+        self.assertEqual((diff["left_length"], diff["right_length"]), (9, 1))
+        same = json.loads(self.tool("trace", file=path, fn="same", args=a + "," + a))
+        self.assertTrue(same["result"])
+        self.assertFalse(any(s["event"] == "difference" for s in same["steps"]))
+
+    def test_trace_two_indexed_writes(self):
+        self.file.write_text("""fn setboth(mut p: int, mut q: int) {
+  p += 4
+  q += 5
+}
+fn useboth() {
+  var a = [0; 9]
+  var b = [0; 9]
+  setboth(mut a[8], mut b[0])
+}
+""", encoding="utf-8")
+        args = dict(file=str(self.file), fn="useboth", watch=["a", "b"])
+        hit = json.loads(self.tool("trace", **args, until="a[8] == 4", limit=1))
+        self.assertEqual(hit["stopped"], "condition")
+        self.assertEqual(hit["steps"][0]["value"], 4)
+        done = json.loads(self.tool("trace", **args))
+        self.assertEqual([(s["index"], s["value"]) for s in done["steps"] if "index" in s], [(8, 4), (0, 5)])
+
     def test_trace_failed_contract(self):
         self.file.write_text("""fn expected(n: int) -> int { n + 1 }
 fn wrong(n: int) -> int

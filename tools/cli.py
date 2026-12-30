@@ -49,6 +49,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--fn", required=True, metavar="NAME")
     p.add_argument("--args", default="", help="as for run --fn")
     p.add_argument("--watch", action="append", default=[], help="variable to show (repeat for more)")
+    p.add_argument("--until", help="keep the last steps up to an error or the first match, e.g. 'sum < 0' or 'out[7] == 9'")
     p.add_argument("--skip", type=int, default=0, help="skip the first N events")
     p.add_argument("--limit", type=int, default=100, help="show at most N events (1 to 500)")
     p.set_defaults(json_mode=True)

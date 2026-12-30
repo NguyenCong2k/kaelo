@@ -946,6 +946,11 @@ class Interpreter:
         return EnumValue(enum_key, variant,
                          [self._coerce(vals[i], ptype, e) for i, ptype in enumerate(payload)])
 
+    def _match_body(self, arm, tf, env, bind_id=None):
+        if arm.body_kind == "expr":
+            return self.eval_expr(arm.body, tf, env)
+        self.exec_block(arm.body, tf, env)
+
     def _eval_match(self, e, tf, env):
         mi = tf.match_info.get(e.node_id, {})
         value = self.eval_expr(e.scrutinee, tf, env)
@@ -970,10 +975,7 @@ class Interpreter:
                     if arm.pattern.guard is not None:
                         if not bool(self.eval_expr(arm.pattern.guard, tf, env)):
                             continue
-                    if arm.body_kind == "expr":
-                        return self.eval_expr(arm.body, tf, env)
-                    self.exec_block(arm.body, tf, env)
-                    return None
+                    return self._match_body(arm, tf, env, arm_info.get("bind_id"))
                 finally:
                     env.pop(arm_info.get("bind_id"), None)
             raise self._runtime_error(f"no match arm matched value {value!r}", e)
@@ -1007,7 +1009,7 @@ class Interpreter:
                 for b, ptype in zip(pat.bindings or (), payload):
                     self._end(env, b.node_id, ptype if owned else "")
             try:
-                result = self.eval_expr(arm.body, tf, env) if arm.body_kind == "expr" else self.exec_block(arm.body, tf, env)
+                result = self._match_body(arm, tf, env)
             except _Leaves:
                 ends()
                 raise

@@ -269,7 +269,25 @@ To follow a function without writing `main`, ask `trace` with these arguments af
 
 The same call from a terminal is `kaelo trace blur.klo --fn blur --args "[2,4,6], [0,0,0]" --watch i --watch left --watch out --limit 50`. Arguments work as in `run --fn`. The JSON steps record function calls and returns, loop entries, which way an `if` went and writes. Each has a source line. Calls and returns point at the function declaration. A call at depth 2 with `rounds: [1, 3]` is two calls down, in the second outer and fourth inner iteration. Both counts start at zero. Calls made by contracts count too. On a runtime error, read `failed_at` and `diagnostics` even if the error came after this page.
 
-`watch` selects variables. Leave it out to see them all. Values are previews (up to six items per list). An indexed write also gives the index and value. A page has at most `limit` steps (default 100, maximum 500) and may be shorter to fit. For more, repeat the same request with `skip` set to `next_skip` until it is null. Each request runs the whole call again, so use repeatable inputs and code. The interpreter suppresses `print` and advances a simulated clock for `sleep`. The interpreter refuses external operations such as file writes and reading input. Parallel loops follow the interpreter's order, which cannot tell you the scheduling on a CPU or GPU.
+`watch` selects variables. Leave it out to see them all. Values are previews (up to six items per list). An indexed write also gives the index and value. A page has at most `limit` steps (default 100, maximum 500) and may be shorter to fit. For more, repeat the same request with `skip` set to `next_skip` until it is null. Each page runs the whole call again, so use repeatable inputs and code. The interpreter suppresses `print` and advances a simulated clock for `sleep`. The interpreter refuses external operations such as file writes and reading input. Parallel loops follow the interpreter's order, which cannot tell you the scheduling on a CPU or GPU.
+
+### Stop where a value changes
+
+For a long loop, add `until` instead of paging. This example keeps up to eight steps ending at the first write of zero to `out[1]` in `blur`.
+
+```json
+{"file":"blur.klo","fn":"blur","args":"[2,0], [0,0]","until":"blur::out[1] == 0","limit":8}
+```
+
+From a terminal, use `kaelo trace blur.klo --fn blur --args "[2,0], [0,0]" --until "blur::out[1] == 0" --limit 8`. Leave off `blur::` to watch the name in any function. A condition like `i >= 50000` checks a parameter, loop variable, binding or write when its value becomes available. An indexed condition checks a direct write to that index, even outside the preview. The matching variable is shown even if absent from `watch`. Compare with a finite JSON number using `==`, `!=`, `<`, `<=`, `>` or `>=`, or with `true` or `false` using `==` or `!=`. The tool never executes code in a condition.
+
+With `until`, omit `skip`. The last steps stay in a bounded buffer. Read `stopped` to tell how far the interpreter got.
+
+- `condition` means it stopped immediately at a match. There is no final result and later code may still fail.
+- `return` means it finished without a match.
+- `error` means it failed before a match. To keep the last steps leading to a runtime error without choosing a variable, use `"until":"error"`. The process timeout still applies.
+
+At a stop or a failure, `callers` gives up to 16 recent call sites, outermost first. An unequal list comparison produces a `difference` event with both lengths or the first differing index and both values. This also applies to intentional `!=` comparisons. In the README example, `"until":"error"` ends with index 1, left 0 and right 1.
 
 ## In an editor
 
