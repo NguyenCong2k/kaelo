@@ -79,17 +79,34 @@ An AI can ask the compiler while it writes: `kaelo mcp` ([more](docs/ADVANCED.md
 
 ## How fast
 
-Milliseconds, the best of 27 runs on one core of an i7-12700KF. C++ is `clang++ -O3 -mavx2`; Kaelo is what `kaelo build` makes, with its checks of numbers and indexes. Both sources are there to read: [kernels.cpp](bench/versus/kernels.cpp), [kernels.klo](bench/versus/kernels.klo).
+Milliseconds, the best of 27 runs on an i7-12700KF. C++ is `clang++ -O3 -mavx2`; Rust is `rustc -Copt-level=3 -Ctarget-feature=+avx2`; Kaelo is what `kaelo build` makes by default, with its checks of numbers and indexes.
 
-| The same loop | C++ | Kaelo |
-|---|---:|---:|
-| `sieve` | 9.33 | 8.88 |
-| `matmul` | 5.58 | 5.48 |
-| `nbody` | 11.83 | 8.66 |
-| `max_f64` | 84.96 | 84.72 |
-| `collatz` | 29.19 | 30.14 |
+### One core
 
-So in plain loops Kaelo is about as fast as C++. The other nine measure the library more than the compiler, and there Kaelo is ahead, by up to 6 times, because its own sort, tables and memory are made for this, and those of C++ have to keep promises that Kaelo does not make. `python -B bench/versus/run.py` measures all fourteen on your computer, and Rust too.
+Sources: [kernels.cpp](bench/versus/kernels.cpp), [kernels.rs](bench/versus/kernels.rs), [kernels.klo](bench/versus/kernels.klo).
+
+| The same loop | C++ | Rust | Kaelo |
+|---|---:|---:|---:|
+| `sieve` | 9.33 | 9.31 | 8.84 |
+| `matmul` | 5.39 | 6.19 | 5.10 |
+| `nbody` | 11.80 | 10.24 | 8.66 |
+| `max_f64` | 84.55 | 84.25 | 84.43 |
+| `collatz` | 29.24 | 30.89 | 30.07 |
+
+In plain loops Kaelo is about as fast as C++ and Rust. The other nine measure the library more than the compiler, and there Kaelo is ahead, by up to 6 times, because its own sort, tables and memory are made for this, and those of C++ have to keep promises that Kaelo does not make. `python -B bench/versus/run.py` measures all fourteen on your computer.
+
+### All cores (20 threads)
+
+The same four loops using a thread pool in C++ and Rust (with Windows EcoQoS disabled on worker threads to match Kaelo's runtime) and `parallel for` in Kaelo. Sources: [parallel.cpp](bench/versus/parallel.cpp), [parallel.rs](bench/versus/parallel.rs), [parallel.klo](bench/versus/parallel.klo).
+
+| The same loop | C++ | Rust | Kaelo |
+|---|---:|---:|---:|
+| `matmul` | 2.85 | 2.38 | 3.00 |
+| `nbody` | 9.11 | 9.06 | 9.76 |
+| `primes` | 31.63 | 31.92 | 31.78 |
+| `blur` | 19.90 | 17.39 | 21.30 |
+
+`python -B bench/versus/run_parallel.py` measures all four on your computer.
 
 ## Work on the compiler
 

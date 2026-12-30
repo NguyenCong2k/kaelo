@@ -486,7 +486,7 @@ class _ParallelMixin:
                            if t in NUM_TYPES and isinstance(places.written(w.node), Var) else f"add it up in a variable of its own, and put that into '{render(places.written(w.node))}' after the loop"
                            if isinstance(places.written(w.node), (Field, TupleIndex)) else f"let every iteration fill its own element of a list, and put them into '{w.name}' after the loop"
                            if is_map(t) or is_a(t, "HashSet") else f"write only to the element of this iteration, such as '{w.name}[{stmt.var}] = ...', "
-                                         f"and combine the results after the loop")
+                                         f"or to its own slice such as '{w.name}[{stmt.var} * n..({stmt.var} + 1) * n]'")
             for other in acc.accesses:
                 if other is not w and acc.clash(w, other):
                     self.error(ErrorCode.E235_DATA_RACE,

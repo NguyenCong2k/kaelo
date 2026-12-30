@@ -1,0 +1,151 @@
+// The multi-core kernels of parallel.cpp and parallel.rs in Kaelo.
+
+fn multiply(a: Slice[float], b: Slice[float], mut c: Slice[float], n: usize) {
+  parallel for i in 0..n {
+    var ci = c[i * n..(i + 1) * n]
+    let ai = a[i * n..(i + 1) * n]
+    for k in 0..n {
+      let aik = ai[k]
+      let bk = b[k * n..(k + 1) * n]
+      if k == 0 {
+        for j in 0..n { ci[j] = aik * bk[j] }
+      } else {
+        for j in 0..n { ci[j] += aik * bk[j] }
+      }
+    }
+  }
+}
+
+fn bench_matmul() -> int {
+  let n: usize = 512
+  var a = [0.0; n * n]
+  var b = [0.0; n * n]
+  var c = [0.0; n * n]
+  for i in 0..(n * n) {
+    a[i] = ((i as int * 17 + 3) % 97) as float * 0.01
+    b[i] = ((i as int * 31 + 7) % 89) as float * 0.01
+  }
+  multiply(a, b, mut c, n)
+  var s = 0.0
+  for i in 0..(n * n) { s += c[i] }
+  s as int
+}
+
+fn bench_nbody() -> int {
+  let n: usize = 2048
+  var lx = [0.0; n]
+  var ly = [0.0; n]
+  var lz = [0.0; n]
+  var lvx = [0.0; n]
+  var lvy = [0.0; n]
+  var lvz = [0.0; n]
+  var m = [0.0; n]
+  for i in 0..n {
+    lx[i] = ((i as int * 73 + 11) % 1000) as float * 0.01
+    ly[i] = ((i as int * 41 + 23) % 1000) as float * 0.01
+    lz[i] = ((i as int * 19 + 5) % 1000) as float * 0.01
+    m[i] = 1.0 + (i as int % 7) as float * 0.1
+  }
+  var ax = [0.0; n]
+  var ay = [0.0; n]
+  var az = [0.0; n]
+  for _ in 0..8 {
+    parallel for i in 0..n {
+      let xi = lx[i]
+      let yi = ly[i]
+      let zi = lz[i]
+      var fx = 0.0
+      var fy = 0.0
+      var fz = 0.0
+      for j in 0..n {
+        let dx = lx[j] - xi
+        let dy = ly[j] - yi
+        let dz = lz[j] - zi
+        let d2 = dx * dx + dy * dy + dz * dz + 0.01
+        let inv = 1.0 / d2.sqrt()
+        let inv3 = inv * inv * inv * m[j]
+        fx += dx * inv3
+        fy += dy * inv3
+        fz += dz * inv3
+      }
+      ax[i] = fx
+      ay[i] = fy
+      az[i] = fz
+    }
+    for i in 0..n {
+      lvx[i] += ax[i] * 0.001
+      lvy[i] += ay[i] * 0.001
+      lvz[i] += az[i] * 0.001
+      lx[i] += lvx[i] * 0.001
+      ly[i] += lvy[i] * 0.001
+      lz[i] += lvz[i] * 0.001
+    }
+  }
+  var s = 0.0
+  for i in 0..n { s += lx[i] + ly[i] + lz[i] }
+  (s * 1000.0) as int
+}
+
+fn bench_primes() -> int {
+  let half: usize = 2_000_000
+  var total = 1
+  parallel for k in 0..half {
+    let n = 2 * (k as int) + 1
+    if n >= 3 {
+      var ok = true
+      var d = 3
+      while d * d <= n {
+        if n % d == 0 {
+          ok = false
+          break
+        }
+        d += 2
+      }
+      if ok { total += 1 }
+    }
+  }
+  total
+}
+
+fn bench_blur() -> int {
+  let n: usize = 2_000_000
+  var cur = [0.0; n]
+  var nxt = [0.0; n]
+  for i in 0..n { cur[i] = (i as int % 100) as float * 0.5 }
+  for _ in 0..20 {
+    parallel for i in 0..n {
+      if i == 0 or i + 1 == n {
+        nxt[i] = cur[i]
+      } else {
+        nxt[i] = (cur[i - 1] + cur[i] + cur[i + 1]) * (1.0 / 3.0)
+      }
+    }
+    swap(mut cur, mut nxt)
+  }
+  var s = 0.0
+  for i in 0..n { s += cur[i] }
+  s as int
+}
+
+fn run(k: int) -> int {
+  match k {
+    0 => bench_matmul(),
+    1 => bench_nbody(),
+    2 => bench_primes(),
+    _ => bench_blur(),
+  }
+}
+
+fn main() {
+  for k in 0..4 {
+    var best = float.MAX
+    var answer = 0
+    for _ in 0..9 {
+      let start = clock.monotonic_ns()
+      answer = run(k)
+      best = best.min((clock.monotonic_ns() - start) as float / 1.0e6)
+    }
+    print(answer)
+    print(best)
+  }
+}
