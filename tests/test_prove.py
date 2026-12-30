@@ -2,12 +2,14 @@
 import itertools
 import os
 import random
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-from cases import check
+from cases import check, kaelo
+from interp.machine import ContractViolation, Interpreter
 from tools import autotest
 from tools.linear import Fuel, atom, both, either, eq, impossible, le, lt, negated, number, plus, solutions, times
 from tools.prove import Prover
@@ -1481,8 +1483,64 @@ fn par_sum_nan_possible(a: [float]) -> float
                 self.assertLessEqual(abs(par), val_b)
                 self.assertLessEqual(diff, eps, (typ, n, m, seq, par, diff, eps))
 
+    def check_execution(self, source, name, proven, fails_at=None):
+        """Compare the proof with the same concrete call in the interpreter and native builds."""
+        typed, wrong = check(source)
+        self.assertEqual([], [d.message for d in wrong])
+        own, _ = Prover(typed).promises(name)
+        self.assertEqual(proven, [p.proven for p in own])
+        vm = Interpreter(typed)
+        if fails_at is None:
+            vm.call_function("main", [])
+        else:
+            clause = typed.functions[name].ensures[fails_at]
+            self.assertFalse(own[fails_at].proven)
+            with self.assertRaises(ContractViolation) as stopped:
+                vm.call_function("main", [])
+            self.assertEqual(("ensure", clause), (stopped.exception.kind, stopped.exception.text))
+        with tempfile.TemporaryDirectory() as tmp:
+            file, exe = Path(tmp) / "example.klo", Path(tmp) / "example.exe"
+            file.write_text(source, encoding="utf-8")
+            for mode in ("--debug", "--keep-ensure"):
+                built = kaelo("build", file, mode, "-o", exe)
+                self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+                done = subprocess.run([exe], capture_output=True, text=True, timeout=20)
+                if fails_at is None:
+                    self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+                else:
+                    self.assertNotEqual(0, done.returncode)
+                    self.assertIn(f"'ensure {clause}' does not hold", done.stdout + done.stderr)
+
+    def test_affine_map_matches_sequential_writes(self):
+        source = """
+fn plain(a: [int]) -> [int] {
+  var out = [0; 2 * a.len]
+  for i in 0..a.len {
+    out[2 * i] = a[i]
+    out[2 * i + 1] = 7
+  }
+  out
+}
+fn fill(a: [int], mut out: [int])
+  require out.len == 2 * a.len
+  ensure out == plain(a)
+{
+  parallel for i in 0..a.len {
+    out[i + i] = a[i]
+    out[1 + i * 2] = 7
+  }
+}
+fn main() {
+  var out = [0; 6]
+  fill([4, -2, 9], mut out)
+}
+"""
+        self.check_execution(source, "fill", [True])
+        wrong = source.replace("out[1 + i * 2] = 7", "out[1 + i * 2] = 8")
+        self.check_execution(wrong, "fill", [False], fails_at=0)
+
     def test_pointwise_loop_cannot_ignore_a_mutation(self):
-        checks = self.promises("""
+        self.check_execution("""
 fn trunc(mut a: [int], mut out: [int])
   require a.len == 2 and out.len == 2
   ensure forall x in out: x == 2
@@ -1492,11 +1550,15 @@ fn trunc(mut a: [int], mut out: [int])
     a.truncate(0)
   }
 }
-""")
-        self.assertEqual([False], [p.proven for p in checks["trunc"][0]])
+fn main() {
+  var a = [7, 8]
+  var out = [0, 0]
+  trunc(mut a, mut out)
+}
+""", "trunc", [False], fails_at=0)
 
     def test_rounding_facts_do_not_cross_precisions(self):
-        checks = self.promises("""
+        self.check_execution("""
 fn mixed() -> float
   ensure result <= 16777216.0
 {
@@ -1504,12 +1566,12 @@ fn mixed() -> float
   let b: float = 16777216.0
   if a + 1.0 == 16777216.0 { b + 1.0 } else { 0.0 }
 }
-""")
-        self.assertEqual([False], [p.proven for p in checks["mixed"][0]])
+fn main() { print(mixed()) }
+""", "mixed", [False], fails_at=0)
 
     def test_equal_infinite_reductions_can_subtract_to_nan(self):
-        for op in ("max", "min"):
-            checks = self.promises("""
+        for op, value in (("max", "1.0 / 0.0"), ("min", "-1.0 / 0.0")):
+            source = """
 fn seq(a: [float]) -> float {
   var m = 0.0
   for i in 0..a.len { m = m.max(a[i]) }
@@ -1524,8 +1586,9 @@ fn par(a: [float]) -> float
   parallel for i in 0..a.len { m = m.max(a[i]) }
   m
 }
-""".replace(".max(", "." + op + "("))
-            self.assertEqual([True, False, False], [p.proven for p in checks["par"][0]], op)
+fn main() { print(par([INF])) }
+""".replace(".max(", f".{op}(").replace("INF", value)
+            self.check_execution(source, "par", [True, False, False], fails_at=1)
 
     def test_float_arithmetic_soundness(self):
         """tools/floats.py bounds every IEEE 754 f32/f64 corner case (NaN, -0.0, +/-inf, subnormals, max)."""
@@ -1641,11 +1704,10 @@ fn par(a: [float]) -> float
                 v = rnd.randint(-4, 4)
                 src = f"fn f(x: int, y: int) -> int require x >= {lo} and x <= {hi} and y >= -4 and y <= 4 and {k1} * x + {k2} * y <= {c1} and {k1} * x + {k2} * y >= {c2} ensure result {op} {v} {{ x + y }}\nfn main() {{}}"
             typed, wrong = check(src)
-            if wrong:
-                continue
-            pr = Prover(typed)
-            own, _ = pr.promises("f")
-            if own and all(p.proven for p in own):
+            self.assertEqual([], [d.message for d in wrong], src)
+            own, _ = Prover(typed).promises("f")
+            self.assertEqual(1, len(own), src)
+            if own[0].proven:
                 proven += 1
                 got = autotest.find(typed, typed.functions["f"].ast.span.file, cases=40, only=lambda n: n == "f")
                 bad = [x for x in got.findings if x.certain or x.clause.startswith("ensure")]
