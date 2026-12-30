@@ -1290,6 +1290,11 @@ fn gpu_sin(a: [float], mut out: [float])
                     r = a / b
             return f32(r) if typ == "f32" else r
 
+        # Signed zero must not alias structurally in division: 1.0 / (-0.0) != 1.0 / (+0.0)
+        d_neg = fl.binary("/", fl.const(1.0, "f64"), fl.const(-0.0, "f64"))
+        d_pos = fl.binary("/", fl.const(1.0, "f64"), fl.const(0.0, "f64"))
+        self.assertIsNot(fl.compare("==", d_neg, d_pos), True)
+
         corners_f64 = [math.nan, -math.inf, -1e308, -3.5, -1.0, -5e-324, -0.0, 0.0, 5e-324, 0.1, 0.2, 0.5, 1.0, 3.5, 1e308, math.inf]
         corners_f32 = [f32(x) for x in [math.nan, -math.inf, -3.4e38, -3.5, -1.0, -1e-40, -0.0, 0.0, 1e-40, 0.1, 0.2, 0.5, 1.0, 3.5, 3.4e38, math.inf]]
         rnd = random.Random(754)

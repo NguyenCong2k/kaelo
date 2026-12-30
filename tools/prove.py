@@ -479,7 +479,7 @@ class _Walk:
             return self.goes_on(state, limits)
         if limits == FALSE:
             return None
-        state = State(state.env, (*state.facts, ("wide", limits, r)), state.age)
+        state = State(state.env, (*state.facts, ("wide", limits, r)), state.age, state.fbounds)
         return state if self.contract else state.add(*[le(number(lo), r)] * (narrow or lo == 0), *[le(r, number(hi))] * narrow)
 
     def may_stop(self, state):
