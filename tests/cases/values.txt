@@ -2497,3 +2497,10 @@ fn t0() -> int {
  s = ["a"]
  if v.sum() != 3 or (o ?? 0) != 3 or e.sum() != 9 or s[0] != "a" { return 3 }
  0 }
+#a_template_hands_on_what_it_only_reads = 8
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+fn inner[T](v: T) -> int { 1 }
+fn outer[T](v: T) -> int { inner(v) }
+fn t0() -> int { let d = D { id: 7 }
+ outer(d) + d.id }

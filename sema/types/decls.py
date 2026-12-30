@@ -22,7 +22,7 @@ from core.types import (
     LIVE, args_of, is_a, is_fn_ptr_type, is_owned_type, is_ptr, is_shared, items_of, list_elem, made, parse_fn_ptr_type, slice_elem, split_tuple_types,
     type_node, vec_elem,
 )
-from sema.forms.params import READ, ReadParams
+from sema.forms.params import READ, STORES, ReadParams
 from sema.facts.effects import calls, check_uses
 from sema.types.contracts import check_contract_clauses
 from sema.facts.analysis import float_compares
@@ -384,11 +384,33 @@ class _DeclsMixin:
                                     self_mode=self_mode)
 
     def _called(self, module, name):
-        """The function that a call in this module means, or None: one of the library, or a template."""
+        """The function or the template that a call in this module means, or None: one of the library."""
         try:
             return self.ns.resolve_function(module, name).canonical
         except ResolutionError:
+            pass
+        try:
+            found = self.ns.template(module, name)
+        except ResolutionError:  # it is private there
             return None
+        return self._template_key(*found) if found else None
+
+    @staticmethod
+    def _template_key(module, name):
+        return f"{module}::{name}[]"  # no function has such a name
+
+    def _templates(self):
+        """What `_read_key` gives, for every function with type parameters. An instance is made when a call needs it, often after the
+        function that calls it was looked at: until then the template says what it keeps, which is the same for all types."""
+        for unit in self.ns.units:
+            made = unit.program.generics
+            for name, decl in made.declared.items():
+                if isinstance(decl, Function):
+                    yield decl, ("function", self._template_key(unit.unit_id, name)), unit.unit_id
+            for impl in made.methods.values():
+                for fn in impl.methods:
+                    if fn.name not in STORES:  # `v.push(x)` may be that of a list, which keeps x whatever this one does
+                        yield fn, ("method", fn.name), unit.unit_id
 
     @staticmethod
     def _read_key(entry):
@@ -400,9 +422,9 @@ class _DeclsMixin:
         reads = param.mode == "" and self.owns(typ) and self.read_params.is_read(self._read_key(entry), i)
         return READ if reads else param.mode
 
-    def _resolve_signatures(self, names) -> bool:
+    def _resolve_signatures(self, names, templates=()) -> bool:
         """Types and modes of the parameters of these functions."""
-        self.read_params.add([self._read_key(self.entries[n]) for n in names], self._called)
+        self.read_params.add([*templates, *(self._read_key(self.entries[n]) for n in names)], self._called)
         for canonical in names:
             entry = self.entries[canonical]
             fn = entry["ast"]
@@ -550,7 +572,7 @@ class _DeclsMixin:
         if self.diagnostics:
             return None, self.diagnostics
         self._functions_known = True
-        if self.diagnostics or not self._resolve_signatures(list(self.entry_order)) or not self._collect_externs():
+        if self.diagnostics or not self._resolve_signatures(list(self.entry_order), self._templates()) or not self._collect_externs():
             return None, self.diagnostics
         try:
             self._take_fresh()
