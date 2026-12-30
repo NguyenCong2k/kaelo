@@ -1908,6 +1908,27 @@ class Compiler(ToolTest):
         ran = subprocess.run([sys.executable, "-B", "-c", code, str(source)], capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=100)
         self.assertEqual(ran.stdout.splitlines()[-1:], ["[]"], ran.stderr)
 
+    def test_clang_version_check(self):
+        """Kaelo checks the major version of clang and reports an old LLVM clearly instead of failing cryptically later."""
+        from core import clang as clang_mod
+        from core.diagnostics import ErrorCode, ParseError
+        self.assertEqual(clang_mod.clang_major("clang version 23.1.7 (https://github.com/llvm/llvm-project)\n"), 23)
+        self.assertEqual(clang_mod.clang_major("Ubuntu clang version 19.1.1-1ubuntu1\n"), 19)
+        self.assertIsNone(clang_mod.clang_major("something else"))
+        fake = str(self.tmp / "old_clang")
+        key = (fake, 0)
+        clang_mod._VERIFIED[key] = 19
+        try:
+            with self.assertRaises(ParseError) as ctx:
+                clang_mod._check_version(fake)
+            self.assertEqual(ctx.exception.diagnostic.code, ErrorCode.E403_TOOL_MISSING)
+            self.assertIn("19", ctx.exception.diagnostic.message)
+            self.assertIn(str(clang_mod.MIN_CLANG), ctx.exception.diagnostic.message)
+            clang_mod._VERIFIED[key] = clang_mod.MIN_CLANG
+            clang_mod._check_version(fake)
+        finally:
+            clang_mod._VERIFIED.pop(key, None)
+
     def test_the_kept_library(self):
         """What stands in the cache instead of the library's tree is never run, and never believed."""
         source, cache, trap = self.write("kept.klo", "fn main() { print([3, 1].sorted()) }\n"), self.tmp / "kept", self.tmp / "trap"

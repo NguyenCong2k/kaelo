@@ -8,6 +8,9 @@ from .diagnostics import Diagnostic, ErrorCode, ParseError
 from .layout import TRIPLES
 from .start import folder
 
+MIN_CLANG = 22
+_VERIFIED: dict[tuple[str, int], int] = {}
+
 
 def _found():
     from shutil import which  # brings all kinds of archives
@@ -22,12 +25,41 @@ def ensure_llvm_path():
             os.environ["PATH"] = str(llvm) + os.pathsep + os.environ.get("PATH", "")
 
 
+def clang_major(text: str) -> int | None:
+    """Major version number from `clang --version` output, or None if unrecognized."""
+    import re
+    found = re.search(r"\bclang version (\d+)", text)
+    return int(found.group(1)) if found else None
+
+
+def _check_version(path: str) -> None:
+    try:
+        key = (path, os.stat(path).st_mtime_ns)
+    except OSError:
+        key = (path, 0)
+    major = _VERIFIED.get(key)
+    if major is None:
+        import subprocess
+        done = subprocess.run([path, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        major = clang_major(done.stdout + "\n" + done.stderr)
+        if major is None:
+            return
+        _VERIFIED[key] = major
+    if major < MIN_CLANG:
+        raise ParseError(Diagnostic(
+            ErrorCode.E403_TOOL_MISSING,
+            f"clang is version {major}, and Kaelo needs LLVM {MIN_CLANG} or later",
+            suggested_fix="run 'winget install LLVM.LLVM'" if os.name == "nt" else f"install LLVM {MIN_CLANG} or later, or put its 'bin' folder first on PATH",
+        ))
+
+
 def clang() -> str:
     ensure_llvm_path()
     found = _found()
     if not found:
         raise ParseError(Diagnostic(ErrorCode.E403_TOOL_MISSING, "there is no clang on this computer, which turns a program into machine code",
-                                    suggested_fix="run 'winget install LLVM.LLVM'" if os.name == "nt" else "install LLVM, or add its 'bin' folder to PATH"))
+                                    suggested_fix="run 'winget install LLVM.LLVM'" if os.name == "nt" else f"install LLVM {MIN_CLANG} or later, or add its 'bin' folder to PATH"))
+    _check_version(found)
     return found
 
 

@@ -36,7 +36,7 @@ Kaelo has no garbage collector and no `null`. It does not read outside of a list
 
 ## Install
 
-You need Windows 11, Python 3.12 or later, LLVM 19 or later, and the C++ libraries of Visual Studio (Build Tools are enough). For `@gpu`, an NVIDIA card with its driver; without one, the threads of the processor do that work.
+You need Windows 11, Python 3.12 or later, LLVM 22 or later, and the C++ libraries of Visual Studio (Build Tools are enough). For `@gpu`, an NVIDIA card with its driver; without one, the threads of the processor do that work.
 
 ```powershell
 winget install LLVM.LLVM
