@@ -1251,7 +1251,7 @@ class _Walk:
             return None
         dst_obj = state.env.get(dst_decl)
         elem = list_elem(dst_obj.typ) if isinstance(dst_obj, Obj) else None
-        if not elem or elem not in (*INT_TYPES, "bool"):
+        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, "bool"):
             return None
         ends = self.eval_all((s.iterable.start, s.iterable.end), state)
         if (ab := self._only_certain(ends, state)) is None:

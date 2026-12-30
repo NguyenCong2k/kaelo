@@ -6,7 +6,7 @@ from importlib import import_module
 import sys
 
 from core.diagnostics import ParseError
-from core.layout import TRIPLES
+from core.layout import TRIPLES, host_target
 from syntax.modules import instead
 from tools.report import Refused, print_diagnostic, print_json, refuse
 
@@ -75,7 +75,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--sanitize", choices=("address", "thread"), help="stop where memory is used wrongly, or where two threads use the same memory at once: "
                                                                      "for programs that call C, and to test Kaelo itself")
     p.add_argument("--with-test", action="store_true", help="run the tests first")
-    p.add_argument("--target", choices=("win64", *TRIPLES), default="win64", help="the system it is for (win64)")
+    default_target = host_target() or "win64"
+    p.add_argument("--target", choices=("win64", *TRIPLES), default=default_target, help=f"the system it is for ({default_target})")
     p.add_argument("--cpu", choices=("avx2", "neon", "generic"), help="what the processor must have")
     p.add_argument("--bindgen", metavar="py,cs", help="write Python or C# code that calls the library")
     p.add_argument("--debug-traps", action="store_true", help="a library says why and where it stops")

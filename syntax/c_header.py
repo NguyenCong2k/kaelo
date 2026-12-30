@@ -259,6 +259,8 @@ class Header:
             source, used = Path(folder) / "header.c", Path(folder) / "used"
             source.write_text(self.start, encoding="utf-8")
             done = run_clang(*self.flags, "-MD", "-MF", used, "-Xclang", "-skip-function-bodies", "-Xclang", "-ast-dump=json", source)
+            if done.returncode and "skip-function-bodies" in done.stderr:
+                done = run_clang(*self.flags, "-MD", "-MF", used, "-Xclang", "-ast-dump=json", source)
             if done.returncode:
                 said = done.stderr.strip()
                 if self.file is None and "file not found" in said.split("\n")[0]:

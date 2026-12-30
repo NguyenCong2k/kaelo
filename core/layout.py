@@ -1,6 +1,9 @@
 """Single Source of Truth for Kaelo primitive types, struct/enum/tuple layouts, and C ABI mappings."""
 from __future__ import annotations
 
+import os
+import sys
+
 from .types import args_of, is_a, is_fn_ptr_type, is_ptr, is_shared, symbol, type_node
 
 PRIMITIVES = {"u8", "f32", "f64", "i32", "i64", "u64", "usize", "bool"}
@@ -47,6 +50,14 @@ for _t, _bits, _cs, _ct in (
         CS_TYPES[_t], CT_TYPES[_t] = _cs, "ctypes." + _ct
 
 TRIPLES = {"linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu", "macos-arm64": "arm64-apple-macosx11.0.0"}
+
+
+def host_target() -> str | None:
+    """The build target for the machine this process runs on, or None if unsupported."""
+    if sys.platform == "win32":
+        return "win64"
+    arm = hasattr(os, "uname") and os.uname().machine.lower() in ("arm64", "aarch64")
+    return {"darwin": "macos-arm64" if arm else None, "linux": "linux-arm64" if arm else "linux-x64"}.get(sys.platform)
 
 
 def public(target: str) -> str:

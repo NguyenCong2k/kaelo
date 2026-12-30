@@ -15,6 +15,7 @@ from pathlib import Path
 from core import child
 from core.clang import cache_dir, digest, keep
 from core.diagnostics import ErrorCode
+from core.layout import host_target
 from sema.facts.effects import effects
 from tools import autotest, build
 from tools.front import Front
@@ -28,9 +29,7 @@ LEFT_BEHIND = 103
 
 def host() -> str:
     """The system this runs on, as a build target."""
-    arm = platform.machine().lower() in ("arm64", "aarch64")
-    found = {"win32": "win64", "darwin": "macos-arm64" if arm else None, "linux": "linux-arm64" if arm else "linux-x64"}.get(sys.platform)
-    return found or refuse(f"programs cannot run on {sys.platform} {platform.machine()}", code=ErrorCode.E401_CODEGEN_UNSUPPORTED)
+    return host_target() or refuse(f"programs cannot run on {sys.platform} {platform.machine()}", code=ErrorCode.E401_CODEGEN_UNSUPPORTED)
 
 
 def source_files(front: Front, target: str | None) -> list[Path]:

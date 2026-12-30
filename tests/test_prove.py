@@ -816,8 +816,32 @@ fn sneaky_forall(a: [int], mut out: [int])
 {
   parallel for i in 0..out.len { out[i] = a[i] }
 }
+fn slice_alias_for(mut a: [int])
+  require forall x in a: x == 0
+  ensure forall x in a: x == 0
+{
+  var s = a[0..a.len]
+  for i in 0..s.len { s[i] = 77 }
+}
+fn slice_alias_par(mut a: [int])
+  require forall x in a: x <= 0
+  ensure forall x in a: x <= 0
+{
+  var s = a[0..a.len]
+  parallel for i in 0..s.len { s[i] = 77 }
+}
+fn slice_alias_split(mut a: [int])
+  require a.len >= 2
+  require forall x in a: x <= 0
+  ensure forall x in a: x <= 0
+{
+  let (l, r) = split_at(mut a, 1)
+  for i in 0..l.len { l[i] = 77 }
+  for i in 0..r.len { r[i] = 88 }
+}
 """)
-        for name in ("blur_buggy", "blur_partial", "overwrite_bad", "vs_oob_ref", "sneaky_forall"):
+        for name in ("blur_buggy", "blur_partial", "overwrite_bad", "vs_oob_ref", "sneaky_forall",
+                     "slice_alias_for", "slice_alias_par", "slice_alias_split"):
             self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
             self.assertTrue(found.get(name), name)
 
