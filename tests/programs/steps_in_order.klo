@@ -1,0 +1,107 @@
+// new_long_string_1234567890_x
+// 2 [0, 20, 30]
+// [3, 2] [100, 200, 300]
+// 2
+// [[2, 3], [9, 8, 7], [6, 5, 4], [100, 200, 300]]
+// [1, 2, 1, 2, 1, 2]
+// 0 1
+// [[3], [9, 8]]
+// 3 [None, None, 42]
+// 3
+
+fn bump(mut i: usize) -> str? {
+  i = 1
+  return Some("new_long_string_1234567890" + "_x")
+}
+fn id(x: int) -> int { x }
+fn f(mut log: [int]) -> usize {
+  log.push(1)
+  return 0
+}
+fn g(mut log: [int]) -> int {
+  log.push(2)
+  return 9
+}
+fn replaced_at() {
+  var a: [str?] = [Some("hello_long_string_1234567890" + "_a"), Some("world_long_string_1234567890" + "_b")]
+  var i: usize = 0
+  let _ = a[i].replace(bump(mut i))
+  match a[0] {
+    Some(s) => { print(s) }
+    None => { print("none") }
+  }
+}
+fn swapped_at() {
+  var a = [2, 20, 30]
+  var i: usize = 0
+  swap(mut i, mut a[i])
+  print(i, a)
+}
+fn place_fixed_first() {
+  var rows = [[3, 1, 2], [9, 8, 7], [6, 5, 4], [100, 200, 300]]
+  var i: usize = 0
+  rows[i].retain(|x| {
+    i += 1
+    x > 1
+  })
+  print(rows[0], rows[3])
+  i = 0
+  print(rows[i].min_by_key(|x| {
+    i += 1
+    x
+  }))
+  i = 0
+  rows[i].sort_by_key(|x| {
+    i += 1
+    id(x)
+  })
+  print(rows)
+}
+fn target_before_value() {
+  var log: [int] = []
+  var a = [0]
+  a[f(mut log)] = g(mut log)
+  a[f(mut log)] += g(mut log)
+  var m: Map[usize, int] = {}
+  m[f(mut log)] = g(mut log)
+  print(log)
+}
+fn closure_that_counts() {
+  var i = 0
+  let f = |x| {
+    i += 1
+    return x
+  }
+  print(f(i), i)
+  var rows = [[3, 1], [9, 8]]
+  var k: usize = 0
+  let up = |x| {
+    k += 1
+    return x > 1
+  }
+  rows[k].retain(up)
+  print(rows)
+}
+fn name_declared_again() {
+  let n: usize = 2
+  var v = [None; n]
+  let n: usize = 5
+  v.push(Some(42))
+  print(v.len, v)
+}
+fn name_of_another_type() {
+  let n: usize = 2
+  var v = [None; n]
+  let n = "hello"
+  v.push(Some(42))
+  print(v.len)
+}
+fn main() {
+  replaced_at()
+  swapped_at()
+  place_fixed_first()
+  target_before_value()
+  closure_that_counts()
+  name_declared_again()
+  name_of_another_type()
+}

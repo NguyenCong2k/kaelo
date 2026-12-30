@@ -1,0 +1,11 @@
+// ["z", "c", "a", "b"] true true
+// b
+
+enum Rank { Low, High(int) }
+struct P { r: Rank, name: str, ok: bool }
+fn main() {
+  var v = [P { r: High(2), name: "b", ok: true }, P { r: Low, name: "z", ok: false }, P { r: High(2), name: "a", ok: true }, P { r: High(1), name: "c", ok: true }]
+  v.sort()
+  print(v.map(|p| p.name), v[0] < v[1], v[1] >= v[1])
+  print((v.max() ?? panic("none")).name)
+}

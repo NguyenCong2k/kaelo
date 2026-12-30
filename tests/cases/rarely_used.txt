@@ -1,0 +1,695 @@
+#implies_in_code = 7
+fn f(a: bool, b: bool) -> bool { a implies b }
+fn t0() -> int { var n = 0
+ if f(false, false) { n += 1 }
+ if f(false, true) { n += 2 }
+ if f(true, false) { n += 100 }
+ if f(true, true) { n += 4 }
+ n }
+#implies_looks_at_the_right_side_last = 1
+fn t0() -> int { let v = [1]
+ if (v.len > 5) implies (v[5] == 1) { 1 } else { 0 } }
+#continue_with_a_name = 8
+fn t0() -> int { var n = 0
+ outer: for i in 0..4 { for j in 0..4 { if j == i { continue outer }
+   n += j + 1 } }
+ var k = 0
+ again: while k < 3 { k += 1
+   for _ in 0..2 { if k == 2 { continue again } }
+   n -= 1 }
+ n }
+#bits_of_numbers = 1
+fn t0() -> int { let a = 40
+ assert_eq((a.popcnt(), a.ctz(), a.clz()), (2, 3, 58))
+ let z = 0
+ assert_eq((z.popcnt(), z.ctz(), z.clz()), (0, 64, 64))
+ let m = -1
+ assert_eq((m.popcnt(), m.ctz(), m.clz()), (64, 0, 0))
+ let b: u8 = 40
+ assert_eq((b.popcnt(), b.ctz(), b.clz()), (2, 3, 2))
+ let c: u8 = 0
+ assert_eq((c.ctz(), c.clz()), (8, 8))
+ let d: i32 = -8
+ assert_eq((d.popcnt(), d.ctz(), d.clz()), (29, 3, 0))
+ 1 }
+#not_and_shift_of_every_size = 1
+fn t0() -> int { let a = 5
+ let b: u8 = 5
+ let c: i32 = -9
+ assert_eq((~a, ~b, ~c), (-6, 250, 8))
+ assert_eq((c >> 1, a << 3, b << 6), (-5, 40, 64))
+ 1 }
+#swap_two = 1
+fn t0() -> int { var a = "x"
+ var b = "yy"
+ swap(mut a, mut b)
+ assert_eq((a, b), ("yy", "x"))
+ var v = [[1], [2, 3]]
+ swap(mut v[0], mut v[1])
+ assert_eq(v, [[2, 3], [1]])
+ 1 }
+#near = 1
+fn t0() -> int { assert_near(0.1 + 0.2, 0.3)
+ assert_near(10.0, 10.4, 0.5)
+ 1 }
+#not_near stops
+fn t0() -> int { assert_near(1.0, 1.1)
+ 1 }
+#floats_at_the_edge = 1
+fn t0() -> int { let inf = 1.0 / 0.0
+ let nan = 0.0 / 0.0
+ assert(inf.sin().is_nan() and (-inf).cos().is_nan())
+ assert((-1.0).ln().is_nan() and (0.0).ln() == -inf)
+ assert((-8.0).pow(0.5).is_nan() and (0.0).pow(-1.0) == inf and (-0.0).pow(-3.0) == -inf)
+ assert(min(nan, 2.0) == 2.0 and max(2.0, nan) == 2.0)
+ assert((1000.0).exp() == inf and (-1000.0).exp() == 0.0)
+ assert(1.0 / 0.0 == inf and -1.0 / 0.0 == -inf)
+ assert_eq(f"{inf} {-inf} {nan}", "inf -inf nan")
+ assert((-2.5).round() == -3.0 and (2.5).round() == 3.0 and (-0.5).ceil() == 0.0)
+ 1 }
+#abs_of_everything = 1
+fn t0() -> int { let f: f32 = -2.5
+ let i: i32 = -7
+ assert_eq((abs(-3), abs(-1.5), abs(i), abs(f)), (3, 1.5, 7, 2.5))
+ 1 }
+#sizes_of_a_list = 1
+fn t0() -> int { var v: [int] = []
+ v.reserve(100)
+ assert(v.capacity() >= 100)
+ for i in 0..50 { v.push(i) }
+ v.truncate(3)
+ assert_eq(v, [0, 1, 2])
+ var t = ["a", "b", "c"]
+ t.truncate(1)
+ t.reserve(9)
+ assert_eq(t, ["a"])
+ v.resize(5, 7)
+ assert_eq(v, [0, 1, 2, 7, 7])
+ 1 }
+#sort_every_kind = 1
+fn t0() -> int { var a = [2.5, -1.0, 0.0]
+ a.sort()
+ var b: [u8] = [200, 3, 100]
+ b.sort()
+ var c = ["b", "a", "ab", ""]
+ c.sort()
+ var d = [true, false, true]
+ d.sort()
+ var e: [f32] = [2.5, -1.0]
+ e.sort()
+ var g: [u64] = [18446744073709551615, 1]
+ g.sort()
+ assert_eq(a, [-1.0, 0.0, 2.5])
+ assert_eq(b, [3, 100, 200])
+ assert_eq(c, ["", "a", "ab", "b"])
+ assert_eq(d, [false, true, true])
+ assert_eq(e, [-1.0, 2.5])
+ assert_eq(g, [1, 18446744073709551615])
+ 1 }
+#split_a_list_in_two = 33
+fn t0() -> int { var v = [1, 2, 3, 4]
+ { let (left, right) = split_at(mut v, 1)
+   left[0] += right[2]
+   right[0] = 20 }
+ let (a, b) = split_at(mut v, 2)
+ a[0] + a[1] + b[0] + b[1] + (a.len + b.len) as int - 3 }
+#split_too_far stops
+fn t0() -> int { var v = [1, 2]
+ let (a, b) = split_at(mut v, 3)
+ a.len as int + b.len as int }
+#copy_of_a_map = 1
+fn t0() -> int { var a = {"x": [1]}
+ var b = a.clone()
+ b["x"].push(2)
+ b["y"] = []
+ assert_eq((a.len, b.len), (1, 2))
+ assert_eq((a["x"], b["x"]), ([1], [1, 2]))
+ var s: Set[str] = {}
+ s.insert("q")
+ var t = s.clone()
+ t.insert("r")
+ assert_eq((s.len, t.len), (1, 2))
+ let d = s
+ assert(d.contains("q"))
+ 1 }
+#a_map_is_emptied = 1
+fn t0() -> int { var a = {"x": "1", "y": "2"}
+ a.clear()
+ assert_eq((a.len, a.contains("x")), (0, false))
+ a["z"] = "3"
+ assert_eq(a.keys(), ["z"])
+ var s: Set[int] = {}
+ for i in 0..40 { s.insert(i) }
+ s.clear()
+ s.insert(5)
+ assert_eq(s.len, 1)
+ assert_eq(f"{s}", "{5}")
+ 1 }
+#keys_that_are_tuples = 1
+fn t0() -> int { var m: Map[(str, (int, bool)), int] = {}
+ m[("a", (1, true))] = 5
+ m[("a", (1, false))] = 6
+ m[("", (-1, true))] = 7
+ var n = 0
+ for (k, v) in m { n += v
+   assert_eq(m[k], v) }
+ assert_eq((n, m.keys()), (18, [("a", (1, true)), ("a", (1, false)), ("", (-1, true))]))
+ 1 }
+#char_of_text = 1
+fn t0() -> int { assert_eq((ord("A"), chr(66), "é".chars()), (65, "B", ["é"]))
+ let c = "abc".as_bytes()[1]
+ assert_eq((c, c.is_alpha(), c == 'b'), (98, true, true))
+ 1 }
+#bytes_to_text = 1
+fn t0() -> int { let ok: [u8] = [72, 105]
+ let bad: [u8] = [255, 1]
+ assert_eq(ok.decode() ?? "?", "Hi")
+ assert_eq(bad.decode() ?? "?", "?")
+ 1 }
+#world = 1
+fn t0() -> int { assert(env.var("NO_SUCH_THING_HERE").is_none())
+ assert(env.var("PATH").is_some())
+ assert(not fs.exists("no such file"))
+ assert(env.args().len < 1000)
+ let r = random()
+ assert(r >= 0.0 and r < 1.0)
+ let v = [4, 5]
+ assert(v.contains(random(v)))
+ 1 }
+#guard_and_or = 4
+enum Shape { Dot, Box { w: int, h: int }, Line(int) }
+fn area(s: Shape) -> int { match s { Shape.Box { w, h } if w > 1 and h > 1 => w * h, Shape.Line(n) if n > 5 => n, _ => 0 } }
+fn t0() -> int { area(Shape.Box { w: 2, h: 2 }) + area(Shape.Line(3)) + area(Shape.Dot) }
+#for_mut = 1
+struct P { x: int, tags: [str] }
+fn t0() -> int { var v = [P { x: 1, tags: [] }, P { x: 2, tags: ["a"] }]
+ for mut p in v { p.x *= 10
+   p.tags.push("z") }
+ assert_eq((v[0].x, v[1].x, v[1].tags), (10, 20, ["a", "z"]))
+ 1 }
+#shown = 1
+struct P { x: int, name: str }
+enum E { A, B(P), C(int, str) }
+fn t0() -> int { let p = P { x: 1, name: "n" }
+ assert_eq(f"{p}", "P { x: 1, name: \"n\" }")
+ assert_eq(f"{[E.A, E.B(p), E.C(1, "t")]}", "[A, B(P { x: 1, name: \"n\" }), C(1, \"t\")]")
+ assert_eq(f"{(1, "a", (2.5, true))}", "(1, \"a\", (2.5, true))")
+ let o: int? = None
+ let q: str? = "x"
+ assert_eq(f"{o} {q}", "None x")
+ 1 }
+#compare_values = 1
+struct P { x: int, name: str }
+fn t0() -> int { let a = P { x: 1, name: "a" }
+ let b = P { x: 1, name: "b" }
+ assert(a != b and a < b and a == a.clone())
+ assert((1, "b") > (1, "a"))
+ assert_eq(max(a, b), b)
+ 1 }
+#promise_with_exists = 2
+fn at(v: [int], x: int) -> int
+  require exists i in 0..v.len: v[i] == x
+  ensure result >= 0 and result < v.len as int
+{ for i in 0..v.len { if v[i] == x { return i as int } }
+ -1 }
+fn t0() -> int { at([5, 6, 7], 7) }
+#promise_with_exists_broken stops debug
+fn at(v: [int], x: int) -> int
+  require exists i in 0..v.len: v[i] == x
+{ 1 }
+fn t0() -> int { at([5, 6, 7], 8) }
+
+#rng = 1
+fn t0() -> int { var a = Rng.from_seed(7)
+ var b = Rng.from_seed(7)
+ assert_eq(a.next_u64(), b.next_u64())
+ let x = a.next_f64()
+ assert(x >= 0.0 and x < 1.0 and x == b.next_f64())
+ for _ in 0..100 { let r = a.range_i64(-3, 3)
+   assert(r >= -3 and r < 3) }
+ (a.next_u64() % 1000) as int * 0 + 1 }
+#rng_same_everywhere = 413
+fn t0() -> int { var a = Rng.from_seed(42)
+ a.range_i64(0, 1000) }
+#rng_empty_range stops
+fn t0() -> int { var a = Rng.from_seed(7)
+ a.range_i64(3, 3) }
+#arena = 1
+fn t0() -> int { var a = Arena.with_capacity(1024)
+ let m = a.mark()
+ { var x = a.alloc[int](4)
+   x[1] = 5
+   assert_eq(x[0] + x[1], 5) }
+ assert(a.used() >= 32 and a.capacity() >= 1024)
+ a.rewind(m)
+ assert_eq(a.used(), 0)
+ a.reset()
+ 1 }
+#arena_is_full stops
+fn t0() -> int { var a = Arena.with_capacity(16)
+ let x = a.alloc[int](4)
+ x[0] }
+#atomics = 1
+fn t0() -> int { let n = AtomicI64.new(5)
+ assert_eq(n.fetch_sub(2), 5)
+ assert_eq(n.fetch_min(1), 3)
+ assert_eq(n.fetch_max(9), 1)
+ assert(n.compare_exchange(9, 4) and not n.compare_exchange(9, 5))
+ n.store(n.load() + 1)
+ let b = AtomicBool.new(false)
+ assert(not b.swap(true) and b.load())
+ b.store(false)
+ assert(not b.load())
+ assert_eq(n.load(), 5)
+ 1 }
+#pointers = 1
+@repr_c
+struct P { x: i32, y: i32 }
+fn t0() -> int { var p = P { x: 1, y: 2 }
+ var n: i32 = 5
+ unsafe {
+  let a = ffi.addr_of(p)
+  let b = ffi.addr_of_mut(mut n)
+  assert(not a.is_null() and not b.is_null())
+  var v: [i32] = [4, 5]
+  let q = ffi.cptr_to_slice(v.as_ptr(), 2)
+  assert_eq(q[1], 5)
+  let w = v.as_mut_ptr()
+  assert(not w.is_null())
+ }
+ 1 }
+#match_chars = 12
+fn kind(c: u8) -> int { match c { 'a'..='z' => 1, '0'..='9' => 2, ' ' => 3, _ => 0 } }
+fn t0() -> int { var n = 0
+ for c in "ab 1".as_bytes() { n = n * 2 + kind(c) }
+ n - 8 + kind('Z') * 5 - 0 }
+#chars_and_text = 1
+fn t0() -> int { var s = ""
+ for c in "xyz".chars() { s = c + s }
+ assert_eq(s, "zyx")
+ let c = 'q'
+ let t: str = c
+ assert_eq(t + "!", "q!")
+ assert_eq("a-b-c".split('-'), ["a", "b", "c"])
+ assert("abc".contains('b') and "abc".starts_with('a'))
+ assert_eq("Abc".reversed(), "cbA")
+ assert_eq("a=b=c".split_once("="), ("a", "b=c"))
+ assert_eq("  x".trim_start() + "y  ".trim_end(), "xy")
+ assert(("12".is_digit() and "ab".is_alpha() and "a1".is_alnum() and " ".is_space() and "AB".is_upper() and "ab".is_lower()))
+ assert_eq(("ab" * 3, "aXbX".count("X"), "abc".strip_prefix("a") ?? "-", "abc".strip_suffix("x") ?? "-"), ("ababab", 2, "bc", "-"))
+ 1 }
+#constants = 1
+const N = 3 * 4 + 1
+const HALF = 1.0 / 2.0
+const NEG = -(7 / 2)
+const REST = -7 % 3
+const NAMES = ["a", "b"]
+const PAIR = (N, "x")
+const BIG = N as float * HALF
+const TOP: i32 = 5
+const ANY = N > 3 and not false
+fn t0() -> int { assert_eq((N, HALF, NEG, REST, BIG, TOP, ANY), (13, 0.5, -3, -1, 6.5, 5, true))
+ assert_eq((NAMES[1], PAIR.0, PAIR.1), ("b", 13, "x"))
+ var n = 0
+ if n == 0 { n = NAMES.len as int } else { n = 5 }
+ match n { 2 => { n += NAMES[0].len as int }
+   _ => {} }
+ assert_eq(n, 3)
+ 1 }
+#options = 1
+fn half(x: int) -> int? { if x % 2 == 0 { x / 2 } else { None } }
+fn word(x: int) -> str or str { if x > 0 { "ok" } else { fail "low" } }
+fn t0() -> int { let a: int? = 8
+ assert_eq(a.map(|x| x + 1), 9)
+ assert_eq(a.and_then(|x| half(x)), 4)
+ assert_eq(half(3).map(|x| x + 1), None)
+ assert_eq(word(1).ok(), "ok")
+ assert(word(0).ok().is_none() and word(0).is_err() and word(1).is_ok())
+ assert_eq(word(0).map_err(|e| e.len).is_err(), true)
+ var b: str? = "z"
+ let c = b.take()
+ assert(b.is_none() and c == "z")
+ let d = b.replace("w")
+ assert(d.is_none() and b == "w")
+ 1 }
+#lists_more = 1
+fn t0() -> int { let v = [3, 1, 2]
+ assert_eq((v.sorted(), v.sorted_by_key(|x| -x), v.reversed()), ([1, 2, 3], [3, 2, 1], [2, 1, 3]))
+ assert(v.min_by_key(|x| x * x) == 1 and v.max_by_key(|x| x * x) == 3)
+ assert_eq(["1", "x", "3"].filter_map(|t| t.to_int()), [1, 3])
+ var w = [1, 2, 3, 4]
+ w.retain(|x| x % 2 == 0)
+ assert_eq(w, [2, 4])
+ assert_eq(([1, 2, 2].to_set().len, [("a", 1), ("b", 2)].to_map().len), (2, 2))
+ assert_eq((v.take(2), v.skip(2), v.windows(2), v.chunks(2)), ([3, 1], [2], [[3, 1], [1, 2]], [[3, 1], [2]]))
+ assert_eq((v.zip(["a", "b"]), v.enumerate()[1].1, v.any(|x| x > 2), v.all(|x| x > 2)), ([(3, "a"), (1, "b")], 1, true, false))
+ var q = [1, 2]
+ q.extend([3])
+ q.insert(0, 9)
+ q.push_front(8)
+ assert_eq((q.remove(1), q.pop_front() ?? 0, q.swap_remove(0), q), (9, 8, 1, [3, 2]))
+ assert_eq((min(3, 1, 2), max(1.5, 2.5), v.sum(), [1.5, 2.0].sum(), v.count(1)), (1, 2.5, 6, 3.5, 1))
+ 1 }
+#swap_and_fill = 1
+fn wipe(mut v: Slice[int]) { v.fill(7)
+ v.swap(0, 1) }
+fn t0() -> int { var v = [1, 2, 3]
+ wipe(mut v)
+ assert_eq(v, [7, 7, 7])
+ v.reverse()
+ var w = [0; 3]
+ w.as_mut_slice().copy_from_slice([4, 5, 6])
+ assert_eq(w, [4, 5, 6])
+ assert(w.first() == 4 and w.last() == 6 and w.pop() == 6)
+ 1 }
+#numbers = 1
+fn t0() -> int { assert_eq((2.pow(10), (2.0).pow(3.0), 9.sqrt(), 7.min(3), 7.max(9), 7.cmp(3), (1.5).cmp(2.5)), (1024, 8.0, 3.0, 3, 9, 1, -1))
+ assert_eq(f"{255:x} {255:X} {5:b} {5:08b} {1.005:.2} {7:<3}|{7:>3}|{7:^3}|{65:c}", f"ff FF 101 00000101 1.00 7  |  7| 7 |A")
+ 1 }
+#float_widths = 1
+fn t0() -> int { let f: f32 = 0.1
+ let d = f as float
+ assert(d != 0.1 and d as f32 == f)
+ let big: u64 = 18446744073709551615
+ assert(big as float > 1.8e19 and (3.99 as int) == 3 and (-3.99) as int == -3)
+ let g: f32 = 16777217 as f32
+ assert_eq(g, 16777216.0)
+ 1 }
+#float_does_not_fit stops
+fn t0() -> int { let x = 1e30
+ x as int }
+#labels_in_while = 6
+fn t0() -> int { var n = 0
+ top: while true { for i in 0..10 { if i == 3 { n += 3
+      if n == 6 { break top }
+      continue top } } }
+ n }
+#two_ways_out = 11
+fn f(x: int) -> int? { defer { print("") }
+ let y = if x > 0 { x } else { return None }
+ let z = half(y) else { return 1 }
+ y + z }
+fn half(x: int) -> int? { if x % 2 == 0 { x / 2 } else { None } }
+fn t0() -> int { (f(6) ?? 100) + (f(3) ?? 100) + (f(-1) ?? 1) }
+#wide_tuples = 1
+struct Q { a: int, t: (int, str, bool, float, [int]) }
+fn t0() -> int { let a = (1, 2.0, "x", true, 5, 6, [1])
+ let b = (1, 2.0, "x", true, 5, 6, [2])
+ assert(a != b and a < b and a == (1, 2.0, "x", true, 5, 6, [1]))
+ var v = [(3, "c", 1, 1, 1), (3, "b", 1, 1, 2), (1, "z", 1, 1, 1)]
+ v.sort()
+ assert_eq(v, [(1, "z", 1, 1, 1), (3, "b", 1, 1, 2), (3, "c", 1, 1, 1)])
+ assert_eq((1, "a").cmp((1, "b")), -1)
+ let q = Q { a: 1, t: (1, "s", true, 1.5, []) }
+ assert(q == q.clone())
+ 1 }
+#order_of_lists = 1
+fn made(n: int) -> [int] { [n, 1] }
+fn t0() -> int { assert([1, 2] < [1, 3] and [1] < [1, 0] and made(1) < made(2) and not (made(3) < made(3)) and made(3) <= [3, 1])
+ var v = [[2, 1], [1], [1, 0]]
+ v.sort()
+ assert_eq(v, [[1], [1, 0], [2, 1]])
+ 1 }
+#own_split_at = 7
+fn split_at(a: int, b: int) -> (int, int) { (a, b) }
+fn t0() -> int { let (x, y) = split_at(3, 4)
+ x + y }
+#tuple_constants = 1
+const PAIR = (4, "x")
+fn t0() -> int { let p = PAIR
+ var q = p.1
+ q += "y"
+ assert_eq((PAIR, q, PAIR.1), ((4, "x"), "xy", "x"))
+ 1 }
+#none_on_the_left = 1
+fn half(x: int) -> int? { if x % 2 == 0 { x / 2 } else { None } }
+fn t0() -> int { assert(None == half(3) and half(4) != None)
+ assert_eq(half(3), None)
+ 1 }
+#every_key_of_a_map = 1
+enum C { Red, Blue }
+struct T { name: str, at: C, m: Map[C, [str]] }
+fn t0() -> int { var a: Map[u32, int] = {}
+ a[3] = 4
+ a[4294967295] = 1
+ var b: Map[bool, str] = {}
+ b[true] = "y\n"
+ b[1 > 2] += "n"
+ var c: Map[C, int] = {}
+ c[C.Red] += 2
+ c[Blue] += 1
+ for (k, mut v) in c { if k == C.Red { v += 5 } }
+ var s: Set[u8] = {}
+ s.insert(200)
+ var e: Set[C] = {}
+ e.insert(Blue)
+ assert_eq(f"{a} {b} {c} {s} {e}", "{3: 4, 4294967295: 1} {true: \"y\\n\", false: \"n\"} {Red: 7, Blue: 1} {200} {Blue}")
+ assert(c.contains(Red) and not e.contains(Red) and c.get(Blue) == 1 and s.contains(200) and a.keys() == [3, 4294967295])
+ var t = T { name: "a\"b\\", at: Red, m: {} }
+ t.m[Blue].push("q\t")
+ assert_eq(f"{t}", "T { name: \"a\\\"b\\\\\", at: Red, m: {Blue: [\"q\\t\"]} }")
+ 1 }
+#equal_maps_and_sets = 1
+struct S { m: Map[str, [int]], s: Set[int] }
+fn made(n: int) -> S { var s = S { m: {"a": [1], "b": [n]}, s: {} }
+ s.s.insert(n)
+ s.s.insert(1)
+ s }
+fn t0() -> int { assert(made(2) == made(2) and made(2) != made(3) and {"x": 1, "y": 2} == {"y": 2, "x": 1})
+ var fewer = made(2)
+ fewer.m.remove("a")
+ assert(fewer != made(2) and made(2) != fewer)
+ 1 }
+#a_map_changed_as_it_is_walked = 1
+struct P { name: str, tags: [str] }
+fn t0() -> int { var m = {"a": P { name: "x", tags: ["1"] }, "b": P { name: "y", tags: [] }}
+ var kept: [P] = []
+ var sizes: Map[str, int] = {}
+ for (k, mut v) in m { v.tags.push(k)
+   v.name += k
+   kept.push(v)
+   sizes[k] = v.tags.len
+   for t in v.tags { sizes[t] += 1 } }
+ assert(sizes == {"a": 3, "1": 1, "b": 2})
+ assert_eq((m["b"].name, m["a"].tags, kept[0].name), ("yb", ["1", "a"], "xa"))
+ var pairs: Map[(int, str), [int]] = {(1, "a"): [1], (2, "b"): [2]}
+ for (k, mut v) in pairs { v.push(k.0) }
+ var seen = 0
+ outer: for (k, v) in pairs { for (j, _) in pairs { if j.0 > k.0 { continue outer } }
+   seen += v.len }
+ assert_eq((pairs[(2, "b")], seen), ([2, 2], 2))
+ 1 }
+#what_a_loop_goes_over_is_chosen_once = 1
+fn t0() -> int { var a = [[1, 2], [10, 20]]
+ var i = 0
+ for mut x in a[i] { x += 1
+   i = 1 }
+ assert_eq(a, [[2, 3], [10, 20]])
+ let m = [{"a": 1, "b": 2}, {"b": 20, "c": 4}]
+ var sum = 0
+ i = 0
+ for (_, v) in m[i] { sum += v
+   i = 1 }
+ assert_eq(sum, 3)
+ 1 }
+#interface_of_generic_structs = 1
+interface Shape { fn area() -> float
+  fn twice() -> Self }
+struct Scaled[T: Shape]: Shape { inside: T, k: float
+ fn area() -> float { self.inside.area() * self.k }
+ fn twice() -> Self { Scaled { inside: self.inside, k: self.k * 2 } } }
+struct Pair[A, B]: Shape { a: A, b: B
+ fn area() -> float { 1.5 }
+ fn twice() -> Self { self } }
+struct Sq: Shape { s: float
+ fn area() -> float { self.s * self.s }
+ fn twice() -> Self { Sq { s: self.s * 2 } } }
+fn total(v: [Shape]) -> float { v.map(|s| s.twice().area()).sum() }
+fn t0() -> int { let q = Pair { a: 1, b: Sq { s: 1 } }
+ var v: [Shape] = [Sq { s: 1 }, q]
+ v.push(Scaled { inside: q, k: 2 })
+ assert_eq(total(v), 11.5)
+ 1 }
+#interface_that_prints = 1
+interface Shape { fn show() }
+struct A: Shape { n: int
+ fn show() { print("A", self.n) } }
+fn t0() -> int { let v: [Shape] = [A { n: 4 }]
+ for s in v { s.show() }
+ 1 }
+#wrapping_in_the_type_of_the_operands = 1
+const A: u8 = 250 +% 10
+const C: i32 = 2147483647 *% 2
+const D = (128 as u8) << 1
+fn wide(x: int) -> int { x }
+fn t0() -> int { let y: u8 = 200
+ let q: int = y << 1
+ let r: int = y *% 2
+ assert_eq((q, r, wide(y << 1), f"{y << 1}"), (144, 144, 144, "144"))
+ assert_eq((A, C, D, wide(y + 100)), (4, -2, 0, 300))
+ let x: u64 = 5
+ let h: u64 = x *% 31
+ let k: u64 = 1 << 63
+ assert(h == 155 and k == 9223372036854775808)
+ 1 }
+#a_type_that_may_have_failed = 13
+struct S { x: int or str, l: [int or str] }
+fn bad() -> int or str { fail "no" }
+fn f(x: int or str, y: str or str) -> int or str { x? + y?.len }
+fn t0() -> int { let y: int or str = 5
+ let s = S { x: bad(), l: [Ok(1), bad()] }
+ let g = |v: int or str| v ?? 9
+ (f(y, Ok("abc")) ?? -1) + (f(s.x, Ok("")) ?? -2) + (y ?? 0) + (g(s.l[1]) - 7) }
+#quotes_at_the_end_of_a_long_text = 1
+fn t0() -> int { assert_eq(("""a "b"""", f"""x "{1 + 1}"""", """""".len, """"a"""), ("a \"b\"", "x \"2\"", 0, "\"a"))
+ 1 }
+#empty_separator stops
+fn t0() -> int { let s = "abc"
+ s.split("").len }
+#wide_division_by_zero stops
+fn d(a: i128, b: i128) -> i128 { a / b }
+fn t0() -> int { d(5, 0) as int }
+#text_wiped = 0
+fn t0() -> int { var k = "short"
+ for i in 0..40 { k += "abc" }
+ wipe(mut k)
+ wipe(mut k)
+ k.len - (fs.safe_path("", "etc/x") ?? "").len + 5 }
+#what_a_map_holds_is_only_looked_at = 1
+struct W { m: Map[str, [str]], n: int }
+fn size(m: Map[str, [str]], k: str) -> int { match m.get(k) { Some(v) => v.len as int
+ None => -1 } }
+fn grow(mut m: Map[str, [str]]) { m["zz"] = ["q"] }
+fn t0() -> int { var m: Map[str, [str]] = {"a": ["x", "y"], "b": []}
+ assert_eq((size(m, "a"), size(m, "c")), (2, -1))
+ var seen: [[str]] = []
+ if let v = m.get("a") { m.remove("a")
+   seen.push(v) }
+ m["a"] = ["1"]
+ if let v = m.get("a") { m["a"] = ["new"]
+   seen.push(v) }
+ if let v = m.get("a") { m["a"].push("more")
+   seen.push(v) }
+ if let v = m.get("a") { grow(mut m)
+   for i in 0..50 { m[f"k{i}"] = [f"{i}"] }
+   seen.push(v)
+   seen.push(v) }
+ while let v = m.get("k1") { m.remove("k1")
+   seen.push(v) }
+ assert_eq(seen, [["x", "y"], ["1"], ["new"], ["new", "more"], ["new", "more"], ["1"]])
+ var w = W { m: {"p": ["t"]}, n: 0 }
+ if let p = w.m.get("p") { w.n += p.len as int
+   w.m.clear()
+   assert_eq((p, w.n), (["t"], 1)) }
+ let g: Map[(int, int), [int]] = {(1, 2): [3]}
+ assert_eq(match g.get((1, 2)) { Some(v) => v.sum(), None => 0 }, 3)
+ 1 }
+#one_loop_for_a_chain = 1
+struct P { name: str, tags: [str], n: int }
+fn big(x: int) -> bool { x > 5 }
+fn half(x: int) -> int? { if x % 2 == 0 { x / 2 } else { None } }
+fn t0() -> int { let v = [1, 2, 3, 4, 5, 6]
+ assert_eq((v.filter(|x| x % 2 == 0).map(|x| x * 3), v.map(|x| x + 1).map(|x| f"<{x}>")[5]), ([6, 12, 18], "<7>"))
+ assert_eq((v.map(|x| x + 1).filter(big).map(|x| x as float / 2).sum(), v.filter(|x| x > 9).sum(), v.filter_map(half)), (6.5, 0, [1, 2, 3]))
+ assert_eq(((0..10).filter(|x| x % 3 == 0).map(|x| x * x), (0..5).map(|x| x + 1).map(|x| x * 2).sum()), ([0, 9, 36, 81], 30))
+ let ps = [P { name: "a", tags: ["t"], n: 1 }, P { name: "bb", tags: [], n: 2 }]
+ assert_eq((ps.filter(|p| p.n > 1).map(|p| p.name), ps.map(|p| p.tags).map(|t| t.len as int)), (["bb"], [1, 0]))
+ assert(ps.map(|p| p.name + "!").any(|s| s == "bb!") and v.filter(|x| x > 2).position(|x| x == 4) == 1)
+ assert_eq(v.map(|x| v.filter(|y| y < x).map(|y| y * x).sum()), [0, 2, 9, 24, 50, 90])
+ var log: [str] = []
+ assert(v.map(|x| { log.push(f"m{x}")
+   x }).any(|x| x == 2))
+ assert_eq(log, ["m1", "m2"])
+ 1 }
+#self_inside_what_an_interface_gives = 1
+interface F { fn step() -> Self?
+ fn go() -> Self or str
+ fn many() -> [Self]
+ fn n() -> int }
+struct A: F { x: int
+ fn step() -> A? { if self.x > 1 { A { x: self.x - 1 } } else { None } }
+ fn go() -> A or str { if self.x > 1 { A { x: 0 } } else { fail "no" } }
+ fn many() -> [A] { [A { x: 7 }, A { x: 8 }] }
+ fn n() -> int { self.x } }
+struct G[T]: F { x: T
+ fn step() -> Self? { None }
+ fn go() -> Self or str { self }
+ fn many() -> [Self] { [] }
+ fn n() -> int { 5 } }
+fn all(v: [F]) -> int { v.map(|x| x.n()).sum() }
+fn find(n: int) -> A or str { if n > 0 { A { x: n } } else { fail "none" } }
+fn t0() -> int { let v: [F] = [A { x: 2 }, A { x: 1 }]
+ assert_eq(f"{v[0].step()} {v[0].go()} {v[1].go()} {v[1].step()} {v[0].many()}", "A { x: 1 } A { x: 0 } fail no None [A { x: 7 }, A { x: 8 }]")
+ let some = [A { x: 1 }, A { x: 2 }]
+ assert_eq((all(some), some.len as int), (3, 2))
+ let o: G[int]? = G { x: 1 }
+ let f: F? = o
+ let r: F or str = find(3)
+ let s: F or str = find(0)
+ assert_eq(f"{f} {r} {s}", "G { x: 1 } A { x: 3 } fail none")
+ 1 }
+#interface_without_a_value_yet = 0
+interface F { fn go() -> int }
+struct G[T]: F { x: T
+ fn go() -> int { 5 } }
+fn one(v: F) -> int { v.go() }
+fn all(v: [F]) -> int { v.len as int }
+fn t0() -> int { all([]) }
+#bytes_that_are_no_text = 1
+fn t0() -> int { for b in [0, 127, 128, 191, 195, 225, 240, 255] { for lead in ["", "a", "é"] { for tail in ["", "z", "ả"] { var s = lead
+     s.push_byte(b as u8)
+     let t = s + tail
+     assert(t.lower().upper().lower() == t.lower() and t.chars().join("") == t)
+     assert(t.trim().len + t.split("z").len + f"{t:>9}".len + f"{[t]}".len + t.words().len + t.replace("z", "y").len > 0) } } }
+ assert_eq(("ĐẶNG straße ΩЖ".lower(), "đặng ωж".upper()), ("đặng straße ωж", "ĐẶNG ΩЖ"))
+ 1 }
+#own_function_in_a_contract = 4
+interface Priced { fn price() -> int }
+struct Bag[T]: Priced { x: T, p: int
+ fn price() -> int { self.p } }
+fn cost(x: Priced) -> int { x.price() }
+fn same(b: Bag[int]) -> int
+  ensure result == cost(b)
+{ b.price() }
+fn t0() -> int { same(Bag { x: 1, p: 4 }) }
+#contracts_that_compute = 12
+struct Point { x: int, y: [int] }
+fn plain(v: [int]) -> [int] { var w = v
+ w.sort()
+ w }
+fn sorted_fast(v: [int]) -> [int]
+  require plain(v).len == v.len and plain(v.clone()).len < 100
+  ensure result == plain(v) and result == v.sorted() and plain(v)[..1] == result[..1]
+{ var w = v
+ w.sort()
+ w }
+fn moved(p: Point, by: int) -> Point
+  ensure result == (Point { x: p.x + by, y: [by] + p.y }) and p.y.map(|n| n + by).len == p.y.len
+{ var y = [by]
+ y.extend(p.y)
+ Point { x: p.x + by, y: y } }
+fn greet(name: str) -> str
+  require name.trim() == name and name != "a" + "b"
+  ensure result == f"hi {name}" and result.split(" ").len >= 2 and result.upper().len == result.len
+{ "hi " + name }
+fn count(words: [str]) -> Map[str, int]
+  ensure forall w in words: w in result and result[w] == words.filter(|x| x == w).len as int
+  ensure result.len <= words.len
+{ var m: Map[str, int] = {}
+ for w in words { m[w] = (m.get(w) ?? 0) + 1 }
+ m }
+fn grow(mut v: [int])
+  ensure plain(v) == plain(plain(old(v)) + [9])
+{ v.push(9) }
+fn first(v: [str]) -> str?
+  ensure (result ?? "none") == (if v.len > 0 { v[0] } else { "none" })
+{ v.first() }
+fn t0() -> int {
+  let s = sorted_fast([3, 1, 2])
+  let p = moved(Point { x: 1, y: [2, 3] }, 4)
+  var v = [5, 4]
+  grow(mut v)
+  assert_eq(greet("you"), "hi you")
+  assert_eq(first(["x"]) ?? "", "x")
+  s[0] + p.y.len as int + p.x + count(["a", "b", "a"])["a"] + v.len as int - 2 
+}

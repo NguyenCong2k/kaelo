@@ -1,0 +1,31 @@
+// 3
+// end 1 g
+// end 0 last
+// end 2 x
+// end 1 next 1
+// end 0 last
+// done
+// end 0 h
+// end 3 first {1}
+// end 2 next 2
+// end 1 next 1
+// end 0 last
+struct F {
+  n: int
+  name: str
+  mut fn other(n: int) { self = F { n: n, name: f"next {n}" } }
+  mut fn drop() {
+    print("end", self.n, self.name)
+    if self.n > 1 { self.other(self.n - 1) }
+    else if self.n > 0 { self = F { n: 0, name: "last" } }
+  }
+}
+fn main() {
+  let f = F { n: 3, name: "first {1}" }
+  print(f.n)
+  var g = F { n: 1, name: "g" }
+  g = F { n: 0, name: "h" }
+  var all = [F { n: 2, name: "x" }]
+  all.clear()
+  print("done")
+}

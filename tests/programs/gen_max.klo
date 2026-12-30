@@ -1,0 +1,15 @@
+// 9
+// z
+// 1.5
+
+fn largest[T](items: [T]) -> T? {
+  if items.is_empty() { return None }
+  var best = items[0].clone()
+  for x in items { if x > best { best = x.clone() } }
+  best
+}
+fn main() {
+  print(largest([3, 9, 2]))
+  print(largest(["b", "z", "a"]))
+  print(largest([1.5, 0.5]))
+}

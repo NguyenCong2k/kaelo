@@ -1,0 +1,87 @@
+// Names { all: ["one", "new", "three"], n: 4 } Names { all: ["one", "two", "three"], n: 3 } three
+// ["one!", "new", "three"] 3 false
+// ["x", "xyz", "x", "x"] x-xyz-x-x
+// x
+// xyz
+// x
+// x
+// ["x.", "xyz.", "x.", "x."]
+// [Point { x: 2, y: 2 }, Point { x: 2, y: 9 }, Point { x: 2, y: 2 }] Point { x: 2, y: 9 }
+// 4 12 0
+// ["a", "b"]
+// none
+// ["a", "b"]
+// [[1, 7], [3, 4]] 2
+// 8
+// 7
+// [1, 2, 30] [4, 4, 4] {"a": [1, 2, 30], "b": [4, 4, 4]}
+// ([1, 2], [Point { x: 100, y: 2 }, Point { x: 2, y: 9 }, Point { x: 2, y: 2 }])
+// [5, 6] t
+// [[3, 4], [1, 7]]
+// hello
+// 2 xyz.
+// true 1
+// [4, 3, 5] ["one!", "three"]
+struct Point { x: int, y: int }
+struct Names { all: [str; 3], n: int }
+enum Shape { Dot, Poly([Point; 3]), Named(str, [int; 2]) }
+fn longest(n: Names) -> str { n.all[2] }
+fn rename(mut n: Names, i: int) { n.all[i] = "new" n.n += 1 }
+fn bump(mut p: [Point; 3]) { for mut q in p { q.x += 1 } }
+fn pick(c: bool) -> [str; 2]? { if c { ["a", "b"] } else { None } }
+fn area(s: Shape) -> int {
+  match s {
+    Dot => 0,
+    Poly(ps) => ps[0].x + ps[2].y,
+    Named(_, two) => two[0] * two[1],
+  }
+}
+fn main() {
+  var n = Names { all: ["one", "two", "three"], n: 3 }
+  let copy = n.clone()
+  rename(mut n, 1)
+  print(n, copy, longest(n))
+  n.all[0] += "!"
+  print(n.all, n.all.len, n == copy)
+  var words: [str; 4] = ["x"; 4]
+  words[1] += "yz"
+  print(words, words.join("-"))
+  for w in words { print(w) }
+  for mut w in words { w += "." }
+  print(words)
+  var ps: [Point; 3] = [Point { x: 1, y: 2 }; 3]
+  bump(mut ps)
+  ps[1].y = 9
+  print(ps, ps[1])
+  let s = Shape.Poly(ps)
+  ps[0].x = 100
+  print(area(s), area(Shape.Named("q", [3, 4])), area(Shape.Dot))
+  match pick(true) { Some(p) => print(p), None => print("none") }
+  match pick(false) { Some(p) => print(p), None => print("none") }
+  let q = pick(true) ?? ["z", "z"]
+  print(q)
+  var list: [[int; 2]] = []
+  list.push([1, 2])
+  list.push([3, 4])
+  list[0][1] = 7
+  print(list, list.len)
+  for r in list { print(r[0] + r[1]) }
+  var m: Map[str, [int; 3]] = {}
+  m["a"] = [1, 2, 3]
+  m["b"] = [4; 3]
+  m["a"][2] = 30
+  print(m["a"], m["b"], m)
+  let pair = ([1, 2], ps)
+  print(pair)
+  let t: ([int; 2], str) = ([5, 6], "t")
+  let (a, b) = t
+  print(a, b)
+  list.sort_by(|a, b| b[0] < a[0])
+  print(list)
+  var u: [u8; 5] = [104, 101, 108, 108, 111]
+  print(u.decode())
+  let v = words[1..3]
+  print(v.len, v[0])
+  print(words.contains("x."), words.index_of("xyz."))
+  print(n.all.map(|w| w.len), n.all.filter(|w| w.len > 3))
+}

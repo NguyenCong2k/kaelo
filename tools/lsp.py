@@ -1,0 +1,327 @@
+"""kaelo lsp: what an editor asks while somebody types, over the Language Server Protocol.
+
+The editor sends the whole text of a file after each change. As soon as nothing more arrives, the file is checked as it stands in the
+editor, and the editor hears of everything that `kaelo check` says about it. Only the compiler answers; nothing here runs a program,
+except that a promise which cannot be proven is tried out, as `kaelo check` does.
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import queue
+import re
+import threading
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from core.diagnostics import ParseError
+from core.tree import Function, Param, Var, replace, walk
+from core.types import is_a, list_elem
+from sema.forms.functions import FILES, PRELUDE
+from sema.names.library import APIS
+from sema.names.prelude import of_library, prelude_unit
+from syntax.display import readable, signature
+from syntax.hints import HAS
+from syntax.modules import instead
+from tools import wire
+from tools.check import examined, remarks
+from tools.fmt import formatted
+from tools.front import Front
+from tools.report import Refused
+
+QUIET = 0.15  # seconds without a new letter: then the file is checked
+ERROR, INFORMATION, HINT = 1, 3, 4
+METHOD, FUNCTION, FIELD = 2, 3, 5  # kinds of what can be put in
+WORD = re.compile(r"\w+")
+
+
+def path_of(uri: str) -> Path:
+    parts = urlsplit(uri)
+    path = unquote(parts.path)
+    if parts.netloc not in ("", "localhost"):  # on another computer: file://server/share/x.klo
+        return Path(f"//{parts.netloc}{path}")
+    return Path(path[1:] if os.name == "nt" else path).resolve()
+
+
+class Text:
+    """An open file. An editor counts letters in halves of UTF-16, and lines and letters from 0."""
+    def __init__(self, uri, text):
+        self.uri, self.path, self.text = uri, path_of(uri), text
+        self.lines = text.split("\n")
+
+    def place(self, line, col) -> dict:
+        """A place as the compiler counts, for the editor."""
+        line = min(line, len(self.lines))
+        return {"line": line - 1, "character": len(self.lines[line - 1][:col - 1].encode("utf-16-le")) // 2}
+
+    def range(self, line, col=1, length=None) -> dict:
+        row = self.lines[line - 1] if line <= len(self.lines) else ""
+        if length is None:  # the whole line, without the space in front
+            col, length = len(row) - len(row.lstrip()) + 1, len(row.strip())
+        return {"start": self.place(line, col), "end": self.place(line, min(col + max(length, 1), len(row) + 1))}
+
+    def col(self, at) -> int:
+        """The letter of a place that the editor names, from 0."""
+        row = self.lines[at["line"]] if at["line"] < len(self.lines) else ""
+        return len(row.encode("utf-16-le")[:2 * at["character"]].decode("utf-16-le", "ignore"))
+
+    def word(self, at) -> tuple[str, int, int]:
+        """(the word there, where it begins, where it ends)"""
+        col, row = self.col(at), self.lines[at["line"]] if at["line"] < len(self.lines) else ""
+        return next(((m[0], m.start(), m.end()) for m in WORD.finditer(row) if m.start() <= col <= m.end()), ("", col, col))
+
+
+def kind_of(typ: str) -> str | None:
+    """Which of the lists of methods in syntax/hints.py is for this type?"""
+    return "text" if typ in ("String", "Str") else "list" if list_elem(typ) else "map" if is_a(typ, "HashMap") else "set" if is_a(typ, "HashSet") \
+        else "number" if re.fullmatch(r"[iuf]\d+|usize|isize", typ) else None
+
+
+def of_kind(kind, name) -> str | None:
+    """The first line of a method that the library has for all values of a kind."""
+    declared = prelude_unit().program.generics.declared
+    fn = next((declared[x] for x in (f"{kind}_{name}", f"{kind}_{name}_number", f"{kind}_{name}_text") if x in declared), None)
+    return fn and signature(replace(fn, params=fn.params[1:], type_params=(), is_pub=False), name)
+
+
+class Server:
+    def __init__(self, send):
+        self.send = send  # takes a message for the editor
+        self.open: dict[str, Text] = {}
+        self.told: dict[str, set] = {}  # an open file -> the files that have marks because of it
+        self.changed: list[str] = []  # not checked yet
+        self.known: dict[str, tuple] = {}  # an open file -> (its text, the program), the last one without a mistake
+        self.ended = self.leaves = False
+
+    # ---- checking ----
+    def look(self, uri):
+        """Checks one open file, and tells the editor what there is to say."""
+        text = self.open.get(uri)
+        if text is None:
+            return
+        marks = {uri: []}
+        try:
+            self.as_open()
+            for line, says, kind in remarks(examined(str(text.path))):
+                marks[uri].append({"range": text.range(line), "severity": {"wrong": ERROR, "open": INFORMATION, "proven": HINT}[kind], "source": "kaelo", "message": says})
+        except (Refused, ParseError) as no:
+            for d in no.diagnostics if isinstance(no, Refused) else [no.diagnostic]:
+                there, at = self.where(d.span, text)
+                marks.setdefault(there, []).append({
+                    "range": at, "severity": ERROR, "source": "kaelo", "code": str(d.code), "message": readable(d.message) + (f"\nfix: {d.suggested_fix}" if d.suggested_fix else "")})
+        for gone in self.told.get(uri, set()) - set(marks):
+            marks[gone] = []
+        self.told[uri] = {there for there, found in marks.items() if found}
+        for there, found in marks.items():
+            self.send({"method": "textDocument/publishDiagnostics", "params": {"uri": there, "diagnostics": found}})
+
+    def as_open(self):
+        """What stands in the editor counts, not what the files hold."""
+        instead.clear()
+        instead.update({t.path: t.text for t in self.open.values()})
+
+    def where(self, span, text) -> tuple[str, dict]:
+        """(the file, the range) of a place that the compiler names."""
+        if span is None or of_library(span):
+            return text.uri, text.range(1)
+        path = Path(span.file).resolve()
+        there = text if path == text.path else next((t for t in self.open.values() if t.path == path), None)
+        if there is None:
+            try:
+                there = Text(path.as_uri(), path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return text.uri, text.range(1)
+        return there.uri, there.range(span.line, span.col, span.length)
+
+    # ---- questions ----
+    def program(self, text, now=True):
+        """The checked program, with every body. `now`: only if it is that of the text as it stands."""
+        known = self.known.get(text.uri)
+        if known is None or known[0] != text.text:
+            try:
+                self.as_open()
+                known = self.known[text.uri] = text.text, Front(str(text.path)).read().typed
+            except (Refused, ParseError):
+                return None if now or known is None else known[1]
+        return known[1]
+
+    @staticmethod
+    def around(typed, text, line) -> list:
+        """The functions of the file, the one around this line first."""
+        root = typed.namespace.root_unit.unit_id
+        own = [f for f in typed.functions.values() if f.module_id == root and not of_library(f.ast.span)]
+        return sorted(own, key=lambda f: (f.ast.span.line > line, abs(line - f.ast.span.line)))
+
+    def meant(self, text, at):
+        """(what the word there stands for, as a line of Kaelo; where it is declared)"""
+        typed, (word, begin, _) = self.program(text), text.word(at)
+        if typed is None or not word:
+            return None, None
+        line, row = at["line"] + 1, text.lines[at["line"]]
+        for sort, there in (("struct", typed.structs), ("enum", typed.enums)):
+            if word in there:
+                parts = [f"{n}: {readable(t)}" if sort == "struct" else f"{n}({', '.join(map(readable, t))})" if t else n for n, t in there[word]]
+                declared = next((x for u in typed.namespace.units for x in (*u.program.structs, *u.program.enums) if x.name == word), None)
+                return f"{sort} {word} {{ {', '.join(parts)} }}", declared and declared.span
+        for tf in self.around(typed, text, line):
+            decls = {x.node_id: x for x in walk(tf.ast)}
+            here = [x for x in decls.values() if x.span and x.span.line <= line and getattr(x, "name", None) == word
+                    and (x.span.line, x.span.col) <= (line, begin + 1) and not isinstance(x, Function)]
+            here = [x for x in here if x.span.line == line and begin < x.span.col + x.span.length]
+            for x in sorted(here, key=lambda x: x.span.length):
+                called = tf.method_calls.get(x.node_id) or tf.call_targets.get(x.node_id)
+                called = typed.functions.get(called["callee"] if isinstance(called, dict) else called)
+                if called is not None:
+                    return self.says(called), None if of_library(called.ast.span) else called.ast.span
+                if isinstance(x, Var):
+                    declared = decls.get(tf.resolved.get(x.node_id))
+                    return f"{word}: {readable(tf.expr_types.get(x.node_id, '?'))}", declared and declared.span
+                typ = tf.param_types.get(x.node_id) if isinstance(x, Param) else tf.decl_types.get(x.node_id) or tf.expr_types.get(x.node_id)
+                if typ and typ != "void":
+                    return f"{word}: {readable(typ)}", x.span
+        if row[:begin].endswith("."):  # a method that became something else, such as a loop
+            found = next((s for kind in HAS if (s := of_kind(kind, word))), None)
+            return found, None
+        own = next((f for f in typed.functions.values() if f.ast.name == word and not of_library(f.ast.span)), None)
+        if own is not None:
+            return self.says(own), own.ast.span
+        return None, None
+
+    @staticmethod
+    def says(tf) -> str:
+        return "\n".join([tf.signature_text, *(f"  require {x}" for x in tf.requires), *(f"  ensure {x}" for x in tf.ensures)])
+
+    def hover(self, text, at):
+        says, _ = self.meant(text, at)
+        return says and {"contents": {"kind": "markdown", "value": f"```kaelo\n{says}\n```"}}
+
+    def definition(self, text, at):
+        _, span = self.meant(text, at)
+        if span is None:
+            return None
+        uri, there = self.where(span, text)
+        return {"uri": uri, "range": there}
+
+    def completion(self, text, at):
+        """What can stand behind `x.`: the text is seldom right at this moment, so the last right one says what `x` is."""
+        found = re.search(r"(\w+)\.\w*$", text.lines[at["line"]][:text.col(at)])
+        if not found:
+            return []
+        name, out = found[1], {}
+        declared = prelude_unit().program.generics.declared
+        for api in (*APIS, *FILES, *PRELUDE):
+            part, _, word = api.partition("::")
+            if part == name and word[:2] != "__":
+                out[word] = FUNCTION, f"{part}.{word}({FILES[api][0] if api in FILES else ', '.join(p.name for p in declared[PRELUDE[api]].params) if api in PRELUDE else ''})"
+        typed = self.program(text, now=False)
+        for tf in self.around(typed, text, at["line"] + 1) if typed and not out else ():
+            typ = next((typ for x in walk(tf.ast) if getattr(x, "name", None) == name
+                        for typ in [tf.decl_types.get(x.node_id) or tf.param_types.get(x.node_id) or tf.expr_types.get(x.node_id)] if typ), None)
+            if typ:
+                out = {n: (FIELD, f"{n}: {readable(t)}") for n, t in typed.structs.get(typ, ())}
+                out |= {f.ast.name: (METHOD, f.signature_text) for n, f in typed.functions.items() if f.is_method and n.startswith(typ + "__")}
+                if kind := kind_of(typ):
+                    out |= {"len": (FIELD, "len: usize")} if kind != "number" else {}
+                    out |= {n: (METHOD, of_kind(kind, n) or "") for n in HAS[kind].split(", ")}
+                break
+        return [{"label": n, "kind": kind, "detail": says} for n, (kind, says) in out.items()]
+
+    def formatting(self, text, _at):
+        try:
+            new = formatted(text.text, text.path)
+        except (Refused, ParseError):
+            return None
+        return [] if new == text.text else [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": len(text.lines), "character": 0}}, "newText": new}]
+
+    QUESTIONS = {"textDocument/hover": hover, "textDocument/definition": definition, "textDocument/completion": completion, "textDocument/formatting": formatting}
+
+    # ---- messages ----
+    def hear(self, message):
+        method, wants, at = message.get("method"), message.get("params") or {}, message.get("id")
+        if method is None:  # an answer: nothing was asked
+            return
+        about = wants.get("textDocument", {}).get("uri") if isinstance(wants, dict) else None
+        if method == "initialize":
+            result = {"serverInfo": {"name": "kaelo", "version": "2"}, "capabilities": {
+                "textDocumentSync": {"openClose": True, "change": 1, "save": True}, "hoverProvider": True, "definitionProvider": True,
+                "documentFormattingProvider": True, "completionProvider": {"triggerCharacters": ["."]}}}
+        elif method == "shutdown":
+            self.ended, result = True, None
+        elif method == "exit":
+            self.leaves = True
+            return
+        elif method in self.QUESTIONS:
+            text = self.open.get(about)
+            result = text and self.QUESTIONS[method](self, text, wants.get("position"))
+        elif method in ("textDocument/didOpen", "textDocument/didChange"):
+            whole = wants["textDocument"]["text"] if method.endswith("Open") else wants["contentChanges"][-1]["text"]
+            self.open[about] = Text(about, whole.replace("\r\n", "\n"))
+            self.wants_a_look(about)
+            return
+        elif method == "textDocument/didSave":  # others may import it
+            for uri in self.open:
+                self.wants_a_look(uri)
+            return
+        elif method == "textDocument/didClose":
+            self.open.pop(about, None)
+            self.known.pop(about, None)
+            for there in self.told.pop(about, set()) | {about}:
+                self.send({"method": "textDocument/publishDiagnostics", "params": {"uri": there, "diagnostics": []}})
+            return
+        elif at is None:
+            return
+        else:
+            self.send(wire.wrong(at, -32601, f"nothing here is called '{method}'"))
+            return
+        self.send({"id": at, "result": result})
+
+    def wants_a_look(self, uri):
+        if uri in self.changed:
+            self.changed.remove(uri)
+        self.changed.append(uri)
+
+
+SIZE = re.compile(rb"content-length: *(\d{1,9})\s*$", re.I)  # wherever in the line: it may follow a message that was longer than it said
+
+
+def _messages(stream, out):
+    """Puts each message into the queue `out`, and None at the end, whatever that end is."""
+    try:
+        while line := stream.readline():
+            size = 0
+            while line.strip():
+                if found := SIZE.search(line):
+                    size = int(found[1])
+                line = stream.readline()
+            if size:
+                with contextlib.suppress(wire.NoMessage):
+                    out.put(wire.read(stream.read(size)))
+    finally:
+        out.put(None)
+
+
+def serve(_ns) -> int:
+    questions, answers = wire.pipes()
+
+    def send(message):
+        body = wire.written(message)
+        answers.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+        answers.flush()
+    heard, server = queue.Queue(), Server(send)
+    threading.Thread(target=_messages, args=(questions, heard), daemon=True).start()
+    while not server.leaves:
+        message = None
+        try:
+            message = heard.get(timeout=QUIET if server.changed else None)
+            if message is None:
+                break
+            server.hear(message)
+        except queue.Empty:
+            try:
+                server.look(server.changed.pop(0))
+            except Exception as why:  # a mistake of the compiler: the next text may be fine
+                send({"method": "window/logMessage", "params": {"type": 1, "message": f"{type(why).__name__}: {why}"}})
+        except Exception as why:
+            if isinstance(message, dict) and "id" in message:
+                send(wire.wrong(message["id"], -32603, why))
+    return 0 if server.ended or not server.leaves else 1

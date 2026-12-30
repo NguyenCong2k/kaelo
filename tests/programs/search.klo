@@ -1,0 +1,31 @@
+// 2
+
+fn binary_search(sorted: Slice[int], target: int) -> usize?
+  require forall i in 1..sorted.len: sorted[i - 1] <= sorted[i]
+  ensure match result { i => i < sorted.len and sorted[i] == target None => forall x in sorted: x != target }
+{
+  var lo: usize = 0
+  var hi = sorted.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if sorted[mid] == target { return mid }
+    if sorted[mid] < target { lo = mid + 1 } else { hi = mid }
+  }
+  None
+}
+@test
+fn search_always_matches_linear(mut_raw: [int], target: int) {
+  var data = mut_raw.sorted()
+  let found = binary_search(data, target)
+  let exists = data.contains(target)
+  assert(found.is_some() == exists)
+}
+@test
+fn inclusive_u8_covers_all_256_bytes() {
+  var count = 0
+  for b in (0 as u8)..=(255 as u8) {
+    count += 1
+  }
+  assert_eq(count, 256)
+}
+fn main() { print(binary_search([1, 3, 5], 5)) }

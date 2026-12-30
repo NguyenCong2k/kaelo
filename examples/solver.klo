@@ -1,0 +1,99 @@
+// The cheapest way to reach a weight with items that may repeat: best-first search on many threads.
+// Exported with a handle, so that a program in C, Python or C# can keep a solver and ask it again.
+
+struct Item { weight: int, cost: int }
+struct Node { weight: int, cost: int }
+
+struct Solver {
+  items: [Item]
+  answers: Map[int, int]
+  asked: int = 0
+
+  /// No answer can cost less than this for what is still missing.
+  fn bound(missing: int) -> int {
+    var least = 1.0e18
+    for item in self.items { least = least.min(item.cost as float / item.weight) }
+    (least * missing).floor() as int
+  }
+
+  mut fn solve(target: int, workers: usize) -> int?
+    require workers > 0
+  {
+    self.asked += 1
+    if target <= 0 or self.items.is_empty() { return None }
+    if let known = self.answers.get(target) { return known }
+    let answer = self.search(target, workers)
+    self.answers[target] = answer
+    answer
+  }
+
+  fn search(target: int, workers: usize) -> int
+    require not self.items.is_empty() and workers > 0
+  {
+    var first: MinHeap[int, Node] = MinHeap {}
+    first.push(self.bound(target), Node { weight: 0, cost: 0 })
+    let open = Mutex.new(first)
+    let best = AtomicI64.new(int.MAX)
+    let busy = AtomicI64.new(0)
+    let start: Set[int] = {}
+    let seen = Mutex.new(start)
+    parallel for id in 0..workers threads workers {
+      while true {
+        var node: Node? = None
+        lock queue = open {
+          if let (at_least, next) = queue.pop() {
+            if at_least < best.load() {
+              node = next
+              busy.fetch_add(1)
+            }
+          }
+        }
+        let now = node else {
+          if busy.load() == 0 { break }
+          continue
+        }
+        for item in self.items {
+          let weight = now.weight + item.weight
+          let cost = now.cost + item.cost
+          if weight >= target {
+            best.fetch_min(cost)
+            continue
+          }
+          var fresh = false
+          lock marks = seen { fresh = marks.insert(weight * 1_000_000 + cost) }
+          let at_least = cost + self.bound(target - weight)
+          if fresh and at_least < best.load() {
+            lock queue = open { queue.push(at_least, Node { weight, cost }) }
+          }
+        }
+        busy.fetch_sub(1)
+      }
+    }
+    best.load()
+  }
+}
+
+fn example() -> Solver {
+  Solver { items: [Item { weight: 19, cost: 82 }, Item { weight: 31, cost: 130 }, Item { weight: 43, cost: 172 }] }
+}
+
+@export_c pub fn solver_new() -> RawPtr { unsafe { ffi.box_into_raw[Solver](example()) } }
+
+@export_c
+pub fn solver_ask(solver: RawPtr, target: int, workers: usize) -> int {
+  unsafe { ffi.with_box_mut[Solver, int](solver, |s| s.solve(target, workers) ?? -1) }
+}
+
+@export_c pub fn solver_free(solver: RawPtr) { unsafe { let _ = ffi.box_from_raw[Solver](solver) } }
+
+fn main() {
+  var solver = example()
+  for target in [43, 100, 1001, 43] { print(target, "->", solver.solve(target, 4) ?? -1) }
+  print(solver.solve(0, 4), "after", solver.asked, "questions")
+}
+
+@test
+fn the_answer_does_not_depend_on_the_threads() {
+  var (alone, together) = (example(), example())
+  for target in [1, 62, 333] { assert_eq(alone.solve(target, 1), together.solve(target, 8)) }
+}

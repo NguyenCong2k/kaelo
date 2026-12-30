@@ -1,0 +1,23 @@
+{
+  "name": "kaelo",
+  "displayName": "Kaelo",
+  "description": "Colours, mistakes and types for .klo files",
+  "version": "1.0.0",
+  "publisher": "kaelo",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:kaelo"],
+  "contributes": {
+    "languages": [{ "id": "kaelo", "aliases": ["Kaelo"], "extensions": [".klo"], "configuration": "./language-configuration.json" }],
+    "grammars": [{ "language": "kaelo", "scopeName": "source.kaelo", "path": "./kaelo.tmLanguage.json" }],
+    "configuration": {
+      "title": "Kaelo",
+      "properties": {
+        "kaelo.python": { "type": "string", "default": "python", "scope": "machine", "description": "The Python that runs the compiler" },
+        "kaelo.compiler": { "type": "string", "default": "", "scope": "machine", "description": "Where kaelo.py is; if empty, where this extension was packed" }
+      }
+    },
+    "configurationDefaults": { "[kaelo]": { "editor.tabSize": 2, "editor.insertSpaces": true, "editor.formatOnSave": true } }
+  }
+}

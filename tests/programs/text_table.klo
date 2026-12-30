@@ -1,0 +1,8 @@
+// apple |   1.50
+// fig   |  10.25
+
+fn main() {
+  let rows = [("apple", 1.5), ("fig", 10.25)]
+  let w = rows.map(|r| r.0.len).max() ?? panic("none")
+  for (name, price) in rows { print(f"{name:<{w}} | {price:>6.2}") }
+}

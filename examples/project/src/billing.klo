@@ -1,0 +1,27 @@
+import "prices.klo"
+
+pub struct Product: prices.Priced {
+  unit: int
+  fee: int = 0
+
+  pub fn price(count: int) -> int { self.unit * count + self.fee }
+}
+
+/// "3" gives 3; anything else says which text was wrong.
+pub fn read_count(text: str) -> int or str {
+  let count = text.trim().to_int() ?? fail f"'{text}' is not a number"
+  if count < 0 { fail f"{count} is below zero" }
+  count
+}
+
+@export_c
+pub fn bill(units: Slice[int], count: int) -> int
+  require units.len > 0
+  require forall u in units: u >= 0
+  require count >= 0
+  ensure result >= 0
+{
+  let products = units.map(|unit| Product { unit, fee: 5 })
+  let both = prices.ends(units) ?? panic("the list is not empty")
+  prices.total(products, count) + both.high - both.low.min(both.high)
+}

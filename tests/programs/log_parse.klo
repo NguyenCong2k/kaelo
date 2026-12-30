@@ -1,0 +1,11 @@
+// 2 ["disk full", "net down"]
+
+fn main() {
+  let log = """
+ERROR disk full
+INFO ok
+ERROR net down
+"""
+  let errors = log.lines().filter(|l| l.starts_with("ERROR")).map(|l| l[6..])
+  print(errors.len, errors)
+}

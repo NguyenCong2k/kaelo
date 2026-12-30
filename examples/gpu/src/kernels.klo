@@ -1,0 +1,42 @@
+// Three functions for a graphics card. Where there is none, the threads of the processor run them.
+
+@repr_c
+pub struct Particle { x: f32, y: f32, vx: f32, vy: f32 }
+
+/// y = a * x + y
+@gpu @export_c
+pub fn saxpy(a: f32, x: Slice[f32], mut y: Slice[f32])
+  require x.len >= y.len
+{
+  parallel for i in 0..y.len { y[i] = a * x[i] + y[i] }
+}
+
+/// Every row of the matrix times the vector.
+@gpu @export_c
+pub fn matvec(rows: usize, cols: usize, matrix: Slice[f32], vector: Slice[f32], mut out: Slice[f32])
+  require matrix.len >= rows * cols and vector.len >= cols and out.len >= rows
+{
+  parallel for r in 0..rows {
+    var sum: f32 = 0
+    for c in 0..cols { sum += matrix[r * cols + c] * vector[c] }
+    out[r] = sum
+  }
+}
+
+fn speed(p: Particle) -> f32 { (p.vx * p.vx + p.vy * p.vy).sqrt().clamp(0, 100) }
+
+/// Moves every particle one step on.
+@gpu @export_c
+pub fn sweep(dt: f32, drag: f32, mut particles: Slice[Particle], mut speeds: Slice[f32])
+  require speeds.len >= particles.len
+{
+  parallel for i in 0..particles.len {
+    var p = particles[i]
+    p.vx *= drag
+    p.vy *= drag
+    p.x += p.vx * dt
+    p.y += p.vy * dt
+    particles[i] = p
+    speeds[i] = speed(p)
+  }
+}

@@ -1,0 +1,47 @@
+// Tôm hùm    x2     1,300,000đ
+// Cà phê sữa x3        87,000đ
+// PHỞ BÒ ĐẶC BIỆT | phở bò đặc biệt | Phở bò đặc biệt | 15 23
+// {"món": "Tôm hùm", "số": 2} {"Đắt": 1, "Rẻ": 1}
+// lỗi: không có món 'Bún chả'
+// ["Huế", "Đà Lạt", "Ổ bánh mì"] true
+
+// A program in another language than English: its text, its names of files and its comments may say anything.
+// Chú thích cũng viết tiếng Việt được: ăn ắc ẳng ẵm ậm ừ.
+struct Item {
+  name: str
+  price: int
+  count: int = 1
+
+  fn total() -> int { self.price * self.count }
+}
+
+enum Level { Cheap, Dear }
+
+fn find(items: [Item], name: str) -> Item or str {
+  for x in items { if x.name == name { return x } }
+  fail f"không có món '{name}'"
+}
+
+fn main() {
+  let items = [Item { name: "Tôm hùm", price: 650000, count: 2 }, Item { name: "Cà phê sữa", price: 29000, count: 3 }]
+  for x in items { print(f"{x.name:<10} x{x.count} {x.total():>13,}đ") }
+
+  let dish = "Phở bò đặc biệt"
+  print(dish.upper(), "|", dish.lower(), "|", dish.lower().capitalize(), "|", dish.chars().len, dish.len)
+
+  let folder = fs.temp_folder("thư mục có dấu") ?? panic("no folder")
+  let path = fs.join(folder, "thực đơn.txt")
+  fs.write_file(path, "món=Tôm hùm")
+  let (key, value) = (fs.read_file(path) ?? "").split_once("=") ?? ("", "")
+  var levels: Map[str, int] = {}
+  for x in items { levels[if x.price > 100000 { "Đắt" } else { "Rẻ" }] += 1 }
+  print(f"{{\"{key}\": \"{value}\", \"số\": {items[0].count}}}", levels)
+  fs.remove(path)
+  fs.remove(folder)
+
+  match find(items, "Bún chả") {
+    x => print(x.name)
+    fail why => print("lỗi:", why)
+  }
+  print(["Ổ bánh mì", "Huế", "Đà Lạt"].sorted(), dish.contains("đặc"))
+}

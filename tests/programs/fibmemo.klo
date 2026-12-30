@@ -1,0 +1,13 @@
+// 23416728348467685
+
+fn fib(n: int, mut memo: Map[int, int]) -> int {
+  if n < 2 { return n }
+  if let v = memo.get(n) { return v }
+  let r = fib(n - 1, mut memo) + fib(n - 2, mut memo)
+  memo[n] = r
+  r
+}
+fn main() {
+  var memo = {}
+  print(fib(80, mut memo))
+}

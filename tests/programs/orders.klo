@@ -1,0 +1,33 @@
+// Oslo         |         12 VND
+// Rome         |          3 VND
+
+struct Order {
+  city: str
+  amount: int
+}
+
+fn parse_order(line: str) -> Order or str {
+  let parts = line.split(",")
+  if parts.len != 2 { fail f"not an order: '{line}'" }
+  let amount = parts[1].trim().to_int() ?? fail f"not an amount: '{parts[1]}'"
+  if amount <= 0 { fail "an amount has to be more than 0" }
+  Order { city: parts[0].trim(), amount }
+}
+
+fn sum_by_city(path: str) -> Map[str, int] or str uses fs {
+  var totals: Map[str, int] = {}
+  for i, raw in fs.read_file(path)?.lines() {
+    let line = raw.trim()
+    if line.is_empty() or line.starts_with("#") { continue }
+    let order = parse_order(line).map_err(|e| f"line {i + 1}: {e}")?
+    totals[order.city] += order.amount
+  }
+  totals
+}
+
+fn main() {
+  match sum_by_city("orders.csv") {
+    totals => for (city, total) in totals { print(f"{city:<12} | {total:>10} VND") }
+    fail why => eprint(f"error: {why}")
+  }
+}

@@ -1,0 +1,851 @@
+#nan_through_inout = 0
+fn corrupt(mut x: float) { x = 0.0 / 0.0 }
+fn f(mut a: Slice[float]) -> int
+  require forall x in a: x.is_finite()
+{
+    corrupt(mut a[0])
+    for x in a { if not (x >= 1.0) { return 0 } }
+    return 7
+}
+fn t0() -> int { var v = [0.5]
+ f(mut v) }
+#tuple_view_twice = 21
+fn t0() -> int { let s = "abcdef"
+ var a = ("", "")
+ for i in 0..2 { if i == 0 { a.0 = s[0..2] } else { a.1 = s[3..4] } }
+ a.0.len as int * 10 + a.1.len as int }
+#cut_twice = 21
+fn t0() -> int { let s = f"abcdef{1}"
+ var out: [int] = []
+ var keep = ""
+ for i in 1..3 { let c = s[0..i]
+   let d = s[0..3 - i]
+   out.push(c.len as int)
+   keep = d }
+ out[1] * 10 + keep.len as int }
+#speculate_neg = 5
+fn f(x: int) -> int { var r = 5
+ if x != int.MIN { r = -x }
+ r }
+fn t0() -> int { f(int.MIN) }
+#speculate_abs = 5
+fn f(x: int) -> int { var r = 5
+ if x != int.MIN { r = x.abs() }
+ r }
+fn t0() -> int { f(int.MIN) }
+#align_i128 = 7
+struct W { s: str, n: i128 }
+fn mk(k: int) -> W { W { s: f"s{k}", n: k as i128 } }
+fn t0() -> int { mk(1)
+ let (_, k) = (mk(2), 3)
+ let w = mk(4)
+ k + w.n as int }
+#leak_guard = -1
+fn bad() -> bool? { None }
+fn mk() -> str? { f"abc{1}" }
+fn f() -> int? { match mk() { s if bad()? => s.len as int, _ => 0 } }
+fn t0() -> int { f() ?? -1 }
+#leak_unwrap_or = 4
+fn bad() -> str? { None }
+fn mk() -> str? { f"abc{1}" }
+fn f() -> int? { let s = mk() ?? (bad()?)
+ s.len as int }
+fn t0() -> int { f() ?? -1 }
+#leak_assign = -1
+fn bad() -> usize? { None }
+fn f() -> int? { var v = ["a", "b"]
+ v[bad()?] = f"abc{1}"
+ 1 }
+fn t0() -> int { f() ?? -1 }
+#interp_match_vec = 32
+fn f(o: [str]?) -> [str] { match o { v => v, None => [] } }
+fn g(o: [str]?) -> [str] { match o { v => { var w = v
+   w.push("x")
+   w }, None => [] } }
+fn t0() -> int { g([f"a{1}", f"b{2}"]).len as int * 10 + f([f"a{1}", f"b{2}"]).len as int }
+#full_u8 = 256
+fn t0() -> int { var n = 0
+ for b in (0 as u8)..=(255 as u8) { n += 1 }
+ n }
+#full_i8 = 256
+fn t0() -> int { var n = 0
+ for b in (-128 as i8)..=(127 as i8) { n += 1 }
+ n }
+#in_max = 1
+fn t0() -> int { if 5 in 0..=int.MAX { 1 } else { 0 } }
+#callback_str = 3
+fn id(s: str) -> int { s.len as int }
+fn call(f: fn(str) -> int) -> int { f("abc") }
+fn t0() -> int { call(id) }
+#newline_star = 6
+fn t0() -> int { let a = 2
+ let b = 3
+ let x = a
+   *b
+ x }
+#const_param = 9
+const DIRS = [1, 2, 3]
+fn f(DIRS: int) -> int { DIRS }
+fn t0() -> int { f(9) + DIRS.len as int - 3 }
+#generic_fnptr = 6
+fn total(v: [int]) -> int { v.sum() }
+fn via[T](x: T) -> int { let f: fn([int]) -> int = total
+ f([1, 2, 3]) }
+fn t0() -> int { via(1) }
+#closure_user_inout = 2
+struct C {
+  n: int
+  mut fn inc() { self.n += 1 }
+}
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { var c = C { n: 0 }
+ twice(|x| { c.inc()
+  x })
+ c.n }
+#lift_key = 13
+fn rep(f: fn(int) -> int) -> int { f(1) }
+fn size[T](x: T) -> int { rep(|n| f"{[x]}".len as int + n) }
+fn t0() -> int { size(1) + size("abcd") }
+#safe_names = 111
+fn t0() -> int { (fs.safe_path("d", "comp.txt").is_ok() as int) * 100 + (fs.safe_path("d", "come.png").is_ok() as int) * 10 + (fs.safe_path("d", "com1.x").is_err() as int) }
+#fstring_escape = 2
+fn t0() -> int { let s = "a\"b"
+ f"{s.replace("\"", "")}".len as int }
+#repr_rgb = 6
+@repr_c struct RGB { r: u8, g: u8, b: u8 }
+fn mk() -> RGB { RGB { r: 1 as u8, g: 2 as u8, b: 3 as u8 } }
+fn add(c: RGB) -> int { c.r as int + c.g as int + c.b as int }
+fn t0() -> int { add(mk()) }
+#struct_op_moved = 3
+struct V {
+  a: [int]
+  fn add(o: V) -> V { var out = self
+  out.a.extend(o.a)
+  out }
+}
+fn join(x: V, y: V) -> V { x + y }
+fn t0() -> int { join(V { a: [1] }, V { a: [2, 3] }).a.len as int }
+#big_append = 30004
+fn t0() -> int { let big = "x".repeat(30000)
+ var s = "abcd"
+ s += big
+ s.len as int }
+#ptr_closure = 6
+fn total(v: [int]) -> int { v.sum() }
+fn t0() -> int { let f: fn([int]) -> int = |v| total(v)
+ f([1, 2, 3]) }
+#ptr_plain = 12
+fn total(v: [int]) -> int { v.sum() }
+fn t0() -> int { let f: fn([int]) -> int = total
+ f([1, 2, 3]) + total([1, 2, 3]) }
+#ptr_hof = 12
+fn total(v: [int]) -> int { v.sum() }
+fn both(f: fn([int]) -> int, v: [int]) -> int { f(v) + f(v) }
+fn t0() -> int { both(total, [1, 2, 3]) }
+#ptr_field = 6
+fn total(v: [int]) -> int { v.sum() }
+struct R { f: fn([int]) -> int }
+fn t0() -> int { let r = R { f: total }
+ let f = r.f
+ f([1, 2, 3]) }
+#ptr_list = 9
+fn total(v: [int]) -> int { v.sum() }
+fn many(v: [int]) -> int { v.len as int }
+fn t0() -> int { var n = 0
+ for f in [total, many] { n += f([1, 2, 3]) }
+ n }
+#ptr_opt = 5
+fn size(o: [int]?) -> int { match o { v => v.len as int, None => 0 } }
+fn t0() -> int { let f: fn([int]?) -> int = size
+ f([1, 2]) + size([1, 2, 3]) }
+#opt_map_list = 3
+fn n(v: [str]) -> int { v.map(|s| s.len as int).sum() }
+fn t0() -> int { let v = ["a", "bc"]
+ n(v) }
+#clo_push_front = 3
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { var v: [int] = [5]
+ twice(|x| { v.push_front(x)
+  x })
+ v.len as int }
+#clo_field = 3
+struct C {
+  n: int, v: [int]
+  mut fn inc() { self.n += 1
+  self.v.push(1) }
+}
+struct D { c: C }
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { var d = D { c: C { n: 1, v: [] } }
+ twice(|x| { d.c.inc()
+  x })
+ d.c.n }
+#clo_reads = 6
+struct C {
+  n: int
+  fn size() -> int { self.n }
+}
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { let c = C { n: 3 }
+ twice(|x| c.size()) }
+#rec_closure = 15
+fn walk(f: fn(int) -> int, n: int) -> int { if n == 0 { 0 } else { f(n) + walk(f, n - 1) } }
+fn t0() -> int { let k = 0
+ walk(|x| x + k, 5) }
+#gen_closure = 5
+fn rep(f: fn(int) -> int) -> int { f(1) }
+fn size[T](x: T) -> int { let k = 1
+ rep(|n| { let v: [T] = []
+  v.len as int + n + k }) }
+fn t0() -> int { size(1) + size("abcd") + 1 }
+#blk_map = 12
+fn t0() -> int { [1, 2].map(|x| { let y = x * 2
+   y * 2 }).sum() }
+#blk_named = 9
+fn t0() -> int { let f = |x: int| { let y = x + 1
+   y * 3 }
+ f(2) }
+#blk_hof = 10
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { let k = 2
+ twice(|x| { let y = x * k
+   y + 2 }) }
+#blk_hof_ret = 10
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { let k = 2
+ twice(|x| { let y = x * k
+   return y + 2 }) }
+#cap_option = 4
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { let k: int? = 1
+ let m = {"a": 1}
+ twice(|x| (k ?? 0) + m["a"]) }
+#void_hof = 3
+fn each(f: fn(int)) { f(1)
+ f(2) }
+fn t0() -> int { var n = 0
+ each(|x| { n += x })
+ n }
+#blk_ptr = 7
+fn twice(f: fn(int) -> int) -> int { f(1) + f(2) }
+fn t0() -> int { twice(|x| { let y = x * 2
+   y + 1 }) - 1 }
+#incl_i64max = 3
+fn t0() -> int { var n = 0
+ for i in int.MAX - 2..=int.MAX { n += 1 }
+ n }
+#incl_empty = 0
+fn t0() -> int { var n = 0
+ let a = 5
+ let b = 4
+ for i in a..=b { n += 1 }
+ n }
+#incl_continue = 35
+fn t0() -> int { var n = 0
+ let top = 10
+ for i in 1..=top { if i % 2 == 0 { continue }
+   if i == 9 { break }
+   n += i }
+ let k = 1 + (1..=top).map(|x| x).len as int
+ n + k + 8 }
+#incl_rev = 2750
+fn t0() -> int { var n = 0
+ for (b) in ((0 as u8)..=(255 as u8)).rev() { n = n * 0 + b as int + n / 1 * 0 + 0 }
+ var s = 0
+ for b in ((0 as u8)..=(255 as u8)).rev() { if s < 2550 { s += b as int } }
+ s + n }
+#rev_i8 = -128
+fn t0() -> int { var n = 0
+ var last = 0
+ for b in ((-128 as i8)..=(127 as i8)).rev() { n += 1
+   last = b as int }
+ if n == 256 { last } else { n } }
+#step_incl = 1024
+fn t0() -> int { var n = 0
+ for b in ((0 as u8)..=(255 as u8)).step_by(5) { n += b as int }
+ var m = 0
+ for b in (0..10).step_by(3) { m += b }
+ for b in (3..3).step_by(3) { m += 1000 }
+ if n == 6630 and m == 18 { 1024 } else { n } }
+#incl_list = 256
+fn t0() -> int { let v = (0 as u8)..=(255 as u8)
+ v.len as int }
+#incl_quant = 1
+fn f(n: u8) -> int
+  require forall k in (0 as u8)..=n: k <= n
+{ 1 }
+fn t0() -> int { f(255 as u8) }
+#incl_char = 26
+fn t0() -> int { var n = 0
+ for c in 'a'..='z' { if c in 'a'..='z' { n += 1 } }
+ n }
+#enumerate_incl = 12
+fn t0() -> int { var s = 0
+ let n = 4
+ for i, x in 2..=n { s += i as int + x }
+ s }
+#rand_incl = 3
+fn t0() -> int { let k = 3
+ let r = random(3..=k)
+ r }
+#leak_loop = 12
+fn mk(i: int) -> str? { f"abc{i}" }
+fn no(i: int) -> str? { if i > 5 { "a" } else { None } }
+fn t0() -> int { var n = 0
+ for i in 0..3 { let s = mk(i) ?? (match no(i) { x => x, None => { continue } })
+   n += s.len as int }
+ n }
+#spec_float = 7
+fn f(x: float, c: bool) -> float { var r = 3.5
+ if c { r = -x }
+ r }
+fn t0() -> int { (f(-7.0, true)) as int }
+#i_stmt = 1
+struct W { s: str, n: int }
+fn mk(k: int) -> W { W { s: f"s{k}", n: k } }
+fn t0() -> int { mk(1)
+ 1 }
+#i_disc = 3
+struct W { s: str, n: int }
+fn mk(k: int) -> W { W { s: f"s{k}", n: k } }
+fn t0() -> int { let (_, k) = (mk(2), 3)
+ k }
+#i_disc_str = 3
+fn t0() -> int { let (_, k) = (f"a{1}", 3)
+ k }
+#i_err = 1
+fn t0() -> int { fs.safe_path("d", "x.txt").is_ok() as int }
+#i_isok = 1
+fn mk() -> str or str { f"a{1}" }
+fn t0() -> int { mk().is_ok() as int }
+#i_isnone = 0
+fn mk() -> [int]? { [1] }
+fn t0() -> int { mk().is_none() as int }
+#c_slice = 17
+const P: Slice[int] = [2, 3, 5, 7]
+fn t0() -> int { P.sum() }
+#c_list = 17
+const P = [2, 3, 5, 7]
+fn t0() -> int { var s = 0
+ for p in P { s += p }
+ s }
+#c_list_vec = 9
+const P = [2, 3, 5, 7]
+fn add(v: [int]) -> int { var w = v
+ w.push(1)
+ w.len as int }
+fn t0() -> int { let q = P
+ add(P) + q.len as int }
+#c_names = 6
+const N = ["an", "binh"]
+fn t0() -> int { var s = 0
+ for n in N { s += n.len as int }
+ s }
+#c_name_own = 3
+const N = ["an", "binh"]
+struct Q { n: str, all: [str] }
+fn t0() -> int { let q = Q { n: N[1], all: N }
+ q.all.len as int + (q.n == "binh") as int }
+#c_map = 5
+const M = {"a": 1, "b": 4}
+fn t0() -> int { M["a"] + M["b"] }
+#c_struct = 7
+struct Cfg { w: int, h: int }
+const C = Cfg { w: 3, h: 4 }
+fn t0() -> int { C.w + C.h }
+#c_shadow_local = 9
+const M = {"a": 1}
+fn t0() -> int { let M = 9
+ M }
+#c_shadow_loop = 6
+const D = [9, 9]
+fn t0() -> int { var s = 0
+ for D in 0..4 { s += D }
+ s }
+#c_uses_const = 8
+const A = 3
+const L = [A, A + 2]
+fn t0() -> int { L[0] + L[1] }
+#c_generic = 4
+const L = [1, 3]
+fn f[T](x: T) -> int { L.sum() }
+fn t0() -> int { f("a") }
+#c_nested = 10
+const G = [[1, 2], [3, 4]]
+fn t0() -> int { var s = 0
+ for r in G { for x in r { s += x } }
+ s }
+#c_closure = 8
+const L = [1, 3]
+fn t0() -> int { [0, 1].map(|i| L[i] * 2).sum() }
+#c_method = 4
+const L = [1, 3]
+struct S {
+  k: int
+  fn f() -> int { L.sum() * self.k }
+}
+fn t0() -> int { S { k: 1 }.f() }
+#c_return = 2
+const L = [1, 3]
+fn all() -> [int] { L }
+fn t0() -> int { var a = all()
+ a.pop()
+ a.len as int + L.len as int - 1 }
+#c_contains = 1
+const L = ["x", "y"]
+fn t0() -> int { let k = f"{"x"}"
+ (L.contains(k)) as int }
+#c_float = 3
+const W = [0.5, 1, 1.5]
+fn t0() -> int { W.sum() as int }
+#c_index_expr = 5
+const D = [(0, 1), (1, 0), (2, 2)]
+fn t0() -> int { var s = 0
+ for (a, b) in D { s += a + b }
+ s - 1 }
+#c_equal = 1
+const L = [1, 3]
+fn t0() -> int { ([1, 3] == L) as int }
+#c_show = 6
+const L = [1, 3]
+fn t0() -> int { f"{L}".len as int }
+#c_typed_empty = 1
+const E: [str] = []
+const M: Map[str, int] = {"a": 1}
+fn t0() -> int { E.len as int + M["a"] }
+#c_struct_list = 7
+struct P { x: int, name: str }
+const PS = [P { x: 3, name: "a" }, P { x: 4, name: "b" }]
+fn t0() -> int { PS.map(|p| p.x).sum() }
+#c_slice_hot = 1700
+const P: Slice[int] = [2, 3, 5, 7]
+fn one(k: usize) -> int { P[k] }
+fn t0() -> int { var s = 0
+ for i in 0..400 { s += one((i % 4) as usize) }
+ s }
+#mul_tail = 6
+fn t0() -> int {
+ let a = 2
+ let b = 3
+ a
+   *b }
+#fn_type_str = 5
+fn keep(s: str) -> str { s }
+fn run(f: fn(str) -> str) -> int { f("abcde").len as int }
+fn t0() -> int { run(keep) }
+#suf_f32 = 1
+fn t0() -> int { var v = [(1.5 as f32), (2 as f32)]
+ let s: f32 = v[0] + v[1]
+ return if s == 3.5 { 1 } else { 0 } }
+#suf_f64 = 1
+fn t0() -> int { let x = 2.0
+ return if x / 4.0 == 0.5 { 1 } else { 0 } }
+#suf_neg = 1
+fn t0() -> int { let x = (-2.5 as f32)
+ let y: f32 = 2.5
+ return if x + y == 0.0 { 1 } else { 0 } }
+#suf_wide = 1
+fn t0() -> int { let x: float = (1.0 as f32)
+ return 1 }
+#secret = 1111
+fn t0() -> int { var key = f"abc{123}"
+ var r = 0
+ if same_secret(key, "abc123") { r += 1 }
+ if not same_secret(key, "abc124") { r += 10 }
+ if not same_secret(key, "abc12") { r += 100 }
+ wipe(mut key)
+ if key.len == 0 { r += 1000 }
+ r }
+#secret_long = 1
+fn t0() -> int { var key = "x".repeat(100)
+ wipe(mut key)
+ key.push_str("ok")
+ if key == "ok" { 1 } else { 0 } }
+#own_wipe = 5
+fn wipe(x: int) -> int { x + 1 }
+fn t0() -> int { wipe(4) }
+#dev = 1
+fn t0() -> int { if fs.safe_path("a", "com¹.txt").is_err() and fs.safe_path("a", "comx.txt").is_ok() { 1 } else { 0 } }
+#clear = 2
+fn t0() -> int { var s = "abc" + "d"
+ s.clear()
+ s += "xy"
+ s.len as int }
+#empty_everywhere = 7
+struct T { a: [int]
+  fn n() -> int require not self.a.is_empty() { self.a[0] } }
+fn first(v: [int]) -> int { v.first() ?? panic("empty") }
+fn t0() -> int { let v: [int] = []
+ let m: Map[str, int] = {}
+ let s: Set[int] = {}
+ var h: MinHeap[int, int] = MinHeap {}
+ assert(v.is_empty() and m.is_empty() and s.is_empty() and h.is_empty() and "".is_empty() and " ".trim().is_empty())
+ assert(not "abc".split("b").is_empty() and v[0..].is_empty())
+ h.push(1, 2)
+ assert(not h.is_empty() and "x y".words().filter(|w| w == "z").is_empty())
+ T { a: [first([7])] }.n() }
+#panic_as_the_other_value stops
+fn first(v: [int]) -> int { v.first() ?? panic("empty") }
+fn t0() -> int { first([]) }
+#panic_in_an_arm = 5
+fn f(x: int) -> int { match x { 1 => 5
+ _ => { panic("no") } } }
+fn t0() -> int { f(1) }
+#a_lock_gives_a_value = 12
+struct A { m: Mutex[int]
+ fn get(add: int) -> int { lock v = self.m { v += add
+   v } } }
+fn t0() -> int { let a = A { m: Mutex.new(4) }
+ a.get(1) + a.get(2) }
+#unsafe_gives_a_value = 9
+fn t0() -> int { var x = 9
+ let y = unsafe { let q = x
+  q }
+ if y == 9 { return unsafe { y } }
+ 0 }
+#literals_take_the_type_beside_them = 99
+fn t0() -> int { var x: [f32] = [5.5, 16.0]
+ assert_eq(x, [5.5, 16.0])
+ assert(x == [5.5, 16] and [5.5, 16] == x)
+ assert_eq([1, 2], [1, 2])
+ assert_eq((x[0], x[1]), (5.5, 16.0))
+ let u: [u8] = [1, 2]
+ assert(u != [1, 3])
+ let none: [[int]] = [[1], []]
+ assert(none == [[1], []])
+ assert_eq(none[1], [])
+ assert_eq("a,b".split(","), ["a", "b"])
+ var k: u8 = 250
+ k +%= 10
+ k <<= 2
+ k -%= 20
+ k *%= 3
+ k >>= 1
+ k as int - 23 }
+#old_in_a_build = 21
+fn grow(mut n: int, by: int) -> int
+  ensure n == old(n) + by
+{ n += by
+  n }
+fn put(mut v: [int], x: int)
+  ensure v.len == old(v.len) + 1 and v[0] == old(v[0])
+  ensure forall i in 0..old(v).len: v[i] == old(v)[i]
+{ v.push(x) }
+fn swap_ends(mut names: [str])
+  ensure names[0] == old(names)[names.len - 1]
+{ names.swap(0, names.len - 1) }
+fn negate(mut v: Slice[int])
+  ensure forall i in 0..v.len: v[i] == -old(v)[i]
+{ for mut x in v { x = -x } }
+fn t0() -> int {
+  var n = 5
+  let _ = grow(mut n, 3)
+  var v = [1, 2]
+  put(mut v, 10)
+  negate(mut v)
+  var names = ["a", "b"]
+  swap_ends(mut names)
+  n - v.sum() + if names[0] == "b" { 0 } else { 100 }
+}
+#a_contract_calls_what_has_a_mistake refused E204
+fn fits(n: int) -> bool { n + "a" }
+fn safe(n: int) -> int require fits(n) { n }
+#old_is_refused_for_what_cannot_be_copied refused E215
+fn f(mut a: Arena) ensure a.used() >= old(a.used()) { }
+#match_gives_a_list_away = 33
+fn pick(o: [str]?) -> [str] { match o { Some(v) => v, None => [] } }
+fn t0() -> int {
+  var r = match Some(["a".repeat(30)]) { v => v, None => [] }
+  r[0] += "x"
+  r.push("y")
+  var s = pick(["b".repeat(30)])
+  s[0] += "z"
+  s.push("w")
+  (r[0].len + r.len) as int + if s.len == 2 { 0 } else { 100 }
+}
+#wide_constants = 20
+const BIG: Slice[i128] = [1, 2, 3]
+struct W { s: str, n: i128 }
+fn total(w: W) -> i128 { w.n + 1 }
+fn t0() -> int {
+  let ws = [W { s: "a", n: 5 }, W { s: "b", n: 7 }]
+  var t = BIG[0] + BIG[1] + BIG[2]
+  for w in ws { t += total(w) }
+  t as int
+}
+#steps_over_the_whole_type = 48
+fn t0() -> int {
+  var n = 0
+  for i in ((-100 as i8)..=(100 as i8)).step_by(5) { n += 1 + i as int }
+  for i in (int.MIN..=int.MAX).step_by(int.MAX) { n += 1 }
+  for i in (240 as u8..=255).step_by(5) { n += 1 }
+  n
+}
+#random_up_to_the_last_number = 1
+fn t0() -> int {
+  let x = random(int.MAX - 2..=int.MAX)
+  let y = random(int.MIN..=int.MAX)
+  let z = random(5..=5)
+  if x >= int.MAX - 2 and y <= int.MAX and z == 5 { 1 } else { 0 }
+}
+#random_of_nothing stops
+fn t0() -> int { random(5..=4) }
+#loops_over_a_range_make_no_list = 1107
+fn half(x: int) -> int or str { if x > 2 { fail "big" } x / 2 }
+fn halves() -> [int] or str { (0..1_000_000_000_000).map(|x| half(x)?) }
+fn t0() -> int {
+  let squares = (0..5).map(|i| i * i)
+  let words = (1..=3).map(|i| f"{i}")
+  let far = (0..1_000_000_000_000).find(|i| i * i > 1_000_000) ?? 0
+  let failed = match halves() { fail e => e.len as int, _ => 0 }
+  squares.sum() + words.len as int + far + failed + (5..1).map(|i| i).len as int + (1..=10).fold(0, |a, b| a + b) + (0..9).count(|i| i > 2)
+    + (0..10).count(3) + (250 as u8..=255).map(|i| i).len as int + ((3..9).position(|i| i == 5) ?? 0) as int
+}
+#keys_of_a_map_that_are_used_again = 20
+fn longer(mut s: str) -> int { s += "y"
+  7 }
+fn t0() -> int {
+  let key = "a key that is too long to be stored in the head of a text"
+  var m: Map[str, int] = {}
+  m[key] = 1
+  m[key] = (m.get(key) ?? 0) + 1
+  m["lit"] = 5
+  m["lit"] = 6
+  var k = "zz"
+  m[k] = longer(mut k)
+  var held: Map[str, [str]] = {}
+  held[key] = [key, k]
+  held[key] = [k, key]
+  for z in ["q", "r", "q"] { m[z] = z.len as int }
+  m[key] + m["lit"] + m["zz"] + m.len as int - 1 + if held[key] == ["zzy", key] { 1 } else { 100 }
+}
+#characters_in_a_text = 11
+fn t0() -> int { ("a" + chr(233) + 'b' + chr(128512) + f"{chr(65)}{'c'}" + "x").len as int }
+#quotes_in_the_braces_of_a_text = 11
+fn t0() -> int {
+  let c = '"'
+  (f"{c == '"'}{f"{'}'}"}" + f"""{1 +
+    2}-{"}"}ab{'"'}""").len as int
+}
+#text_never_closed refused E103
+fn f(a: int) { print(f"{a") }
+#a_backslash_that_means_nothing refused E103
+fn f() { print("\q") }
+#a_parameter_named_like_a_constant = 2
+const DIRS: [int] = [1, 2]
+fn f(DIRS: int) -> int { DIRS + 1 }
+fn t0() -> int { f(1) }
+#a_variant_whose_type_only_ends_like_it = 14
+struct BA { x: int }
+enum E { A(BA), C(int) }
+fn t0() -> int { f"{E.A(BA { x: 1 })}".len as int }
+#a_constant_list_only_where_it_is_used = 341534
+const D: [int] = [1, 2, 3]
+const E: [str] = ["a", "b"]
+fn pick(k: int) -> int {
+  if k == 1 { return D.len }
+  if k == 2 { for x in D { if x == 2 { return x * 2 } } }
+  0
+}
+fn both(k: int) -> int { match k {
+  1 => D[0]
+  2 => { let n = E.len
+    n + D[1] + 1 }
+  _ => 0 } }
+fn shadow(k: int) -> int {
+  let s = if k > 0 { D[2] } else { 9 }
+  if k == 3 { let E = 0
+    return E + s }
+  s + E.len
+}
+fn all() -> int {
+  var t = 0
+  for i in 0..3 { if i > 0 { t += D[i] } }
+  t - 1
+}
+fn t0() -> int { ((((pick(1) * 10 + pick(2)) * 10 + both(1)) * 10 + both(2)) * 10 + shadow(3)) * 10 + all() }
+#ensure_about_what_was_given_away = 6
+struct P { name: str, xs: [int] }
+fn f(v: [int]) -> [int]
+  ensure result.len == v.len
+  ensure v.is_empty() or result[0] == v[0]
+  ensure forall x in v: x > 0
+  ensure forall x in result: x < 3
+{ v }
+fn g(v: [str], n: int) -> [str]
+  ensure result.len == old(v.len)
+{ let w = v
+ w }
+fn h(p: P) -> str
+  ensure result == p.name and p.xs.len == 1
+{ let q = p
+ q.name }
+fn t0() -> int { let a = f([1, 2])
+ let b = g(["x"], 1)
+ a.len + b.len + h(P { name: "abc", xs: [1] }).len }
+#a_variable_with_the_name_of_a_function = 13
+fn total(v: [int]) -> int { v.sum() }
+fn both(f: fn([int]) -> int, v: [int]) -> int { f(v) + f(v) }
+fn f(v: [int]) -> int { let kept = v
+ kept.len }
+fn t0() -> int { both(total, [1, 2, 3]) + f([4]) }
+#code_that_never_runs = 7
+fn early() -> int { return 1
+ let v = [1, 2]
+ let w = v
+ w.len + v.len }
+fn both_ways(x: bool) -> int { if x { return 2 } else { return 3 }
+ let s = "a" + f"{x}"
+ s.len }
+fn t0() -> int { var n = early()
+ for i in 0..3 { n += 1
+  continue
+  let s = f"{i}"
+  let kept = s }
+ let m = if n > 100 { return 0
+  [n] } else { [3] }
+ n + m[0] + both_ways(true) - 2 }
+#none_of_an_unknown_type_is_not_shown refused E204
+fn t0() -> int { var n = None
+ print(f"{n}")
+ 0 }
+#a_map_with_one_type refused E216
+fn t0() -> int { var s: Map[int] = {}
+ 0 }
+#an_arm_below_one_that_takes_everything refused E219
+fn t0() -> int { let two = 2
+ match 1 { two => 5
+  1 => 6
+  _ => 0 } }
+#an_arm_below_two_parts_that_take_everything refused E219
+fn t0() -> int { match (1, 2) { (a, _) => a
+  (1, 2) => 6 } }
+#an_arm_below_what_is_there = 5
+fn at(n: int?) -> int { match n { x => x
+ None => 5 } }
+fn t0() -> int { at(None) }
+#an_arm_below_every_number = 3
+fn size_of(b: u8) -> int { match b { 0..=255 => { let v = [1, 2, 3]
+  v.len }
+ 7 => { let w = [1]
+  w.len }
+ _ => 0 } }
+fn t0() -> int { size_of(7) }
+#a_promise_also_holds_for_the_question_mark stops debug
+fn first(v: [int]) -> int?
+  ensure result != None
+{ let x = v.first()?
+ x }
+fn t0() -> int { first([]) ?? -1 }
+#a_promise_sees_what_was_deferred stops debug
+fn f(mut n: int) -> int
+  ensure n == 1
+{ defer { n = 2 }
+ n = 1
+ return 5 }
+fn t0() -> int { var a = 0
+ f(mut a) }
+#a_promise_kept_by_what_was_deferred = 7
+fn f(mut n: int) -> int
+  ensure n == 2
+{ defer { n = 2 }
+ n = 1
+ return 5 }
+fn t0() -> int { var a = 0
+ f(mut a) + a }
+#a_place_gets_what_its_own_value_became = 4
+fn longer(v: [int]) -> [int] { var w = v
+ w.push(1)
+ w }
+fn t0() -> int { var v = [[1], [2]]
+ v[0] = longer(v[0])
+ v[0].len * 2 }
+#an_arena_in_a_pair = 1
+fn t0() -> int { let a = Arena.with_capacity(100)
+ let t = (a, 1)
+ t.1 }
+#quotes_in_the_braces_of_a_long_text = 6
+fn t0() -> int { let s = f"""
+    a{"""b""".len}
+      c
+    """
+ s.trim().len }
+#a_new_struct_learns_its_types_from_its_first_use = 7
+struct Stack[T] {
+  items: [T]
+  mut fn push(x: T) { self.items.push(x) }
+}
+fn t0() -> int { var s = Stack {}
+ for x in [1, 2] { s.push(f"n{x}!") }
+ var h = MinHeap {}
+ for x in [5, 3, 9, 1] { h.push(x, f"n{x}") }
+ let (k, text) = h.pop() ?? panic("empty")
+ s.items.join("").len + k - text.len + h.len - 1 }
+#the_greatest_first = 97531
+fn t0() -> int { var h = MaxHeap {}
+ for x in [5, 3, 9, 1, 7] { h.push(x as float, x) }
+ var n = 0
+ while let (_, x) = h.pop() { n = n * 10 + x }
+ n }
+#a_queue_with_text_as_keys = 3
+fn t0() -> int { var h: MinHeap[str, [int]] = MinHeap {}
+ h.push("b", [1])
+ h.push("a", [1, 2, 3])
+ var copy = h.clone()
+ h.clear()
+ let (_, v) = copy.pop() ?? ("", [])
+ v.len + h.len }
+#a_heap_is_written_like_a_struct refused E205
+fn t0() -> int { var h = MinHeap.new()
+ 0 }
+#split_loop_text_changes = 7
+fn t0() -> int { var t = "one two three"
+ var sep = " "
+ var r = 0
+ for i, w in t.split(sep) { t += "!"
+  sep = "e"
+  if i == 1 { continue }
+  r += w.len as int }
+ if t == "one two three!!!" { r - 1 } else { 0 } }
+#split_loop_keeps_words = 33
+fn best(text: str) -> str { var out = ""
+ for w in text.split("--") { if w.len > out.len { out = w } }
+ out }
+fn head(text: str) -> str { for w in text.split(",") { return w[0..1] }
+ "" }
+fn t0() -> int { var all: [str] = []
+ for w in "a much longer word than the header has room for|b".split("|") { all.push(w) }
+ if head("xy,z") != "x" { return 0 }
+ best("a--bbb--").len as int * 10 + all.len as int + (all[1] == "b") as int }
+#split_edges = 12123
+fn n(t: str, s: str) -> int { var k = 0
+ for w in t.split(s) { k += 1 }
+ k }
+fn t0() -> int { n("", ",") * 10000 + n("a,", ",") * 1000 + n("aaaa", "aaaa") * 0 + n("x", "--") * 100 + n("--", "--") * 10 + n(",,", ",") }
+#text_grows_by_parts = 1
+struct L { text: str }
+fn t0() -> int { var l = L { text: "" }
+ var s = "a"
+ let small: i32 = -7
+ for i in 0..2 { l.text += f"{i}:{small + 1}/{0.5};" }
+ s += f"{s}{s.len}{l.text.len}"
+ if l.text == "0:-6/0.5;1:-6/0.5;" and s == "aa118" { 1 } else { 0 } }
+#tree_of_boxes = 1507
+struct Tree { left: Tree?, right: Tree?, name: str }
+fn grow(d: int) -> Tree { if d == 0 { Tree { left: None, right: None, name: f"leaf{d}" } } else { Tree { left: grow(d - 1), right: grow(d - 1), name: "x" } } }
+fn size(t: Tree) -> int { let l = match t.left { Some(x) => size(x), None => 0 }
+ let r = match t.right { Some(x) => size(x), None => 0 }
+ l + r + 1 }
+fn t0() -> int { var t = grow(6)
+ let copy = t.clone()
+ t.left = None
+ t.right = grow(1)
+ size(copy) * 10 + size(copy) + size(t) * 10 + 70 + t.right.is_some() as int * 10 - 10 }
+#a_function_may_be_called_like_one_of_the_runtime = 21
+fn take(n: int) -> int { n }
+fn alloc(n: int) -> int { n + 1 }
+fn free(n: int) -> int { n + 1 }
+fn sleep(n: int) -> int { n + 1 }
+fn order(n: int) -> int { n + 1 }
+fn c_string(n: int) -> str { f"{n}" }
+fn t0() -> int { take(1) + alloc(2) + free(3) + sleep(4) + order(5) + c_string(77).len as int }

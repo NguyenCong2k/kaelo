@@ -1,0 +1,65 @@
+// 6
+// close locked
+// 4950 19900 4
+// 5
+// close other
+struct File {
+  name: str, fd: int
+  mut fn drop() { print("close", self.name) }
+  fn read() -> int { self.fd * 2 }
+}
+fn open(name: str) -> File { File { name, fd: name.len as int } }
+struct Quiet {
+  hits: AtomicI64
+  mut fn drop() {
+    let n = self.hits.load()
+    if n != 9 { print("odd", n) }
+  }
+}
+struct Buf {
+  data: [int], n: int
+  mut fn drop() { assert(self.data.len as int == self.n, "wrong length") }
+  mut fn put(x: int) {
+    self.data.push(x)
+    self.n += 1
+  }
+}
+fn work(b: Buf) -> int {
+  var t = 0
+  for x in b.data { t += x }
+  t
+}
+fn half(n: int) -> int
+  require n >= 0
+  ensure result * 2 <= n
+{
+  let b = Buf { data: [n], n: 1 }
+  n / 2
+}
+fn made(n: int) -> int {
+  var b = Buf { data: [], n: 0 }
+  for i in 0..n { b.put(i) }
+  work(b)
+}
+fn apply(f: fn(int) -> int) -> int { f(3) }
+fn main() {
+  let m = Mutex.new(open("locked"))
+  lock f = m {
+    print(f.fd)
+    f = open("other")
+  }
+  let q = Quiet { hits: AtomicI64.new(0) }
+  parallel for i in 0..9 {
+    let b = Buf { data: [i], n: 1 }
+    q.hits.fetch_add(b.n)
+  }
+  var a = 0
+  var b = 0
+  parallel {
+    spawn { a = made(100) }
+    spawn { b = made(200) }
+  }
+  print(a, b, half(9))
+  let base = Buf { data: [1, 2], n: 2 }
+  print(apply(|x| x + base.n))
+}

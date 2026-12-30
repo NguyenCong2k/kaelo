@@ -1,0 +1,106 @@
+// Days and times as a calendar and a clock on the wall show them. They know no time zone.
+
+pub struct Date: Ord {
+  year: int
+  month: int
+  day: int
+
+  // 2026-12-30
+  pub fn text() -> str { f"{self.year:04}-{self.month:02}-{self.day:02}" }
+  // 1 is Monday, 7 is Sunday.
+  pub fn weekday() -> int { (day_number(self) + 719162) % 7 + 1 }
+  pub fn days_in_month() -> int { month_days(self.year, self.month) }
+  pub fn add_days(count: int) -> Date { date_of(day_number(self) + count) }
+  // The same day of another month, or the last one of a month that is shorter.
+  pub fn add_months(count: int) -> Date {
+    day_number(self)
+    let months = self.year * 12 + self.month - 1 + count
+    if months < 12 or months >= 120000 { panic("a date lies between the years 1 and 9999") }
+    let (year, month) = (months / 12, months % 12 + 1)
+    Date { year, month, day: min(self.day, month_days(year, month)) }
+  }
+  pub fn days_until(other: Date) -> int { day_number(other) - day_number(self) }
+  pub fn at(hour: int, minute: int, second: int = 0) -> DateTime { DateTime { date: self, hour, minute, second } }
+}
+
+pub struct DateTime: Ord {
+  date: Date
+  hour: int = 0
+  minute: int = 0
+  second: int = 0
+
+  // 2026-12-30 14:05:09
+  pub fn text() -> str { f"{self.date.text()} {self.hour:02}:{self.minute:02}:{self.second:02}" }
+  pub fn add_seconds(count: int) -> DateTime { date_time_of(second_number(self) + count) }
+  pub fn seconds_until(other: DateTime) -> int { second_number(other) - second_number(self) }
+}
+
+fn month_days(year: int, month: int) -> int {
+  if month == 2 { if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) { 29 } else { 28 } }
+  else if month == 4 or month == 6 or month == 9 or month == 11 { 30 }
+  else { 31 }
+}
+fn is_day(year: int, month: int, day: int) -> bool {
+  year >= 1 and year <= 9999 and month >= 1 and month <= 12 and day >= 1 and day <= month_days(year, month)
+}
+fn is_time(hour: int, minute: int, second: int) -> bool {
+  hour >= 0 and hour < 24 and minute >= 0 and minute < 60 and second >= 0 and second < 60
+}
+
+// How many days after 1970-01-01. Years are counted from March on, so that a day more in February comes last.
+fn day_number(d: Date) -> int {
+  if not is_day(d.year, d.month, d.day) { panic(f"there is no day {d.text()}") }
+  let year = if d.month <= 2 { d.year - 1 } else { d.year }
+  let of_400 = year % 400
+  let of_year = (153 * ((d.month + 9) % 12) + 2) / 5 + d.day - 1
+  year / 400 * 146097 + of_400 * 365 + of_400 / 4 - of_400 / 100 + of_year - 719468
+}
+fn date_of(number: int) -> Date {
+  if number < -719162 or number > 2932896 { panic("a date lies between the years 1 and 9999") }
+  let days = number + 719468
+  let of_era = days % 146097
+  let of_400 = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  let of_year = of_era - (365 * of_400 + of_400 / 4 - of_400 / 100)
+  let from_march = (5 * of_year + 2) / 153
+  let month = if from_march < 10 { from_march + 3 } else { from_march - 9 }
+  let year = days / 146097 * 400 + of_400 + (if month <= 2 { 1 } else { 0 })
+  Date { year, month, day: of_year - (153 * from_march + 2) / 5 + 1 }
+}
+fn second_number(t: DateTime) -> int {
+  if not is_time(t.hour, t.minute, t.second) { panic(f"there is no time {t.text()}") }
+  day_number(t.date) * 86400 + t.hour * 3600 + t.minute * 60 + t.second
+}
+fn date_time_of(number: int) -> DateTime {
+  let second = (number % 86400 + 86400) % 86400
+  DateTime { date: date_of((number - second) / 86400), hour: second / 3600, minute: second / 60 % 60, second: second % 60 }
+}
+
+fn date_time() -> DateTime { date_time_of(clock.__local()) }
+fn today() -> Date { date_time().date }
+
+// The number that `text` has from `at` up to `end`, if there are digits only.
+fn digits_at(text: str, at: usize, end: usize) -> int? {
+  if end > text.len { return None }
+  var number = 0
+  for c in text.as_bytes()[at..end] {
+    if not c.is_digit() { return None }
+    number = number * 10 + (c - '0') as int
+  }
+  number
+}
+// 2026-12-30, and nothing else: whether 1/2/2026 is in January or February depends on who reads it.
+pub fn text_to_date(text: str) -> Date? {
+  if text.len != 10 or text[4] != '-' or text[7] != '-' { return None }
+  let (year, month, day) = (digits_at(text, 0, 4)?, digits_at(text, 5, 7)?, digits_at(text, 8, 10)?)
+  if is_day(year, month, day) { Date { year, month, day } } else { None }
+}
+// 2026-12-30 14:05:09, or 2026-12-30T14:05.
+pub fn text_to_date_time(text: str) -> DateTime? {
+  let bytes = text.as_bytes()
+  if bytes.len != 16 and bytes.len != 19 or bytes[10] != ' ' and bytes[10] != 'T' or bytes[13] != ':' { return None }
+  if bytes.len == 19 and bytes[16] != ':' { return None }
+  let (hour, minute) = (digits_at(text, 11, 13)?, digits_at(text, 14, 16)?)
+  let second = if bytes.len == 19 { digits_at(text, 17, 19)? } else { 0 }
+  let date = text_to_date(text[..10])?
+  if is_time(hour, minute, second) { DateTime { date, hour, minute, second } } else { None }
+}

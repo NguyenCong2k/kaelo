@@ -1,0 +1,23 @@
+// a
+// b
+// c
+// None
+
+struct Queue[T] {
+  inbox: [T], outbox: [T]
+  mut fn push(x: T) { self.inbox.push(x) }
+  mut fn pop() -> T? {
+    if self.outbox.is_empty() { while let x = self.inbox.pop() { self.outbox.push(x) } }
+    self.outbox.pop()
+  }
+}
+fn main() {
+  var q: Queue[str] = Queue {}
+  q.push("a")
+  q.push("b")
+  print(q.pop())
+  q.push("c")
+  print(q.pop())
+  print(q.pop())
+  print(q.pop())
+}

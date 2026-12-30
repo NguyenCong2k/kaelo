@@ -1,0 +1,63 @@
+struct P { q: (str, int) }
+fn f(v: [int]) -> int { v.len }
+// = 23
+fn t0() -> int {
+  let p = ([1, 2], 1)
+  p.0.sum() + f(p.0) * 10
+}
+// = 55
+fn t1() -> int {
+  var p = (1, 2)
+  p.0 = 5
+  p.1 += 3
+  p.0 * 10 + p.1
+}
+// = 124
+fn t2() -> int {
+  var p = ([1], "ab")
+  p.0.push(3)
+  p.1 = "xyz"
+  p.1 += "w"
+  p.0[0] = 9
+  p.0.sum() * 10 + p.1.len
+}
+// = 11721
+fn t3() -> int {
+  var v = [(2, "b"), (1, "z"), (2, "a"), (1, "c")]
+  v.sort()
+  let w = [(1, 2, 3), (1, 2, 1)].sorted()
+  var s = 0
+  for (n, t) in v {
+    s = s * 10 + n
+    if t == "a" { s += 5 }
+  }
+  s * 10 + w[0].2
+}
+// = 530
+fn t4() -> int {
+  var ps = [P { q: ("ab", 4) }, P { q: ("c", 5) }]
+  ps[1].q.0 = "hello"
+  ps[0].q.1 += 6
+  for mut p in ps { p.q.1 *= 2 }
+  ps[1].q.0.len * 100 + ps[0].q.1 + ps[1].q.1
+}
+// = 11111
+fn t5() -> int {
+  var n = 0
+  if (1, 2) < (1, 3) { n += 1 }
+  if (2, "a") > (1, "z") { n += 10 }
+  if (1, "a") == (1, "a") { n += 100 }
+  let a = [1, 2]
+  let b = [1, 2, 0]
+  if a < b { n += 1000 }
+  if (1, 2, 3, 4) != (1, 2, 3, 5) { n += 10000 }
+  n
+}
+// = 17
+fn t6() -> int {
+  var a = 5
+  var g = [(0, 0); 3]
+  g[1].0 = 4
+  g[2] = (7, 8)
+  g[1].0 + g[2].1 + a
+}

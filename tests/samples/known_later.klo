@@ -1,0 +1,30 @@
+struct List { a: [int], len: int, cap: int }
+// = 44
+fn t1() -> int {
+  var l = List { a: [], len: 3, cap: 4 }
+  l.len += 1
+  l.len * 10 + l.cap
+}
+// = 14
+fn t2() -> int {
+  var best = None
+  for x in [3, 9, 4] { if best.is_none() or x > (best ?? panic("none")) { best = x } }
+  let y: int? = None
+  (best ?? panic("none")) + (y ?? 5)
+}
+// = 3
+fn t3() -> int {
+  var name = None
+  for w in ["a", "bcd"] { match name { None => { name = w }, n => { if w.len > n.len { name = w } } } }
+  (name ?? panic("none")).len as int
+}
+// = 2
+fn t4() -> int {
+  var prev = None
+  var ups = 0
+  for x in [1, 5, 4, 6] {
+    if let p = prev { if x > p { ups += 1 } }
+    prev = x
+  }
+  ups
+}

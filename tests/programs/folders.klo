@@ -1,0 +1,56 @@
+// false true
+// một
+// two
+//
+// ["b.txt", "tầng hai"] true false true
+// 'd1' cannot be removed: the folder is not empty
+// 'd1' cannot be read: it is a folder
+// 'd1/none' cannot be read: there is no such file or folder
+// 'd2/x' cannot be written: there is no such file or folder
+// 'd1/none' cannot be listed: there is no such file or folder
+// '' cannot be written: this is no name for it
+// 'd1/c.bin' cannot be read: it is no text in UTF-8
+// 'd1/c.bin' cannot be moved: something is there already
+// ["ba", "c"] [200, 65]
+// ["d1/b.txt", "d1/tầng hai/c"] fail 'd2' cannot be listed: there is no such file or folder
+// false
+// 3 ['a b', 'c"d\\', '\\\\" x\\\\', '', 'chữ'] err
+// 'no such program' cannot be run: there is no such file or folder
+// 300000
+// a���
+fn all_files(folder: str) -> [str] or str uses fs {
+  var out: [str] = []
+  for name in fs.list(folder)? {
+    let path = f"{folder}/{name}"
+    if fs.is_folder(path) { out.extend(all_files(path)?) } else { out.push(path) }
+  }
+  out
+}
+fn main() {
+  print(fs.exists("d1"), fs.is_folder("."))
+  fs.make_folder("d1/tầng hai/ba")
+  fs.make_folder("d1")
+  fs.write_file("d1/b.txt", "một\n")
+  fs.append_file("d1/b.txt", "two\n")
+  print(fs.read_file("d1/b.txt"))
+  print(fs.list("d1"), fs.is_folder("d1"), fs.is_folder("d1/b.txt"), fs.exists("d1"))
+  match fs.remove("d1") { _ => print("?"), fail why => print(why) }
+  match fs.read_file("d1") { _ => print("?"), fail why => print(why) }
+  match fs.read_file("d1/none") { _ => print("?"), fail why => print(why) }
+  match fs.write_file("d2/x", "") { _ => print("?"), fail why => print(why) }
+  match fs.list("d1/none") { _ => print("?"), fail why => print(why) }
+  match fs.write_file("", "") { _ => print("?"), fail why => print(why) }
+  fs.write_bytes("d1/c.bin", [200 as u8, 65])
+  match fs.read_file("d1/c.bin") { _ => print("?"), fail why => print(why) }
+  match fs.move("d1/c.bin", "d1/b.txt") { _ => print("?"), fail why => print(why) }
+  fs.move("d1/c.bin", "d1/tầng hai/c")
+  print(fs.list("d1/tầng hai"), fs.read_bytes("d1/tầng hai/c"))
+  print(all_files("d1"), all_files("d2"))
+  for p in ["d1/tầng hai/c", "d1/tầng hai/ba", "d1/tầng hai", "d1/b.txt", "d1"] { fs.remove(p) }
+  print(fs.exists("d1"))
+  let r = proc.run("python", ["-X", "utf8", "-c", "import sys; print(sys.argv[1:]); print('err', file=sys.stderr); sys.exit(3)", "a b", "c\"d\\", "\\\\\" x\\\\", "", "chữ"])
+  print(r.code, r.text.trim(), r.errors.trim())
+  match proc.run("no such program", []) { _ => print("?"), fail why => print(why) }
+  print(proc.run("python", ["-c", "import sys; sys.stdout.buffer.write(b'x'*300000); sys.stderr.write('y'*300000)"]).text.len)
+  print(proc.run("python", ["-c", "import sys; sys.stdout.buffer.write(b'a\\xff\\xe1\\xbb')"]).text)
+}

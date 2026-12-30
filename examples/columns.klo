@@ -1,0 +1,34 @@
+// The same loop over a list of structs, and over a struct of lists: the second one reads only what it needs.
+@repr_c struct Row { w: float, h: float, weight: float, volume: float, cost: float, tag: i32 }
+
+struct Columns {
+  w: [float]
+  h: [float]
+  cost: [float]
+
+  mut fn add(w: float, h: float, cost: float) {
+    self.w.push(w)
+    self.h.push(h)
+    self.cost.push(cost)
+  }
+}
+
+@export_c
+pub fn update_rows(mut rows: Slice[Row]) {
+  for mut r in rows { r.w = r.w * r.h + 1 }
+}
+
+@export_c
+pub fn update_columns(mut w: Slice[float], h: Slice[float])
+  require w.len == h.len
+{
+  for i in 0..w.len { w[i] = w[i] * h[i] + 1 }
+}
+
+@export_c
+pub fn column_check() -> float {
+  var all = Columns {}
+  for i in 0..4 { all.add(i as float, 0.5, 1) }
+  update_columns(mut all.w, all.h)
+  all.w[3]
+}

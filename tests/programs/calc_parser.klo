@@ -1,0 +1,83 @@
+// 1 + 2 * 3 = 7
+// (1 + 2) * 3 = 9
+// 4 / 0: division by zero
+// 2 * (3: expected )
+// 7 $ 2: bad character $
+
+enum Token { Num(float), Op(str), LParen, RParen }
+struct Parser {
+  tokens: [Token], pos: usize
+  fn peek() -> Token? { if self.pos < self.tokens.len { self.tokens[self.pos] } else { None } }
+  mut fn expr() -> float or str {
+    var left = self.term()?
+    while let Op(op) = self.peek() {
+      if op != "+" and op != "-" { break }
+      self.pos += 1
+      let right = self.term()?
+      if op == "+" { left += right } else { left -= right }
+    }
+    left
+  }
+  mut fn term() -> float or str {
+    var left = self.factor()?
+    while let Op(op) = self.peek() {
+      if op != "*" and op != "/" { break }
+      self.pos += 1
+      let right = self.factor()?
+      if op == "*" { left *= right } else {
+        if right == 0 { fail "division by zero" }
+        left /= right
+      }
+    }
+    left
+  }
+  mut fn factor() -> float or str {
+    match self.peek() {
+      Num(x) => {
+        self.pos += 1
+        x
+      }
+      LParen => {
+        self.pos += 1
+        let v = self.expr()?
+        if self.peek() != RParen { fail "expected )" }
+        self.pos += 1
+        v
+      }
+      t => fail f"unexpected {t}",
+      None => fail "unexpected end",
+    }
+  }
+}
+fn tokenize(s: str) -> [Token] or str {
+  var out = []
+  var i = 0
+  while i < s.len {
+    let c = s[i]
+    if c.is_digit() {
+      var j = i
+      while j < s.len and (s[j].is_digit() or s[j] == '.') { j += 1 }
+      out.push(Num(s[i..j].to_float() ?? fail "bad number"))
+      i = j
+    } else {
+      match c {
+        ' ' => {}
+        '(' => { out.push(LParen) }
+        ')' => { out.push(RParen) }
+        '+' | '-' | '*' | '/' => { out.push(Op(f"{c}")) }
+        _ => { fail f"bad character {c}" }
+      }
+      i += 1
+    }
+  }
+  out
+}
+fn eval(s: str) -> float or str {
+  var p = Parser { tokens: tokenize(s)?, pos: 0 }
+  p.expr()
+}
+fn main() {
+  for s in ["1 + 2 * 3", "(1 + 2) * 3", "4 / 0", "2 * (3", "7 $ 2"] {
+    match eval(s) { v => print(f"{s} = {v}"), fail e => print(f"{s}: {e}") }
+  }
+}

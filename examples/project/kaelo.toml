@@ -1,0 +1,15 @@
+[project]
+name = "billing"
+entry = "src/billing.klo"
+emit = "dll"
+src_dir = "src"
+tests_dir = "tests"
+
+[bindgen]
+targets = ["py"]
+out_dir = "generated"
+
+[build]
+cpu = "avx2"
+test_before_release = true
+heap_stats = true

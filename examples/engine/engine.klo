@@ -1,0 +1,54 @@
+// A search on many threads, made to be called from C, Python or C#.
+import "checksum.h"  // checksum.c lies beside it, so it is built along
+import "items.klo"
+
+/// One walk of random steps that keeps what is better.
+fn walk(all: Slice[items.Item], start: int, seed: u64, steps: int) -> float {
+  var rng = Rng.from_seed(seed +% start as u64 *% 11400714819323198485)
+  var (best, _) = items.score(all, 0.25, 0.5, start)
+  var (dx, dy) = (0.25, 0.5)
+  for step in 0..steps {
+    let (x, y) = (dx + rng.next_f64() - 0.5, dy + rng.next_f64() - 0.5)
+    let (found, _) = items.score(all, x, y, start + step)
+    if found > best { (best, dx, dy) = (found, x, y) }
+  }
+  best
+}
+
+pub struct Outcome {
+  best: float
+  rounds: int = 0
+  sum: int = 0
+  stopped: bool = false
+}
+
+/// `go_on` is asked after every round; the caller can show progress there, or stop.
+pub fn search(all: Slice[items.Item], rounds: int, starts: usize, workers: usize, seed: u64,
+  go_on: fn(int, float) -> bool) -> Outcome or str uses ffi {
+    if all.is_empty() { fail "there are no items" }
+    if rounds < 1 or starts < 1 { fail f"nothing to do: {rounds} rounds of {starts}" }
+    var out = Outcome { best: -1.0e9 }
+    for round in 0..rounds {
+      var scores = [0.0; starts]
+      parallel for i in 0..starts threads workers {
+        scores[i] = walk(all, i as int, seed +% round as u64, 8)
+      }
+      out.best = out.best.max(scores.max() ?? 0.0)
+      out.rounds += 1
+      out.sum = checksum.checksum(out.sum, scores.count(|s| s > 0.0))
+      if not go_on(round, out.best) {
+        out.stopped = true
+        break
+      }
+    }
+    out
+  }
+
+/// For other languages: the best points, or a negative number when the call makes no sense.
+@export_c
+pub fn run_search(all: Slice[items.Item], rounds: int, starts: usize, workers: usize, seed: u64, go_on: fn(int, float) -> bool) -> float uses ffi {
+  match search(all, rounds, starts, workers, seed, go_on) {
+    out => out.best,
+    fail _ => -1.0,
+  }
+}

@@ -1,0 +1,11 @@
+// {"a":1,"b":[null,true,"x"]}
+
+enum Json { Null, Bool(bool), Num(float), Str(str), Arr([Json]), Obj([(str, Json)]) }
+fn dump(j: Json) -> str {
+  match j {
+    Null => "null", Bool(b) => f"{b}", Num(x) => f"{x}", Str(s) => "\"" + s + "\"",
+    Arr(xs) => "[" + xs.map(|x| dump(x)).join(",") + "]",
+    Obj(ps) => "{" + ps.map(|p| f"\"{p.0}\":" + dump(p.1)).join(",") + "}"
+  }
+}
+fn main() { print(dump(Obj([("a", Num(1)), ("b", Arr([Null, Bool(true), Str("x")]))]))) }

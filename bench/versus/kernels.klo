@@ -1,0 +1,234 @@
+// The kernels of kernels.cpp and kernels.rs in Kaelo.
+
+struct Body { x: float, y: float, z: float, vx: float, vy: float, vz: float, m: float }
+
+fn next(s: u64) -> u64 { s *% 6364136223846793005 +% 1442695040888963407 }
+
+fn sieve(n: usize) -> int {
+  var prime: [u8] = [1; n]
+  var i = 2
+  while i * i < n {
+    if prime[i] == 1 { for j in (i * i..n).step_by(i) { prime[j] = 0 } }
+    i += 1
+  }
+  var count = 0
+  for k in 2..n { if prime[k] == 1 { count += 1 } }
+  count
+}
+
+fn multiply(a: Slice[float], b: Slice[float], mut c: Slice[float], n: usize) {
+  for i in 0..n {
+    for k in 0..n {
+      let t = a[i * n + k]
+      for j in 0..n { c[i * n + j] += t * b[k * n + j] }
+    }
+  }
+}
+
+fn matmul(n: usize) -> int {
+  let a = (0..n * n).map(|i| (i % 7) as float)
+  let b = (0..n * n).map(|i| (i % 5) as float)
+  var c = [0.0; n * n]
+  multiply(a, b, mut c, n)
+  c[n + 1] as int
+}
+
+fn sort(n: usize) -> int {
+  var v: [int] = []
+  var s: u64 = 42
+  for _ in 0..n {
+    s = next(s)
+    v.push((s >> 33) as int)
+  }
+  v.sort_by(|a, b| a.cmp(b))
+  v[n / 2]
+}
+
+fn hash_int(n: int) -> int {
+  var m: Map[int, int] = {}
+  var s: u64 = 7
+  for i in 0..n {
+    s = next(s)
+    m[(s >> 44) as int] = i
+  }
+  var total = 0
+  for k in 0..n { total += m.get(k) ?? 0 }
+  total
+}
+
+fn text(n: int) -> int {
+  var s = ""
+  for _ in 0..n { s += "hello A" }
+  var count = 0
+  for b in s.as_bytes() { if b == 'l' { count += 1 } }
+  count
+}
+
+fn nbody(steps: int) -> int {
+  var b: [Body] = []
+  for i in 0..5 {
+    let f = i as float
+    b.push(Body { x: f * 1.5, y: f * f, z: 3 - f, vx: 0.1 * f, vy: 0.2, vz: -0.1 * f, m: 1 + f })
+  }
+  for _ in 0..steps {
+    for i in 0..b.len {
+      for j in i + 1..b.len {
+        let (dx, dy, dz) = (b[i].x - b[j].x, b[i].y - b[j].y, b[i].z - b[j].z)
+        let d2 = dx * dx + dy * dy + dz * dz + 0.01
+        let mag = 0.001 / (d2 * d2.sqrt())
+        let (mi, mj) = (b[i].m * mag, b[j].m * mag)
+        b[i].vx -= dx * mj
+        b[i].vy -= dy * mj
+        b[i].vz -= dz * mj
+        b[j].vx += dx * mi
+        b[j].vy += dy * mi
+        b[j].vz += dz * mi
+      }
+    }
+    for mut p in b {
+      p.x += 0.001 * p.vx
+      p.y += 0.001 * p.vy
+      p.z += 0.001 * p.vz
+    }
+  }
+  (b[0].x * 1.0e9) as int
+}
+
+fn largest(n: usize) -> int {
+  var v: [float] = []
+  var s: u64 = 5
+  for _ in 0..n {
+    s = next(s)
+    v.push((s >> 40) as float)
+  }
+  var total = 0.0
+  for r in 0..100 {
+    var best = -1.0
+    for x in v { if x > best { best = x } }
+    total += best + r
+  }
+  total as int
+}
+
+fn collatz(n: int) -> int {
+  var best = 0
+  for i in 1..n {
+    var x = i
+    var count = 0
+    while x != 1 {
+      x = if x & 1 == 0 { x >> 1 } else { 3 * x + 1 }
+      count += 1
+    }
+    if count > best { best = count }
+  }
+  best
+}
+
+fn hash_text(n: int) -> int {
+  var m: Map[str, int] = {}
+  var s: u64 = 9
+  for _ in 0..n {
+    s = next(s)
+    let key = "key" + chr('a' + (s >> 40) as int % 26) + chr('a' + (s >> 45) as int % 26)
+    m[key] = (m.get(key) ?? 0) + 1
+  }
+  m.len as int * 1_000_000 + (m.get("keyab") ?? 0)
+}
+
+fn heap(n: int) -> int {
+  var h = MinHeap {}
+  var s: u64 = 11
+  for i in 0..n {
+    s = next(s)
+    h.push((s >> 33) as int, i)
+  }
+  var sum = 0
+  var ids = 0
+  while let (key, i) = h.pop() {
+    sum = (sum * 31 + key) % 1_000_000_007
+    ids += i
+  }
+  sum + ids
+}
+
+fn float_text(n: int) -> int {
+  var s: u64 = 13
+  var total = 0
+  var sum = 0.0
+  for _ in 0..n {
+    s = next(s)
+    let t = ((s >> 34) as float / 1000.0).to_string()
+    total += t.len as int
+    sum += t.to_float() ?? 0.0
+  }
+  total + sum as int
+}
+
+struct Tree { left: Tree?, right: Tree? }
+
+fn grow(depth: int) -> Tree {
+  if depth == 0 { Tree { left: None, right: None } } else { Tree { left: grow(depth - 1), right: grow(depth - 1) } }
+}
+
+fn size(t: Tree) -> int {
+  var n = 1
+  if let l = t.left { n += size(l) }
+  if let r = t.right { n += size(r) }
+  n
+}
+
+fn split(n: int) -> int {
+  var s: u64 = 17
+  var text = ""
+  for _ in 0..n {
+    s = next(s)
+    text += f"{s >> 50} "
+  }
+  var total = 0
+  for word in text.split(" ") { total += word.len as int * (total & 3) + 1 }
+  total
+}
+
+fn sort_text(n: usize) -> int {
+  var v: [str] = []
+  var s: u64 = 19
+  for _ in 0..n {
+    s = next(s)
+    v.push(f"user{s >> 40}")
+  }
+  v.sort()
+  v[n / 2].len as int * 1000 + v[0].len as int
+}
+
+fn run(k: int) -> int {
+  match k {
+    0 => sieve(5_000_000),
+    1 => matmul(400),
+    2 => sort(1_000_000),
+    3 => hash_int(1_000_000),
+    4 => text(2_000_000),
+    5 => nbody(300_000),
+    6 => largest(1_000_000),
+    7 => collatz(300_000),
+    8 => hash_text(1_000_000),
+    9 => heap(300_000),
+    10 => float_text(300_000),
+    11 => size(grow(18)),
+    12 => split(500_000),
+    _ => sort_text(200_000),
+  }
+}
+
+fn main() {
+  for k in 0..14 {
+    var best = float.MAX
+    var answer = 0
+    for _ in 0..9 {
+      let start = clock.monotonic_ns()
+      answer = run(k)
+      best = best.min((clock.monotonic_ns() - start) as float / 1.0e6)
+    }
+    print(answer)
+    print(best)
+  }
+}

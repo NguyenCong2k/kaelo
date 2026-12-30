@@ -1,0 +1,259 @@
+// Lists. `pub fn list_zip(v, w)` is the method `v.zip(w)`; `list_min_number` is `list_min` for a list of numbers.
+
+// A value of a type that contains itself: it stands elsewhere, as the only item of a list.
+struct __Box[T] { __held: [T] }
+
+pub fn list_push_front[T](mut v: [T], item: T) { list_insert(mut v, 0, item) }
+pub fn list_pop_front[T](mut v: [T]) -> T? { if v.is_empty() { None } else { list_remove(mut v, 0) } }
+
+pub fn list_sum_number[T](v: Slice[T]) -> T {
+  var total: T = 0
+  for x in v { total += x }
+  total
+}
+
+pub fn list_min_number[T](v: Slice[T]) -> T? {
+  if v.is_empty() { return None }
+  var best = v[0]
+  for x in v { if x < best or best != best { best = x } }  // NaN is no number: any other is taken instead
+  best
+}
+
+pub fn list_min[T](v: Slice[T]) -> T? {
+  if v.is_empty() { return None }
+  var at: usize = 0
+  for i in 1..v.len { if v[i] < v[at] { at = i } }
+  v[at].clone()
+}
+pub fn list_max[T](v: Slice[T]) -> T? {
+  if v.is_empty() { return None }
+  var at: usize = 0
+  for i in 1..v.len { if v[at] < v[i] { at = i } }
+  v[at].clone()
+}
+pub fn list_max_number[T](v: Slice[T]) -> T? {
+  if v.is_empty() { return None }
+  var best = v[0]
+  for x in v { if x > best or best != best { best = x } }
+  best
+}
+
+pub fn list_contains[T](v: Slice[T], item: T) -> bool {
+  for x in v { if x == item { return true } }
+  false
+}
+
+pub fn list_contains_text(v: Slice[str], item: str) -> bool {
+  for x in v { if x == item { return true } }
+  false
+}
+
+pub fn list_count[T](v: Slice[T], item: T) -> usize {
+  var found: usize = 0
+  for x in v { if x == item { found += 1 } }
+  found
+}
+pub fn list_index_of[T](v: Slice[T], item: T) -> usize? {
+  for i, x in v { if x == item { return i } }
+  None
+}
+
+pub fn list_index_of_text(v: Slice[str], item: str) -> usize? {
+  for i, x in v { if x == item { return i } }
+  None
+}
+
+fn equal_lists[T](a: Slice[T], b: Slice[T]) -> bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len { if a[i] != b[i] { return false } }
+  true
+}
+
+pub fn list_reversed[T](v: Slice[T]) -> [T] {
+  var out: [T] = []
+  for i in (0..v.len).rev() { out.push(v[i].clone()) }
+  out
+}
+
+pub fn list_join[T](v: Slice[T], between: str) -> str {
+  var out = ""
+  for i, x in v {
+    if i > 0 { out.push_str(between) }
+    out.push_str(f"{x}")
+  }
+  out
+}
+
+pub fn list_insert[T](mut v: [T], at: usize, item: T) {
+  assert(at <= v.len, f"insert at {at}, but the list has {v.len} elements")
+  v.push(item)
+  var i = v.len - 1
+  while i > at {
+    v.swap(i, i - 1)
+    i -= 1
+  }
+}
+
+pub fn list_remove[T](mut v: [T], at: usize) -> T {
+  assert(at < v.len, f"remove at {at}, but the list has {v.len} elements")
+  for i in at..v.len - 1 { v.swap(i, i + 1) }
+  v.pop()
+}
+
+pub fn list_extend[T](mut v: [T], items: Slice[T]) {
+  for x in items { v.push(x.clone()) }
+}
+
+fn copy_of_list[T](v: Slice[T]) -> [T] {
+  var out: [T] = []
+  for x in v { out.push(x.clone()) }
+  out
+}
+
+pub fn list_get[T](v: Slice[T], at: int) -> T? { if at >= 0 and at < v.len as int { v[at] } else { None } }
+pub fn list_take[T](v: Slice[T], count: usize) -> [T] { copy_of_list(v[..min(count, v.len)]) }
+pub fn list_skip[T](v: Slice[T], count: usize) -> [T] { copy_of_list(v[min(count, v.len)..]) }
+
+pub fn list_windows[T](v: Slice[T], size: usize) -> [[T]] {
+  var out: [[T]] = []
+  if size == 0 { panic("windows() of size 0") }
+  for i in size..v.len + 1 { out.push(copy_of_list(v[i - size..i])) }
+  out
+}
+pub fn list_chunks[T](v: Slice[T], size: usize) -> [[T]] {
+  var out: [[T]] = []
+  if size == 0 { panic("chunks() of size 0") }
+  var from: usize = 0
+  while from < v.len {
+    out.push(copy_of_list(v[from..min(from + size, v.len)]))
+    from += size
+  }
+  out
+}
+pub fn list_zip[A, B](a: Slice[A], b: Slice[B]) -> [(A, B)] {
+  var out: [(A, B)] = []
+  for i in 0..min(a.len, b.len) { out.push((a[i].clone(), b[i].clone())) }
+  out
+}
+pub fn list_enumerate[T](v: Slice[T]) -> [(usize, T)] {
+  var out: [(usize, T)] = []
+  for i in 0..v.len { out.push((i, v[i].clone())) }
+  out
+}
+fn joined_lists[T](a: Slice[T], b: Slice[T]) -> [T] {
+  var out: [T] = []
+  for x in a { out.push(x.clone()) }
+  for x in b { out.push(x.clone()) }
+  out
+}
+
+fn show_list[T](v: Slice[T]) -> str {
+  f"[{list_join(v, ", ")}]"
+}
+
+fn show_list_text(v: Slice[str]) -> str {
+  var out: str = "["
+  for i, x in v {
+    if i > 0 { out += ", " }
+    out += quoted(x)
+  }
+  out + "]"
+}
+
+fn order_of_lists[T](a: Slice[T], b: Slice[T]) -> i32 {
+  for i in 0..min(a.len, b.len) {
+    let found = order(a[i], b[i])
+    if found != 0 { return found }
+  }
+  order(a.len, b.len)
+}
+
+// Each item once, where it stands first.
+pub fn list_unique[T: Hash](v: Slice[T]) -> [T] {
+  var seen: Set[T] = {}
+  var out: [T] = []
+  for x in v { if seen.insert(x) { out.push(x.clone()) } }
+  out
+}
+// How often each item is there.
+pub fn list_counts[T: Hash](v: Slice[T]) -> Map[T, int] {
+  var out: Map[T, int] = {}
+  for x in v { out[x] += 1 }
+  out
+}
+// `v.group_by(f)` and `v.partition(f)`, once `f` has been asked about each item.
+fn grouped[K: Hash, T](v: Slice[T], keys: [K]) -> Map[K, [T]] {
+  var out: Map[K, [T]] = {}
+  for i, key in keys { out[key].push(v[i].clone()) }
+  out
+}
+fn parted[T](v: Slice[T], tests: [bool]) -> ([T], [T]) {
+  var yes: [T] = []
+  var no: [T] = []
+  for i, test in tests { if test { yes.push(v[i].clone()) } else { no.push(v[i].clone()) } }
+  (yes, no)
+}
+
+// The items of all the lists in this one, one after the other.
+pub fn list_flatten[T](v: Slice[[T]]) -> [T] {
+  var out: [T] = []
+  for part in v { for x in part { out.push(x.clone()) } }
+  out
+}
+
+pub fn list_average_number[T](v: Slice[T]) -> float? {
+  if v.is_empty() { return None }
+  var total = 0.0
+  for x in v { total += x as float }
+  total / v.len as float
+}
+
+// Lists by a key that is computed once for each item: `keys[i]` belongs to `v[i]`. Equal keys leave the items in their order.
+fn order_of[K](keys: Slice[K]) -> [usize] {
+  var order: [usize] = []
+  for i in 0..keys.len { order.push(i) }
+  order.sort_by(|a, b| {
+    let found = keys[a].cmp(keys[b])
+    if found != 0 { found } else { a.cmp(b) }
+  })
+  order
+}
+fn put_in_order[T](mut v: Slice[T], mut order: Slice[usize]) {
+  for start in 0..order.len {
+    var at = start
+    while order[at] != start {
+      let next = order[at]
+      v.swap(at, next)
+      order[at] = at
+      at = next
+    }
+    order[at] = at
+  }
+}
+fn place_of_least[K](keys: Slice[K]) -> int {
+  var best: usize = 0
+  for i in 1..keys.len { if keys[i].cmp(keys[best]) < 0 { best = i } }
+  if keys.is_empty() { -1 } else { best as int }
+}
+fn place_of_largest[K](keys: Slice[K]) -> int {
+  var best: usize = 0
+  for i in 1..keys.len {  // NaN comes last, and still is not the largest: a key that is not equal to itself
+    if keys[i].cmp(keys[best]) >= 0 and keys[i] == keys[i] or keys[best] != keys[best] { best = i }
+  }
+  if keys.is_empty() { -1 } else { best as int }
+}
+
+// Where `item` stands first in a sorted list, found without looking at all of it.
+pub fn list_binary_search[T](v: Slice[T], item: T) -> usize? {
+  var from: usize = 0
+  var to = v.len
+  while from < to {
+    let middle = from + (to - from) / 2
+    if v[middle] < item { from = middle + 1 } else { to = middle }
+  }
+  if from < v.len and v[from] == item { from } else { None }
+}
+
+pub fn list_shuffle[T](mut v: [T]) {
+  for i in (1..v.len).rev() { v.swap(i, random_to(0, i as int) as usize) }
+}

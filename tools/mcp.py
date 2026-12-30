@@ -1,0 +1,212 @@
+"""kaelo mcp: a program that writes code asks the compiler, over the Model Context Protocol.
+
+One JSON message stands on each line of the input and of the output; the input ends when nobody asks any more. The compiler stays
+in memory, so 'check' takes a few hundredths of a second. What only reads and checks is done in here; what runs a program is done
+by another process, which can be stopped.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from tools import wire
+from tools.wire import wrong
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDES = ROOT / "docs" / "GUIDE.md", ROOT / "docs" / "ADVANCED.md"
+VERSIONS = "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"
+LONGEST = 40_000  # letters of one answer: nobody reads more
+MOST = 64 << 20  # bytes that a program may print: they lie in a file until it ends
+INTRODUCTION = """Kaelo is a programming language; its files end in .klo. You have hardly seen any of it, and it looks more like others than it is:
+read 'guide' before you write some. Then: 'check' after every change says what is wrong, where, and how to put it right. Leave '???' where you do not
+know what to write, and 'check' says what fits there. 'replace_fn' changes one function, and only if the program is right with it.
+'test' runs the tests and calls every function with made-up values. 'diff' says for which input a new version behaves differently."""
+
+
+def _text(says):
+    return {"type": "string", "description": says}
+
+
+FILE = _text("a .klo file, or a folder with a kaelo.toml")
+PLACES = "file", "target", "name", "old", "new", "out"  # what stands in a command without a '--word=' in front
+SECONDS = {"type": "integer", "minimum": 1, "maximum": 600, "description": "stop it after so many seconds (60)"}
+
+# name: (what it does, what it takes, what of it must be there, what it does to files)
+READS, WRITES, RUNS = {"readOnlyHint": True, "openWorldHint": False}, {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}, {"readOnlyHint": False}
+TOOLS = {
+    "guide": ("How Kaelo is written. Without 'topic': what topics there are; 'all': all of the first guide.", {"topic": _text("the title of a topic, or a part of it")}, (), READS),
+    "check": ("Look for mistakes, without building. Says for which input a promise ('ensure') does not hold, and what fits where '???' stands.", {"file": FILE}, ("file",), READS),
+    "outline": ("What the files of a folder offer: types and signatures, without the bodies.", {"target": _text("a .klo file or a folder")}, ("target",), READS),
+    "replace_fn": ("Put a new function in the place of one. If the program is not right with it, the file stays as it was.",
+                   {"file": FILE, "name": _text("the function, or Type.function"), "code": _text("the whole new function: fn name(...) { ... }")}, ("file", "name", "code"), WRITES),
+    "fmt": ("Lay out a file, or all files of a folder, in the one way there is.", {"target": _text("a .klo file or a folder")}, ("target",), WRITES),
+    "diff": ("Call the functions of two versions of a file with many inputs, and say where they behave differently.",
+             {"old": _text("the old .klo file"), "new": _text("the new one")}, ("old", "new"), RUNS),
+    "test": ("Run the tests, and call every function with made-up values.",
+             {"target": FILE, "filter": _text("only tests and functions with this in their name"), "seconds": SECONDS}, ("target",), RUNS),
+    "run": ("Run a program, or one function of a file.",
+            {"file": FILE, "fn": _text("only this function"), "args": _text('what the function takes, such as: 2, [1.5, 3], "text"'),
+             "words": {"type": "array", "items": {"type": "string"}, "description": "what the program finds in env.args()"},
+             "input": _text("what the program reads from its input"), "seconds": SECONDS}, ("file",), RUNS),
+    "build": ("Make a program or a library.", {"file": FILE, "out": _text("what to write; the ending says what it is: .exe .dll .so .o .ll")}, ("file", "out"), RUNS),
+}
+
+
+class Unfit(Exception):
+    """The arguments of a call are not those that the tool takes."""
+
+
+def listed() -> list[dict]:
+    return [{"name": name, "description": does, "annotations": kind,
+             "inputSchema": {"type": "object", "properties": takes, "required": list(needs), "additionalProperties": False}}
+            for name, (does, takes, needs, kind) in TOOLS.items()]
+
+
+def fitting(name, given) -> dict:
+    """The arguments, if they are what the tool takes."""
+    _does, takes, needs, _kind = TOOLS[name]
+    if not isinstance(given, dict):
+        raise Unfit("the arguments have to be an object")
+    kinds = {"string": str, "integer": int, "array": list}
+    for key, value in given.items():
+        if key not in takes:
+            raise Unfit(f"'{name}' takes no '{key}', but: {', '.join(takes)}")
+        kind = takes[key]
+        if not isinstance(value, kinds[kind["type"]]) or isinstance(value, bool) or kind["type"] == "array" and not all(isinstance(x, str) for x in value):
+            raise Unfit(f"'{key}' has to be of the type {kind['type']}")
+        if key in PLACES and value.startswith("-"):
+            raise Unfit(f"'{key}' begins with '-', like an option" + ("" if key == "name" else f": write './{value}'"))
+        if kind["type"] == "integer" and not kind["minimum"] <= value <= kind["maximum"]:
+            raise Unfit(f"'{key}' has to be between {kind['minimum']} and {kind['maximum']}")
+    if missing := [key for key in needs if key not in given]:
+        raise Unfit(f"'{name}' needs {', '.join(repr(x) for x in missing)}")
+    return given
+
+
+def guide(topic=None) -> tuple[str, bool]:
+    texts = [path.read_text(encoding="utf-8") for path in GUIDES]
+    if topic == "all":
+        return texts[0], True
+    parts = [part for text in texts for part in re.split(r"(?m)^(?=## )", text)[1:]]
+    title = [part.split("\n", 1)[0].removeprefix("## ") for part in parts]
+    found = [part for name, part in zip(title, parts) if topic and topic.lower() in name.lower()]
+    return "\n".join(found) if found else "topics:\n" + "\n".join("- " + name for name in title), bool(found) or not topic
+
+
+def in_here(command, text="") -> tuple[str, bool]:
+    """A command of `kaelo`, without a new process."""
+    from tools.cli import main
+    says, before = io.StringIO(), sys.stdin
+    sys.stdin = io.StringIO(text)
+    try:
+        with contextlib.redirect_stdout(says), contextlib.redirect_stderr(says):
+            fine = main(command) == 0
+    except SystemExit as end:
+        fine = not end.code
+    finally:
+        sys.stdin = before
+    return says.getvalue(), fine
+
+
+def outside(command, text="", seconds=60) -> tuple[str, bool]:
+    """The same in a process of its own. What it starts ends with it if it takes too long."""
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as says:
+        given.write(text.encode())
+        given.seek(0)
+        until, late = time.monotonic() + seconds, ""
+        started = subprocess.Popen([sys.executable, "-B", str(ROOT / "kaelo.py"), *command], stdin=given, stdout=says, stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
+        while started.poll() is None and not late:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                started.wait(min(0.25, max(until - time.monotonic(), 0)))
+            if started.poll() is None:
+                late = f"\nstopped after {seconds} seconds" if time.monotonic() >= until else \
+                    f"\nstopped after more than {MOST >> 20} MB of output" if os.fstat(says.fileno()).st_size > MOST else ""
+        if late:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(started.pid)], capture_output=True)
+            else:
+                os.killpg(started.pid, signal.SIGKILL)
+            started.wait()
+        says.seek(0)
+        found = says.read(4 * LONGEST + 4).decode("utf-8", "replace")
+        return shortened(found) + late, started.returncode == 0
+
+
+def shortened(says) -> str:
+    return says if len(says) <= LONGEST else f"{says[:LONGEST]}\n... and more"
+
+
+def call(name, given) -> dict:
+    """What a tool answers."""
+    try:
+        a = fitting(name, given)
+        flag = [f"--{key}={a[key]}" for key in ("filter", "fn", "args") if key in a]
+        if name == "guide":
+            says, fine = guide(a.get("topic"))
+        elif name in ("check", "outline", "fmt"):
+            says, fine = in_here([name, *a.values()])
+            says = shortened(says)
+        elif name == "replace_fn":
+            says, fine = in_here(["replace-fn", a["file"], a["name"]], a["code"])
+        elif name == "diff":
+            says, fine = outside(["diff", a["old"], a["new"]])
+        elif name == "build":
+            says, fine = outside(["build", a["file"], "-o", a["out"]], seconds=300)
+        else:
+            says, fine = outside([name, a["file" if name == "run" else "target"], *flag, *["--"] * ("words" in a), *a.get("words", ())], a.get("input", ""), a.get("seconds", 60))
+    except Unfit as why:
+        says, fine = str(why), False
+    return {"content": [{"type": "text", "text": says.replace("\r\n", "\n").strip() or ("done" if fine else "it failed and says nothing")}], "isError": not fine}
+
+
+def answer(message) -> dict | None:
+    """The answer to one message; None if it wants none."""
+    if not isinstance(message, dict) or not isinstance(message.get("method"), str):
+        return None if isinstance(message, dict) and ("result" in message or "error" in message) else wrong(None, -32600, "this is no request")
+    if "id" not in message:
+        return None
+    method, wants, at = message["method"], message.get("params") or {}, message["id"]
+    if not isinstance(wants, dict):
+        return wrong(at, -32602, "'params' has to be an object")
+    if method == "initialize":
+        asked = wants.get("protocolVersion")
+        result = {"protocolVersion": asked if asked in VERSIONS else VERSIONS[0], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "kaelo", "version": "2"}, "instructions": INTRODUCTION}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": listed()}
+    elif method == "tools/call":
+        if not isinstance(wants.get("name"), str) or wants["name"] not in TOOLS:
+            return wrong(at, -32602, f"there is no tool {wants.get('name')!r}, but: {', '.join(TOOLS)}")
+        result = call(wants["name"], wants.get("arguments") or {})
+    else:
+        return wrong(at, -32601, f"nothing here is called '{method}'")
+    return {"id": at, "result": result}
+
+
+def serve(_ns) -> int:
+    questions, answers = wire.pipes()
+    for line in questions:
+        if not line.strip():
+            continue
+        message = None
+        try:
+            message = wire.read(line)
+            says = answer(message)
+        except wire.NoMessage:
+            says = wrong(None, -32700, "this is no JSON")
+        except Exception as why:  # a mistake of the compiler, or an odd message: the next question may still find an answer
+            says = wrong(message.get("id") if isinstance(message, dict) else None, -32603, why)
+        if says is not None:
+            answers.write(wire.written(says) + b"\n")
+            answers.flush()
+    return 0

@@ -1,0 +1,45 @@
+// [-1, 0.5, 1, 2, 3, 4, 5, nan, nan, nan] [-1, 0.5, 1, 2, 3, 4, 5, nan, nan, nan] [-1, 0.5, 1, 2, 3, 4, 5, nan, nan, nan]
+// 2 2 2 2
+// 2 2 2 2
+// -0 -0 0 0
+// -0 -0 0 0 1 1 1
+// 0.5
+// 1
+// 2
+// 3
+// nan
+
+fn id(x: float) -> float { return x }
+fn sorted() {
+  var a = [3.0, 0.0 / 0.0, 1.0, 2.0, 0.0 / 0.0, 0.5, 4.0, -1.0, 0.0 / 0.0, 5.0]
+  var b = a.clone()
+  var c = a.clone()
+  c.sort()
+  b.sort_by_key(|x| x)
+  a.sort_by_key(|x| id(x))
+  print(a, b, c)
+  let d = [2.0, 0.0 / 0.0]
+  print(d.max(), d.max_by_key(|x| x), d.min(), d.min_by_key(|x| id(x)))
+  let e = [0.0 / 0.0, 2.0]
+  print(e.max(), e.max_by_key(|x| x), e.min(), e.min_by_key(|x| id(x)))
+}
+fn zeros() {
+  let a: float = -0.0
+  let b: float = 0.0
+  print(a.min(b), a.max(b), b.min(a), b.max(a))
+  let c: f32 = -0.0
+  let d: f32 = 0.0
+  let n = 0.0 / b
+  print(c.min(d), c.max(d), d.min(c), d.max(c), n.max(1.0), (1.0).max(n), n.min(1.0))
+}
+fn heap() {
+  let z = 0.0
+  var h: MinHeap[float, int] = MinHeap {}
+  for x in [3.0, z / z, 1.0, 2.0, 0.5] { h.push(x, 1) }
+  while let p = h.pop() { print(p.0) }
+}
+fn main() {
+  sorted()
+  zeros()
+  heap()
+}

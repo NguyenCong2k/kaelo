@@ -1,0 +1,39 @@
+// a b
+// none
+// q
+// cc
+// oo
+// abc
+// abc
+// oo
+// mm!
+// oo
+// 5
+enum E { A(str, int), B(str?), C(E2) }
+enum E2 { X(str), Y }
+fn a() -> E { E.A("a " + "b", 1) }
+fn b(n: bool) -> E { if n { E.B(None) } else { E.B("  q".trim().clone()) } }
+fn c() -> E { E.C(E2.X("cc".clone())) }
+fn o() -> (str, int)? { ("oo".clone(), 1) }
+fn say(e: E) {
+  print(match e { A(s, n) => s.trim().clone(), B(None) => "none", B(t) => t.trim().clone(), C(X(u)) => u.trim().clone(), C(Y) => "y" })
+}
+fn main() {
+  say(a())
+  say(b(true))
+  say(b(false))
+  say(c())
+  print(match o() { (s, n) if n > 0 => s.trim().clone(), whole => "whole", None => "none" })
+  print(match "abc".clone() { x if x.len > 2 => x.trim().clone(), y => y.clone() })
+  print(match ("abc".clone(), 5) { (x, 5) => x.trim().clone(), (y, _) => y.clone() })
+  print(match o() { Some((s, 1)) => s.trim().clone(), Some((s, _)) => s.clone(), None => "none" })
+  var m = E.A("mm".clone(), 2)
+  print(match mut m {
+    A(s, n) => {
+      s += "!"
+      s.trim().clone()
+    } _ => "z"
+  })
+  print(if let (s, n) = o() { s.trim().clone() } else { "no" })
+  print(match 5 { n if n > 3 => f"{n}".trim().clone(), _ => "few" })
+}

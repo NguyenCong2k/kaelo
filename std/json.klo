@@ -1,0 +1,248 @@
+// JSON: what the functions that sema/forms/json.py writes for each type call.
+
+// What a text in JSON can hold, for a program that does not know it before.
+pub enum Json { Null, Bool(bool), Int(int), Float(float), Text(str), List([Json]), Object(Map[str, Json]) }
+
+const JSON_DEEPEST = 200
+
+// The functions that sema/forms/json.py writes for each type call these. `at` is where they are in the text.
+fn json_bad(text: str, at: usize, what: str) -> str {
+  let before = text.as_bytes()[..min(at, text.len)]
+  let line = before.count(|c| c == '\n') + 1
+  var from = before.len
+  while from > 0 and before[from - 1] != '\n' { from -= 1 }
+  let column = before[from..].count(|c| (c & 192) != 128) + 1
+  f"line {line}, column {column}: {what}"
+}
+fn json_next(text: str, mut at: usize) -> u8 {
+  while at < text.len and (text[at] == ' ' or text[at] == '\n' or text[at] == '\r' or text[at] == '\t') { at += 1 }
+  if at < text.len { text[at] } else { 0 }
+}
+fn json_found(text: str, at: usize) -> str {
+  if at >= text.len { return "the text ends" }
+  var end = at + 1
+  while end < text.len and (text[end] & 192) == 128 { end += 1 }
+  f"there is '{text[at..end]}'"
+}
+fn json_wants(text: str, mut at: usize, what: str) -> str {
+  json_next(text, mut at)
+  json_bad(text, at, f"{what} belongs here, and {json_found(text, at)}")
+}
+fn json_open(text: str, mut at: usize, deep: int, sign: u8, what: str) or str {
+  if json_next(text, mut at) != sign { fail json_wants(text, mut at, what) }
+  if deep > JSON_DEEPEST { fail json_bad(text, at, "this is nested too deeply") }
+  at += 1
+}
+// Whether another item follows, or the list or the object ends here.
+fn json_more(text: str, mut at: usize, mut first: bool, end: u8) -> bool or str {
+  let c = json_next(text, mut at)
+  if c == end {
+    at += 1
+    return false
+  }
+  if first {
+    first = false
+    return true
+  }
+  if c != ',' { fail json_wants(text, mut at, if end == ']' { "',' or ']'" } else { "',' or '}'" }) }
+  at += 1
+  true
+}
+fn json_key(text: str, mut at: usize) -> str or str {
+  let key = json_text(text, mut at)?
+  if json_next(text, mut at) != ':' { fail json_wants(text, mut at, "':'") }
+  at += 1
+  key
+}
+fn json_word(text: str, mut at: usize, word: str) -> bool {
+  json_next(text, mut at)
+  if text.len < at + word.len { return false }
+  for i, c in word { if text[at + i] != c { return false } }
+  at += word.len
+  true
+}
+fn json_bool(text: str, mut at: usize) -> bool or str {
+  if json_word(text, mut at, "true") { return true }
+  if json_word(text, mut at, "false") { return false }
+  fail json_wants(text, mut at, "true or false")
+}
+// Where the number ends that begins at `at`, and whether it is a whole one.
+fn json_number_end(text: str, from: usize) -> (usize, bool)? {
+  let digits = |at: usize| {
+    var end = at
+    while end < text.len and text[end].is_digit() { end += 1 }
+    end
+  }
+  var at = from
+  if at < text.len and text[at] == '-' { at += 1 }
+  let whole = digits(at)
+  if whole == at or text[at] == '0' and whole > at + 1 { return None }
+  at = whole
+  if at < text.len and text[at] == '.' {
+    let end = digits(at + 1)
+    if end == at + 1 { return None }
+    at = end
+  }
+  if at < text.len and (text[at] == 'e' or text[at] == 'E') {
+    at += 1
+    if at < text.len and (text[at] == '+' or text[at] == '-') { at += 1 }
+    let end = digits(at)
+    if end == at { return None }
+    at = end
+  }
+  (at, at == whole)
+}
+fn json_whole(text: str, mut at: usize, low: i128, high: i128, name: str) -> i128 or str {
+  json_next(text, mut at)
+  let (end, whole) = json_number_end(text, at) ?? fail json_wants(text, mut at, "a whole number")
+  if not whole { fail json_wants(text, mut at, "a whole number") }
+  let negative = text[at] == '-'
+  var n: i128 = 0
+  for c in text[at + (if negative { 1 } else { 0 })..end].as_bytes() {
+    n = n * 10 + (c - '0') as i128
+    if n > 1 << 64 { fail json_bad(text, at, f"this number does not fit in {name}") }
+  }
+  if negative { n = -n }
+  if n < low or n > high { fail json_bad(text, at, f"this number does not fit in {name}") }
+  at = end
+  n
+}
+fn json_float(text: str, mut at: usize, most: float, name: str) -> float or str {
+  json_next(text, mut at)
+  let (end, _) = json_number_end(text, at) ?? fail json_wants(text, mut at, "a number")
+  let x = text[at..end].to_float() ?? fail json_wants(text, mut at, "a number")
+  if abs(x) > most { fail json_bad(text, at, f"this number does not fit in {name}") }
+  at = end
+  x
+}
+fn json_four(text: str, at: usize) -> int? {
+  if at + 4 > text.len { return None }
+  var code = 0
+  for c in text.as_bytes()[at..at + 4] {
+    let digit = if c.is_digit() { c - '0' } else if c >= 'a' and c <= 'f' { c - 'a' + 10 } else if c >= 'A' and c <= 'F' { c - 'A' + 10 } else { return None }
+    code = code * 16 + digit as int
+  }
+  code
+}
+fn json_text(text: str, mut at: usize) -> str or str {
+  if json_next(text, mut at) != '"' { fail json_wants(text, mut at, "a text in \"...\"") }
+  at += 1
+  var out = ""
+  var from = at
+  while true {
+    if at >= text.len { fail json_bad(text, at, "a text has no '\"' at its end") }
+    let c = text[at]
+    if c == '"' { break }
+    if c < 32 { fail json_bad(text, at, "a text in JSON stays on one line: write \\n") }
+    at += 1
+    if c != '\\' { continue }
+    out.push_str(text[from..at - 1])
+    let sign = if at < text.len { text[at] } else { 0 }
+    at += 1
+    if sign == 'n' { out += '\n' }
+    else if sign == 't' { out += '\t' }
+    else if sign == 'r' { out += '\r' }
+    else if sign == 'b' { push_code(mut out, 8) }
+    else if sign == 'f' { push_code(mut out, 12) }
+    else if sign == '"' or sign == '\\' or sign == '/' { out += sign }
+    else {
+      let bad = json_bad(text, at - 2, "there is no such sign in a text")
+      if sign != 'u' { fail bad }
+      var code = json_four(text, at) ?? fail bad
+      at += 4
+      if code >= 0xD800 and code < 0xDC00 and at + 1 < text.len and text[at] == '\\' and text[at + 1] == 'u' {
+        let low = json_four(text, at + 2) ?? fail bad
+        if low < 0xDC00 or low > 0xDFFF { fail bad }
+        code = 0x10000 + (code - 0xD800) * 1024 + low - 0xDC00
+        at += 6
+      }
+      if code >= 0xD800 and code < 0xE000 { fail bad }
+      push_code(mut out, code)
+    }
+    from = at
+  }
+  out.push_str(text[from..at])
+  at += 1
+  out
+}
+fn json_end(text: str, mut at: usize) or str {
+  if json_next(text, mut at) != 0 or at < text.len { fail json_wants(text, mut at, "the end") }
+}
+fn json_any(text: str, mut at: usize, deep: int) -> Json or str {
+  let c = json_next(text, mut at)
+  if c == '{' {
+    json_open(text, mut at, deep, '{', "")?
+    var found: Map[str, Json] = {}
+    var first = true
+    while json_more(text, mut at, mut first, '}')? {
+      let key = json_key(text, mut at)?
+      if key in found { fail json_bad(text, at, f"'{key}' stands here twice") }
+      found[key] = json_any(text, mut at, deep + 1)?
+    }
+    return Json.Object(found)
+  }
+  if c == '[' {
+    json_open(text, mut at, deep, '[', "")?
+    var items: [Json] = []
+    var first = true
+    while json_more(text, mut at, mut first, ']')? { items.push(json_any(text, mut at, deep + 1)?) }
+    return Json.List(items)
+  }
+  if c == '"' { return Json.Text(json_text(text, mut at)?) }
+  if json_word(text, mut at, "null") { return Json.Null }
+  if json_word(text, mut at, "true") { return Json.Bool(true) }
+  if json_word(text, mut at, "false") { return Json.Bool(false) }
+  let (end, whole) = json_number_end(text, at) ?? fail json_wants(text, mut at, "a value")
+  if whole {
+    if let n = text[at..end].to_int() {
+      at = end
+      return Json.Int(n)
+    }
+  }
+  Json.Float(json_float(text, mut at, 1.7976931348623157e308, "float")?)
+}
+fn json_quote(text: str, mut out: str) {
+  out += '"'
+  var from: usize = 0
+  for i, c in text {
+    if c >= 32 and c != '"' and c != '\\' { continue }
+    out.push_str(text[from..i])
+    from = i + 1
+    if c == '"' or c == '\\' {
+      out += '\\'
+      out += c
+    } else if c == '\n' { out += "\\n" } else if c == '\t' { out += "\\t" } else if c == '\r' { out += "\\r" } else { out += f"\\u{c:04x}" }
+  }
+  out.push_str(text[from..])
+  out += '"'
+}
+// The same with every item on a line of its own.
+fn json_pretty(text: str) -> str {
+  var out = ""
+  var deep = 0
+  var inside = false
+  for i, c in text {
+    if inside {
+      out += c
+      if c == '"' {
+        var back = i
+        while text[back - 1] == '\\' { back -= 1 }
+        inside = (i - back) % 2 == 1
+      }
+      continue
+    }
+    let opens = c == '{' or c == '['
+    let closes = c == '}' or c == ']'
+    let empty = opens and (text[i + 1] == '}' or text[i + 1] == ']') or closes and (text[i - 1] == '{' or text[i - 1] == '[')
+    if closes and not empty {
+      deep -= 1
+      out += "\n" + "  ".repeat(deep as usize)
+    }
+    out += c
+    if c == '"' { inside = true }
+    if c == ':' { out += ' ' }
+    if opens and not empty { deep += 1 }
+    if c == ',' or opens and not empty { out += "\n" + "  ".repeat(deep as usize) }
+  }
+  out
+}

@@ -1,0 +1,117 @@
+// 10.970777858558044 10.662832085453205 10.809273121437233
+// 5.810755142524978
+// 8.809967765879122 1.0048505285222142 7.615003074828746
+// 17526.83190694241 [3556.1343908382546, 2738.9327306142786, 5207.281562632972, 6024.483222856905] 27.153272852387992
+// 1.99993896484375 140
+// 1.999969482421875 210
+// 2 -14
+// 2.000030517578125 350
+// 2.00006103515625 420
+// 2.000091552734375 490
+// 3003 3015 3047 3060 3129
+// 28966.9287109375
+// 50 1895.729028057356
+struct Cell { v: float, w: int }
+
+@gpu
+fn blur(from: [float], mut to: [float]) {
+  let n = from.len
+  parallel for i in 0..n {
+    let l = if i == 0 { from[n - 1] } else { from[i - 1] }
+    let r = if i + 1 == n { from[0] } else { from[i + 1] }
+    to[i] = (l + from[i] * 2.0 + r) / 4.0
+  }
+}
+@gpu
+fn many(mut a: [float], mut b: [float], steps: int) {
+  for s in 0..steps {
+    blur(a, mut b)
+    blur(b, mut a)
+    if s == 3 { a[0] += 100.0 }
+  }
+}
+@gpu
+fn total(xs: [float], mut out: [float; 4]) -> float {
+  parallel for k in 0..4 {
+    var sum = 0.0
+    for i in 0..xs.len { if i % 4 == k { sum += xs[i] } }
+    out[k] = sum
+  }
+  out[0] + out[1] + out[2] + out[3]
+}
+@gpu
+fn cells(mut cs: [Cell]) {
+  var i = 0
+  while i < 5 {
+    parallel for k in 0..cs.len {
+      cs[k].w += k as int + i
+      cs[k].v = cs[k].v * 0.5 + 1.0
+    }
+    i += 1
+  }
+  if cs.len > 2 { cs[2].w = -7 }
+  parallel for k in 0..cs.len { cs[k].w *= 2 }
+}
+@gpu
+fn part(mut xs: Slice[int], by: int) { parallel for i in 0..xs.len { xs[i] += by } }
+
+fn fresh(n: usize, step: int) -> [float] {
+  var tmp = (0..n).map(|i| (i as int * step) as float)
+  var out = (0..n).map(|_| 0.0)
+  for k in 0..3 {
+    blur(tmp, mut out)
+    blur(out, mut tmp)
+  }
+  tmp
+}
+fn main() {
+  var a = (0..1000).map(|i| if i % 10 == 0 { 10.0 } else { 0.0 })
+  var b = (0..1000).map(|_| 0.0)
+  many(mut a, mut b, 20)
+  print(a[0], a[1], b[999])
+  for step in 0..10 {
+    blur(a, mut b)
+    if step == 5 { print(b[5]) }
+    blur(b, mut a)
+  }
+  print(a[0], a[500], b[3])
+  var t: [float; 4] = [0.0; 4]
+  var last = 0.0
+  for step in 0..5 {
+    blur(a, mut b)
+    let s = total(b, mut t)
+    if s > 0.0 { last = s }
+    a[step] = last
+    var local = (0..100).map(|i| (i as int + step) as float)
+    var other = (0..100).map(|_| 0.0)
+    blur(local, mut other)
+    blur(other, mut local)
+    a[10] += local[3]
+  }
+  print(last, t, a[10])
+  var cs = (0..6).map(|i| Cell { v: i as float, w: 0 })
+  for _ in 0..3 { cells(mut cs) }
+  for c in cs { print(c.v, c.w) }
+  var xs = (0..100).map(|i| i as int)
+  for k in 0..4 {
+    let (low, high) = split_at(mut xs, 15)
+    part(mut low, 1)
+    part(mut high, 10)
+    part(mut xs, 1000)
+    if k == 2 { break }
+  }
+  print(xs[0], xs[12], xs[17], xs[30], xs[99])
+  var sum = 0.0
+  for k in 0..20 {
+    let f = fresh(200 + k * 3, k as int)
+    sum += f[7] + f[f.len - 1]
+  }
+  print(sum)
+  var it = 0
+  while a[3] > 1.0 and it < 50 {
+    blur(a, mut b)
+    blur(b, mut a)
+    it += 1
+  }
+  print(it, a[3])
+}

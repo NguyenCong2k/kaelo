@@ -1,0 +1,28 @@
+// Strong v0.3 contract: names the return value `out`, separates the spec block,
+// and states an explicit witness `exists i ... old(data)[i].abs() == out`.
+// Contract state: runtime-verified in verify mode; release = runtime-verified + assumed-erased.
+@export_c
+fn normalize(mut data: Slice[float]) -> float
+  require data.len > 0
+  require forall x in data: x.is_finite()
+  ensure forall i in 0..data.len: old(data)[i].abs() <= result
+  ensure result >= 0.0
+  ensure exists i in 0..data.len: old(data)[i].abs() == result
+  ensure result == 0.0 or forall i in 0..data.len: data[i] == old(data)[i] / result
+  ensure result != 0.0 or forall i in 0..data.len: data[i] == old(data)[i]
+{
+  var max_abs: float = 0.0
+  for i in 0..data.len {
+    let a: float = data[i].abs()
+    if a > max_abs {
+      max_abs = a
+    }
+  }
+  if max_abs == 0.0 {
+    return 0.0
+  }
+  for i in 0..data.len {
+    data[i] = data[i] / max_abs
+  }
+  return max_abs
+}

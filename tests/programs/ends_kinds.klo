@@ -1,0 +1,110 @@
+// 4
+// 9
+// bbb aa
+// close bbb
+// close r3
+// close r2
+// close pos
+// body
+// defer 8
+// close deferred
+// close i0
+// close i1
+// close i2
+// close i3
+// -7
+// 2
+// has 3
+// close n2
+// close n1
+// ["n1", "n2"]
+// close eq
+// close eq
+// true
+// got 3
+// end
+// close res
+// close opt
+// close w
+// close q
+// close neg
+// close aa
+// close r1
+// sq 3
+// sq 2
+// node 1
+// node 2
+// node 3
+// guard s ["a", "b"]
+// guard 5 [1, 2]
+struct File {
+  name: str, fd: int
+  mut fn drop() { print("close", self.name) }
+  fn read() -> int { self.fd * 2 }
+}
+fn open(name: str) -> File { File { name, fd: name.len as int } }
+struct Guard[T] {
+  what: T, list: [T]
+  mut fn drop() {
+    print("guard", self.what, self.list)
+    self.list.clear()
+  }
+}
+struct Node {
+  v: int, next: Node?
+  mut fn drop() { print("node", self.v) }
+}
+interface Shape { fn area() -> int }
+struct Sq: Shape {
+  s: int
+  fn area() -> int { self.s * self.s }
+  mut fn drop() { print("sq", self.s) }
+}
+fn swap2(mut a: File, mut b: File) { swap(mut a, mut b) }
+fn pick(n: int) -> File { if n > 0 { open("pos") } else { open("neg") } }
+fn chain(mut f: File, n: int) {
+  if n > 0 {
+    f = open(f"r{n}")
+    chain(mut f, n - 1)
+  }
+}
+fn use_defer() {
+  let f = open("deferred")
+  defer { print("defer", f.fd) }
+  print("body")
+}
+fn lots() -> int or str {
+  for i in 0..5 {
+    let f = open(f"i{i}")
+    if i == 1 { continue }
+    if i == 3 { fail "x" }
+    if f.fd == 100 { break }
+  }
+  1
+}
+fn main() {
+  let g = Guard { what: 5, list: [1, 2] }
+  let g2 = Guard { what: "s", list: ["a", "b"] }
+  let list = Node { v: 1, next: Node { v: 2, next: Node { v: 3, next: None } } }
+  let shapes: [Shape] = [Sq { s: 2 }, Sq { s: 3 }]
+  for s in shapes { print(s.area()) }
+  var a = open("aa")
+  var b = open("bbb")
+  swap2(mut a, mut b)
+  print(a.name, b.name)
+  chain(mut a, 3)
+  pick(1)
+  let n = pick(0)
+  use_defer()
+  print(lots() ?? -7)
+  let fs2 = [open("q"), open("w")]
+  print(fs2.len)
+  let o: File? = open("opt")
+  if let f = o { print("has", f.fd) }
+  let names = [open("n1"), open("n2")].map(|f| f.name)
+  print(names)
+  print(open("eq") == open("eq"))
+  let r: File or str = open("res")
+  match r { f => print("got", f.fd), fail e => print(e) }
+  print("end")
+}

@@ -1,0 +1,28 @@
+// [7, 10, 15, 22]
+
+struct Matrix {
+  rows: usize, cols: usize, data: [float]
+  fn get(r: usize, c: usize) -> float { self.data[r * self.cols + c] }
+  mut fn set(r: usize, c: usize, v: float) { self.data[r * self.cols + c] = v }
+  fn mul(other: Matrix) -> Matrix {
+    var out = zeros(self.rows, other.cols)
+    for i in 0..self.rows {
+      for j in 0..other.cols {
+        var s = 0.0
+        for k in 0..self.cols { s += self.get(i, k) * other.get(k, j) }
+        out.set(i, j, s)
+      }
+    }
+    out
+  }
+}
+fn zeros(rows: usize, cols: usize) -> Matrix { Matrix { rows, cols, data: [0.0; rows * cols] } }
+fn main() {
+  var a = zeros(2, 2)
+  a.set(0, 0, 1.0)
+  a.set(0, 1, 2.0)
+  a.set(1, 0, 3.0)
+  a.set(1, 1, 4.0)
+  let b = a * a
+  print(b.data)
+}

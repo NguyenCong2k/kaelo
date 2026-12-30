@@ -1,0 +1,37 @@
+// balance 100
+// need 400 more
+// 1: Ann 100 [100]
+
+enum TxError { Insufficient(int), NotFound(str) }
+struct Account { id: int, owner: str, balance: int, history: [int] }
+struct Bank {
+  accounts: Map[int, Account], next: int = 1
+  mut fn open(owner: str) -> int {
+    let id = self.next
+    self.accounts[id] = Account { id, owner, balance: 0 }
+    self.next += 1
+    id
+  }
+  mut fn deposit(id: int, amount: int) -> int or TxError {
+    if not self.accounts.contains(id) { fail TxError.NotFound(f"account {id}") }
+    self.accounts[id].balance += amount
+    self.accounts[id].history.push(amount)
+    self.accounts[id].balance
+  }
+  mut fn withdraw(id: int, amount: int) -> int or TxError {
+    let have = self.accounts[id].balance
+    if have < amount { fail TxError.Insufficient(amount - have) }
+    self.deposit(id, -amount)
+  }
+}
+fn main() {
+  var bank = Bank {}
+  let a = bank.open("Ann")
+  match bank.deposit(a, 100) { b => print(f"balance {b}"), fail _ => print("error") }
+  match bank.withdraw(a, 500) {
+    _ => print("ok"),
+    fail TxError.Insufficient(n) => print(f"need {n} more"),
+    fail TxError.NotFound(who) => print(f"no {who}"),
+  }
+  for (id, acc) in bank.accounts { print(f"{id}: {acc.owner} {acc.balance} {acc.history}") }
+}

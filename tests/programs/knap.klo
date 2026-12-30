@@ -1,0 +1,8 @@
+// 35
+
+fn best(w: [int], v: [int], cap: int) -> int {
+  var dp = [0; cap + 1]
+  for i in 0..w.len { for c in (w[i]..=cap).rev() { dp[c] = max(dp[c], dp[c - w[i]] + v[i]) } }
+  dp[cap]
+}
+fn main() { print(best([1, 3, 4], [15, 20, 30], 4)) }

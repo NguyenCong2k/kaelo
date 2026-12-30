@@ -1,0 +1,41 @@
+const DIRS = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+const WORDS_ = [("one", 1), ("three", 3)]
+enum Token { Num(int), Plus, Word(str) }
+enum Shape { Dot, Box(int) }
+enum Tree[T] { Leaf, Item(T) }
+fn val(t: Token) -> int { match t { Num(n) => n, Plus => 100, Word(w) => w.len } }
+fn show[T](x: T) { print(f"{x}") }
+struct St[T] {
+  items: [T]
+  fn dump() { print(self.items.len) }
+}
+fn t0() -> int {
+  var s = 0
+  for (dr, dc) in DIRS { s = s * 10 + dr * 2 + dc + 3 }
+  for (w, n) in WORDS_ { s += w.len as int * n }
+  s + DIRS[1].0
+}
+// = 113
+fn t1() -> int {
+  var v: [Token] = []
+  v.push(Num(5))
+  v.push(Plus)
+  v.push(Word("abc"))
+  let d = Dot
+  let b = Box(4)
+  var s = 0
+  for t in v { s += val(t) }
+  s + val(Num(1)) + (match b { Box(n) => n, Dot => 0 })
+}
+// = 5
+fn t2() -> int {
+  let x: Tree[int] = Item(5)
+  match x { Item(n) => n, Leaf => 0 }
+}
+struct P { n: str }
+// = 2
+fn t3() -> int {
+  let n = "ab"
+  let p = P { n }
+  p.n.len
+}

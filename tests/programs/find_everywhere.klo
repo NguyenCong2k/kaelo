@@ -1,0 +1,57 @@
+// 382 0
+// None None 50000 0
+// 0 50 20002 1
+// 0 2 2 0 None 3 0
+
+fn plain(text: str, wanted: str, last: bool) -> usize? {
+  var at: usize? = None
+  for i in 0..text.len + 1 {
+    if text[i..].starts_with(wanted) {
+      if not last { return i }
+      at = i
+    }
+  }
+  at
+}
+fn letters(seed: int, long: int) -> str {
+  var text = ""
+  for i in 0..long { text += if (seed >> i) & 1 == 1 { "a" } else { "b" } }
+  text
+}
+
+fn main() {
+  var (looks, wrong) = (0, 0)
+  for long in 1..=3 {
+    for seed in 0..1 << long {
+      let piece = letters(seed, long)
+      for part in [piece, piece.repeat(5), "a".repeat(30) + piece, piece + "b".repeat(30), piece.repeat(4) + "a" + piece.repeat(4)] {
+        // nearly the wanted text, again and again, and then the text itself, between more of the same
+        let near = part[..part.len - 1].to_string()
+        for text in [near.repeat(9) + part + near.repeat(9), near.repeat(20), part + near.repeat(40), near.repeat(40) + part, near.repeat(20) + part + near.repeat(20)] {
+          looks += 1
+          wrong += (text.find(part) != plain(text, part, false)) as int + (text.find_last(part) != plain(text, part, true)) as int
+        }
+      }
+    }
+  }
+  // wrong only in the middle, at every place
+  for same in ["a", "ab"] {
+    let row = same.repeat(20)
+    for seed in [0, 9, 21, 31] {
+      let part = row + letters(seed, 5) + row
+      for text in [row.repeat(6), row.repeat(6) + part + row.repeat(6), part + row.repeat(6), row.repeat(6) + part] {
+        looks += 1
+        wrong += (text.find(part) != plain(text, part, false)) as int + (text.find_last(part) != plain(text, part, true)) as int
+      }
+    }
+  }
+  print(looks, wrong)
+
+  // where a plain search is slow
+  let many = "a".repeat(100000)
+  let half = "a".repeat(50000)
+  print(many.find(half + "b"), many.find_last("b" + half), (many + "b").find(half + "b"), ("b" + many).find_last("b" + half))
+  let ab = "ab".repeat(50000)
+  print(ab.count("ab".repeat(1000) + "b"), ab.count("ab".repeat(1000)), ab.replace("ab".repeat(20000), "x").len, ab.split("ba".repeat(1000) + "a").len)
+  print("".count("a"), "aaaa".count("aa"), "aaaaa".count("aa"), "abc".count(""), "".find_last("a"), "abc".find_last(""), "é".find_last("é"))
+}

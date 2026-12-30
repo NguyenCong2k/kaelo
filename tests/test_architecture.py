@@ -1,0 +1,88 @@
+"""What ARCHITECTURE.md says about the source is true: who may use whom, and which file does what."""
+import ast
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MAY_USE = {
+    "core": (),
+    "syntax": ("core",),
+    "sema": ("core", "syntax"),
+    "runtime": ("core",),
+    "interp": ("core", "syntax", "sema"),
+    "codegen": ("core", "syntax", "sema", "runtime"),
+    "extensions": ("core", "syntax", "sema", "codegen"),
+    "tools": ("core", "syntax", "sema", "runtime", "interp", "codegen", "extensions"),
+    "python": (),
+}
+
+
+def sources(*folders):
+    return [f for folder in folders for f in sorted((ROOT / folder).rglob("*.py"))]
+
+
+def imports(tree):
+    """(the line, the module, the names it takes, does it stand at the top of the file?)"""
+    top = set(map(id, tree.body))
+    for x in ast.walk(tree):
+        if isinstance(x, ast.ImportFrom) and not x.level:
+            yield x.lineno, x.module, [a.asname or a.name for a in x.names], id(x) in top
+        elif isinstance(x, ast.Import):
+            for a in x.names:
+                yield x.lineno, a.name, [(a.asname or a.name).split(".")[0]], id(x) in top
+
+
+class Architecture(unittest.TestCase):
+    def test_layers(self):
+        for folder, others in MAY_USE.items():
+            for file in sources(folder):
+                for line, module, _, _ in imports(ast.parse(file.read_text(encoding="utf-8"))):
+                    layer = module.split(".")[0]
+                    if layer in MAY_USE and layer != folder:
+                        self.assertIn(layer, others, f"{file.relative_to(ROOT)}:{line}: {folder}/ must not use {layer}/")
+
+    def test_the_core_knows_no_extension(self):
+        names = [f.parent.name for f in (ROOT / "extensions").glob("*/plugin.py")]
+        self.assertGreaterEqual(len(names), 2)
+        for file in sources("core", "syntax", "sema", "interp", "codegen", "tools"):
+            text = file.read_text(encoding="utf-8")
+            for name in names:
+                self.assertNotIn(name, text, f"{file.relative_to(ROOT)} names the extension {name}")
+
+    def test_checking_needs_neither_interpreter_nor_llvm(self):
+        """Nor does it load them: an editor and an AI ask all the time."""
+        seen, todo = set(), ["tools.cli", "tools.front"]
+        while todo:
+            name = todo.pop()
+            file = next((f for f in (ROOT / (name.replace(".", "/") + ".py"), ROOT / name.replace(".", "/") / "__init__.py") if f.is_file()), None)
+            if name in seen or file is None:
+                continue
+            seen.add(name)
+            for _, module, names, top in imports(ast.parse(file.read_text(encoding="utf-8"))):
+                if top:
+                    todo += [module, *(f"{module}.{n}" for n in names)]
+        self.assertFalse([n for n in seen if n.split(".")[0] in ("interp", "codegen", "runtime")])
+
+    def test_nothing_is_imported_in_vain(self):
+        for file in sources(*MAY_USE, "tests", "bench", "editors"):
+            if file.name == "__init__.py":
+                continue
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+            used = {x.id for x in ast.walk(tree) if isinstance(x, ast.Name)}
+            used |= {word for x in ast.walk(tree) if isinstance(x, ast.Constant) and isinstance(x.value, str) for word in re.findall(r"\w+", x.value)}  # types in quotes
+            for line, module, names, top in imports(tree):
+                if top and module != "__future__":
+                    self.assertFalse(set(names) - used, f"{file.relative_to(ROOT)}:{line}: nobody uses this")
+
+    def test_the_map_is_complete(self):
+        text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        there = {f.name for f in ROOT.rglob("*") if f.is_file() and ".kaelo-cache" not in f.parts and ".git" not in f.parts}
+        named = set(re.findall(r"`(?:[\w/]+/)?(\w+\.(?:py|c|cpp|klo|js|json|md))`", text))
+        self.assertFalse(named - there, "ARCHITECTURE.md names files that are not there")
+        ours = {f.name for f in (*sources("core", "syntax", "sema", "interp", "codegen", "tools"), *(ROOT / "runtime").glob("*.c*"), *(ROOT / "std").glob("*.klo"))} - {"__init__.py"}
+        self.assertFalse(ours - named, "ARCHITECTURE.md does not say what these are for")
+
+
+if __name__ == "__main__":
+    unittest.main()

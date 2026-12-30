@@ -1,0 +1,39 @@
+struct Folder { name: str, main: File?, n: int }
+struct File { size: int, inside: Folder? }
+enum Json { Null, Num(int), Pair(Json, Json), Obj(Member) }
+struct Member { key: str, value: Json }
+fn depth(f: Folder) -> int { match f.main { x => x.size + (match x.inside { d => depth(d), None => 0 }), None => f.n } }
+// = 132
+fn t1() -> int {
+  let f = Folder { name: "a", n: 0, main: File { size: 5, inside: Folder { name: "b", n: 7, main: None } } }
+  let g = f
+  depth(f) * 10 + depth(g)
+}
+fn total(j: Json) -> int { match j { Null => 0, Num(n) => n, Pair(a, b) => total(a) + total(b), Obj(m) => total(m.value) + m.key.len as int } }
+// = 10
+fn t2() -> int { total(Pair(Num(3), Obj(Member { key: "abc", value: Pair(Null, Num(4)) }))) }
+// = 22
+fn t3() -> int {
+  let s = "hello"
+  var prev = (0..s.len + 1).to_list()
+  var cur = [prev[1] + 1]
+  prev = cur
+  prev[0] as int + (0..s.len).map(|i| i * 2).sum() as int
+}
+// = 60
+fn t4() -> int {
+  let v = [10, 20, 30]
+  (0..v.len).filter(|i| v[i] > 10).map(|i| v[i]).sum() + (0..5).sum() + (1..4).map(|i| i - 2).sum()
+}
+// = 6
+fn t5() -> int {
+  let w: [i32] = (0..4).map(|i| i as i32)
+  w.sum() as int
+}
+// = 96
+fn t6() -> int {
+  var s = 0
+  for x in (0..6).filter(|i| i % 2 == 1) { s += x }
+  let r = 1..=3
+  s * 10 + r.sum()
+}

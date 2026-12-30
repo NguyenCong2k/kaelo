@@ -1,0 +1,23 @@
+// Rex barks; Tom makes a sound
+// Animal of 2: ["Rex", "Tom"]
+
+interface Animal {
+  fn name() -> str
+  fn speak() -> str
+}
+struct Dog: Animal {
+  called: str
+  fn name() -> str { self.called }
+  fn speak() -> str { f"{self.called} barks" }
+}
+struct Cat: Animal {
+  called: str
+  fn name() -> str { self.called }
+  fn speak() -> str { f"{self.called} makes a sound" }
+}
+fn all(animals: [Animal]) -> str { animals.map(|a| a.speak()).join("; ") }
+fn main() {
+  let animals: [Animal] = [Dog { called: "Rex" }, Cat { called: "Tom" }]
+  print(all(animals))
+  print(f"Animal of {animals.len}: {animals.map(|a| a.name())}")
+}

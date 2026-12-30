@@ -1,0 +1,95 @@
+"""kaelo check: every mistake that can be found without running the program."""
+from __future__ import annotations
+
+from functools import partial
+
+from core.tree import replace
+from sema.types.holes import holes_of
+from sema.owners.ownership import whole_copies
+from tools.front import Front
+from tools.prove import Bodiless, Prover
+from tools.report import Refused, print_diagnostic, print_json
+
+
+def examined(file, project=None, include_dirs=(), copies=False, remember=True, **extensions) -> dict:
+    """Everything there is to say about a file whose checks have all passed; `kaelo check --json` prints it as it is."""
+    checked = Front(file, project, include_dirs).read(remember=remember and not copies, **extensions)
+    own = checked.own_functions()
+    prover = Prover(checked.typed)
+    again = partial(examined, file, project, include_dirs, copies, remember=False, **extensions)
+    try:
+        promises = {n: prover.promises(n) for n, _ in own}
+    except Bodiless:
+        return again()
+    doubts = any(not p.proven for found in promises.values() for part in found for p in part)
+    holes = holes_of(checked.typed, checked.program)
+    if (doubts or holes) and any(tf.before for tf in checked.typed.functions.values()):
+        return again()  # what there is to say about them needs every body
+    if checked.memory:
+        checked.memory.keep(checked.typed, prover, not doubts and not holes)
+    if doubts:
+        from tools.refute import refuted  # brings the interpreter
+        wrong = refuted(checked.typed, checked.program.span.file, prover, [n for n, _ in own])
+    else:
+        wrong = {}
+    broken = any(f.certain for found in wrong.values() for _, f in found)
+
+    def told(name, promise):
+        """The promise, and a call that breaks it if one was found."""
+        f = next((f for p, f in wrong.get(name, ()) if p is promise), None)
+        return {**promise._asdict(), "wrong_for": f and {"call": f.call, "problem": f.problem}}
+    return {"ok": not broken and not holes, "broken": broken, "file": checked.path, "holes": holes, "functions": [
+        {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
+         "require": list(tf.requires), "ensure": [told(n, p) for p in promises[n][0]], "calls": [told(n, p) for p in promises[n][1]]} for n, tf in own],
+        "extensions": {"active": [e.name for e in checked.active], "hook_trace": checked.context.hook_trace},
+        "diagnostics": whole_copies(checked.typed) if copies else []}
+
+
+def remarks(found):
+    """(line, what `check` says about it, "wrong" or "open" or "proven") for each promise and each `???`."""
+    for f in found["functions"]:
+        for p in (*f["ensure"], *(p for p in f["calls"] if not p["proven"])):
+            bad = p["wrong_for"]
+            if p in f["calls"]:  # who calls `f` may keep it from ever happening, so this is a doubt and no mistake
+                yield p["line"], f"not proven for this call: {p['text']}" + (f"; {bad['call']} {bad['problem']}" if bad else ""), "open"
+            elif bad:
+                yield p["line"], f"wrong for {bad['call']}: {bad['problem']}", "wrong"
+            elif p["proven"]:
+                yield p["line"], f"proven, whenever the function ends: ensure {p['text']}", "proven"
+            else:
+                yield p["line"], f"not proven, so 'kaelo test' tries many inputs: ensure {p['text']}", "open"
+    for h in found["holes"]:
+        yield h["line"], hole_text(h), "open"
+
+
+def check(ns, remember=True) -> int:
+    found = examined(ns.file, ns.project_path, ns.include_dirs, bool(ns.copies), remember, enable=ns.enable_exts, disable=ns.disable_exts)
+    copies, holes, path = found["diagnostics"], found["holes"], found["file"]
+    if copies and ns.copies == "refuse":
+        raise Refused(replace(d, severity="error") for d in copies)
+    if ns.json_mode:
+        print_json({**found, "diagnostics": [d.to_dict() for d in copies]})
+        return int(not found["ok"])
+    for d in copies:
+        print_diagnostic(d)
+    for line, says, _ in remarks(found):
+        print(f"{path}:{line}: {says}")
+    if ns.copies:
+        print(f"{path}: {len(copies)} copies")
+    elif holes and not found["broken"]:
+        print(f"{path}: {len(holes)} parts are not written yet" if len(holes) > 1 else f"{path}: one part is not written yet")
+    else:
+        print(f"{path}: " + ("a promise does not hold" if found["broken"] else f"no mistakes ({len(found['functions'])} functions)"))
+    return int(not found["ok"])
+
+
+def hole_text(h) -> str:
+    """One `???`: what it has to be, and what there is to make it of."""
+    lines = ["'???' has to be " + ("something that nothing here says yet; a type would: 'let x: T = ???'" if h["wants"] is None else
+                                  "what happens here" if h["wants"] == "nothing" else h["wants"])]
+    if h["names"]:
+        lines.append("there is " + ", ".join(f"{'mut ' * n['mut']}{n['name']}: {n['type']}" for n in h["names"]))
+    if h["fits"]:
+        lines.append("this fits: " + ", ".join(h["fits"]))
+    lines += [f"{word} {clause}" for word in ("require", "ensure") for clause in h[word]]
+    return "\n  ".join(lines)

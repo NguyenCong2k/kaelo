@@ -1,0 +1,53 @@
+// 2026-12-30 3 2027-01-01 2025-12-31 31 49
+// 2027-02-28 2025-12-30 2027-01-30 2024-02-29
+// [None, 2024-02-29, None, 2000-02-29, None, None, None, None, None, None]
+// [2026-12-30 14:05:09, 2026-12-30 14:05:00, None, None, None, None]
+// 2026-12-30 23:59:50 2026-12-31 00:00:05 2026-12-29 23:59:50 10 true true
+// 4 3652058
+// 1970-01-01 00:00:00 [  2026-12-30] 30/12/2026
+// {"what":"meet","day":"2026-12-30","at":"2026-12-30 08:05:00"}
+// true Task { what: "meet", day: 2026-12-30, at: 2026-12-30 08:05:00 }
+// fail line 1, column 33: '30/12/2026' is not written like 2026-12-30
+// [2026-12-30, 2026-12-31] 2027-01-08
+// [1,500,000c] bad 3 [good] <Seen { n: 1 }> (5c, "a")
+// true true 19
+
+struct Task { what: str, day: Date, at: DateTime? }
+struct Money {
+  cents: int
+  fn text() -> str { f"{self.cents:,}c" }
+}
+enum Mood {
+  Good
+  Bad(int)
+  fn text() -> str { match self { Good => "good", Bad(n) => f"bad {n}" } }
+}
+struct Seen {
+  n: int
+  fn text() -> str { f"<{self}>" }
+}
+
+fn main() {
+  let d = "2026-12-30".to_date() ?? panic("no date")
+  print(d, d.weekday(), d.add_days(2), d.add_days(-364), d.days_in_month(), d.days_until(Date { year: 2027, month: 2, day: 17 }))
+  print(d.add_months(2), d.add_months(-12), d.add_months(1), Date { year: 2024, month: 1, day: 31 }.add_months(1))
+  print(["2026-02-29", "2024-02-29", "1900-02-29", "2000-02-29", "30/12/2026", "2026-13-01", "2026-1-05", "0000-01-01", "2026-12-3é", ""].map(|x| x.to_date()))
+  print(["2026-12-30 14:05:09", "2026-12-30T14:05", "2026-12-30 24:00", "2026-12-30 14:05:60", "2026-12-30é4:05", "2026-12-30"].map(|x| x.to_date_time()))
+  let t = d.at(23, 59, 50)
+  print(t, t.add_seconds(15), t.add_seconds(-86400), t.seconds_until(d.add_days(1).at(0, 0)), t.date == d, t < t.add_seconds(1))
+  print(Date { year: 1970, month: 1, day: 1 }.weekday(), Date { year: 1, month: 1, day: 1 }.days_until(Date { year: 9999, month: 12, day: 31 }))
+  print(Date { year: 1969, month: 12, day: 31 }.at(23, 59, 59).add_seconds(1), f"[{d:>12}] {d.day:02}/{d.month:02}/{d.year}")
+
+  let task = Task { what: "meet", day: d, at: d.at(8, 5) }
+  let text = json.write(task)
+  print(text)
+  let back: Task = json.read(text)
+  print(back == task, back)
+  let bad: Task or str = json.read("{\"what\": \"\", \"day\": \"30/12/2026\", \"at\": null}")
+  print(bad)
+  print([d.add_days(1), d].sorted(), [d, d.add_days(9)].max())
+  print([Money { cents: 1500000 }], Mood.Bad(3), [Good], Seen { n: 1 }, (Money { cents: 5 }, "a"))
+
+  let around = clock.date_time()
+  print(around.date.days_until(clock.today()) <= 1, clock.unix() > 1700000000, around.text().len)
+}

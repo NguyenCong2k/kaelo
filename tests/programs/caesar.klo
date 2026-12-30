@@ -1,0 +1,17 @@
+// Khoor, Zruog
+// Hello, World
+
+fn shift(text: str, k: int) -> str {
+  var out = ""
+  for c in text {
+    if c.is_lower() { out += ((c - 'a' + k) % 26 + 'a') as u8 }
+    else if c.is_upper() { out += ((c - 'A' + k) % 26 + 'A') as u8 }
+    else { out += c }
+  }
+  out
+}
+fn main() {
+  let e = shift("Hello, World", 3)
+  print(e)
+  print(shift(e, 23))
+}

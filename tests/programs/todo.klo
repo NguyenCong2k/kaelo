@@ -1,0 +1,47 @@
+// done
+// there is no task 'sleep'
+// 1. wash up    Done nobody yet
+// 2. learn      Todo Ann
+// 1 left
+
+enum Status { Todo, Doing, Done }
+
+struct Task {
+  title: str
+  status: Status = Todo
+  owner: str?
+}
+
+struct Board {
+  tasks: [Task]
+
+  mut fn add(title: str, owner: str? = None) {
+    self.tasks.push(Task { title, owner })
+  }
+
+  mut fn finish(title: str) or str {
+    for mut t in self.tasks {
+      if t.title == title {
+        t.status = Done
+        return
+      }
+    }
+    fail f"there is no task '{title}'"
+  }
+
+  fn left() -> int { self.tasks.count(|t| t.status != Done) }
+}
+
+fn main() {
+  var b = Board {}
+  b.add("wash up")
+  b.add("learn", owner: "Ann")
+  for title in ["wash up", "sleep"] {
+    match b.finish(title) {
+      _ => print("done")
+      fail why => print(why)
+    }
+  }
+  for i, t in b.tasks { print(f"{i + 1}. {t.title:<10} {t.status} {t.owner ?? "nobody yet"}") }
+  print(f"{b.left()} left")
+}

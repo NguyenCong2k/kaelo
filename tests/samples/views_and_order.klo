@@ -1,0 +1,74 @@
+struct P {
+  name: str, tags: [str]
+  fn first() -> str { self.name.as_str() }
+  fn all() -> [str] { self.tags }
+}
+fn make(n: int) -> P { P { name: f"  ab{n} ", tags: ["x", f"yy{n}"] } }
+// = 3
+fn t1() -> int {
+  let part = "con.txt"
+  let stem = part.split(".")[0].trim().upper()
+  stem.len as int
+}
+// = 7
+fn t2() -> int { make(1).first().trim().len as int + make(22).tags[1].trim().upper().len as int }
+// = 32
+fn t3() -> int {
+  let x = f"  {7}77 ".trim()
+  let n = if x.len > 2 {
+    let q = f"{x}!"
+    q[0..2]
+  } else { "zz" }
+  x.len as int * 10 + n.len as int
+}
+// = 7
+fn t4() -> int {
+  let b = f"abc{1}".as_bytes()
+  var m = {"a": [" x "]}
+  b.len as int + m[f"{"a"}"][0].trim().len as int + make(3).all().len as int
+}
+struct Q { s: str, f: fn(str) -> int }
+enum W { A(str), B }
+fn size(s: str) -> int { s.len as int }
+fn pick(a: str, b: str) -> str { if a.len > b.len { a } else { b } }
+fn opt(a: str) -> str? { if a.len > 1 { a } else { None } }
+// = 12
+fn t5() -> int {
+  let x = f"abc{1}"
+  let p = pick(x, "zz")
+  let q = Q { s: p, f: size }
+  let g = q.f
+  g(q.s) + (opt(p) ?? panic("none")).len as int + (match A(p) { A(s) => s.len as int, B => 0 })
+}
+// = 111
+fn t6() -> int {
+  let v = [1, 2]
+  let s = f"b{1}"
+  var n = 0
+  if (v.len, s) < (3, "a") { n += 1 }
+  if (0, "a") < (v.len, s) { n += 10 }
+  let t = (v.len, 5)
+  if (2, 5) == t { n += 100 }
+  n
+}
+fn head(a: Slice[int], own: bool) -> int {
+  let s = if own {
+    var local: [int] = []
+    local.push(10)
+    let alias = local.as_slice()
+    alias
+  } else { a }
+  s[0]
+}
+fn word(own: bool) -> int {
+  let r = if own {
+    let s = f"{12}345"
+    s.as_str()
+  } else { "a" }
+  r.len as int
+}
+// = 1034
+fn t7() -> int {
+  let v = [3]
+  head(v, true) * 100 + head(v, false) * 10 + word(true) - word(false)
+}

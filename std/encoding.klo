@@ -1,0 +1,54 @@
+// Bytes as text: hex and base64.
+
+pub fn list_to_hex(bytes: Slice[u8]) -> str {
+  var out = ""
+  for c in bytes { out += f"{c:02x}" }
+  out
+}
+pub fn text_from_hex(text: str) -> [u8]? {
+  if text.len % 2 == 1 { return None }
+  var out: [u8] = []
+  for i in (0..text.len).step_by(2) {
+    let (high, low) = (hex_digit(text[i])?, hex_digit(text[i + 1])?)
+    out.push(high * 16 + low)
+  }
+  out
+}
+fn hex_digit(c: u8) -> u8? {
+  if c.is_digit() { c - '0' } else if c >= 'a' and c <= 'f' { c - 'a' + 10 } else if c >= 'A' and c <= 'F' { c - 'A' + 10 } else { None }
+}
+pub fn list_to_base64(bytes: Slice[u8]) -> str {
+  let signs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  var out = ""
+  for i in (0..bytes.len).step_by(3) {
+    let left = bytes.len - i
+    var word = bytes[i] as int << 16
+    if left > 1 { word |= bytes[i + 1] as int << 8 }
+    if left > 2 { word |= bytes[i + 2] as int }
+    out += signs[((word >> 18) & 63) as usize]
+    out += signs[((word >> 12) & 63) as usize]
+    out += if left > 1 { signs[((word >> 6) & 63) as usize] } else { '=' }
+    out += if left > 2 { signs[(word & 63) as usize] } else { '=' }
+  }
+  out
+}
+// None unless this is what `to_base64` gives for some bytes; '-' and '_', and no '=' at the end, are taken too.
+pub fn text_from_base64(text: str) -> [u8]? {
+  var end = text.len
+  if end % 4 == 0 { while end + 2 > text.len and end > 0 and text[end - 1] == '=' { end -= 1 } }
+  if end % 4 == 1 { return None }
+  var out: [u8] = []
+  var word = 0
+  var bits = 0
+  for c in text.as_bytes()[..end] {
+    let six = if c.is_upper() { c - 'A' } else if c.is_lower() { c - 'a' + 26 } else if c.is_digit() { c - '0' + 52 } else if c == '+' or c == '-' { 62 } else if c == '/' or c == '_' { 63 } else { return None }
+    word = (word << 6 | six as int) & 0xFFFF
+    bits += 6
+    if bits >= 8 {
+      bits -= 8
+      out.push((word >> bits & 255) as u8)
+    }
+  }
+  if word & ((1 << bits) - 1) != 0 { return None }
+  out
+}

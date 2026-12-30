@@ -1,0 +1,31 @@
+// 1
+// None 3 ["a", "c"]
+
+struct Cache {
+  cap: usize, data: Map[str, int], order: [str]
+  mut fn get(key: str) -> int? {
+    if key not in self.data { return None }
+    self.touch(key)
+    self.data[key]
+  }
+  mut fn put(key: str, value: int) {
+    if self.data.len == self.cap and not (key in self.data) {
+      let old = self.order.remove(0)
+      self.data.remove(old)
+    }
+    self.data[key] = value
+    self.touch(key)
+  }
+  mut fn touch(key: str) {
+    self.order = self.order.filter(|k| k != key)
+    self.order.push(key)
+  }
+}
+fn main() {
+  var c = Cache { cap: 2 }
+  c.put("a", 1)
+  c.put("b", 2)
+  print(c.get("a"))
+  c.put("c", 3)
+  print(c.get("b"), c.get("c"), c.order)
+}

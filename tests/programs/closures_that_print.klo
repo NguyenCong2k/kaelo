@@ -1,0 +1,17 @@
+// hi 1
+// hi 2
+// hi 4
+
+struct Box {
+  n: int
+  pub fn each(f: fn(int)) uses env { f(self.n) }
+}
+pub fn twice(f: fn(int)) uses fs {
+  f(1)
+  f(2)
+}
+fn main() uses io {
+  let tag = "hi"
+  twice(|n| {print(tag, n)})
+  Box { n: 4 }.each(|n| {print(tag, n)})
+}

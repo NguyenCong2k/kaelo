@@ -1,0 +1,22 @@
+// 0: Running(1)
+// 1: Running(2)
+// 2: Running(3)
+// 3: Done("after 3")
+// 4: Done("after 3")
+
+enum State { Idle, Running(int), Done(str) }
+fn step (s: State) -> State {
+  match s {
+    Idle => Running(1),
+    Running(n) if n >= 3 => Done(f"after {n}"),
+    Running(n) => Running(n + 1),
+    Done(msg) => Done(msg),
+  }
+}
+fn main() {
+  var s = Idle
+  for i in 0..5 {
+    s = step (s)
+    print(f"{i}: {s}")
+  }
+}

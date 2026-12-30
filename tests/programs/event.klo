@@ -1,0 +1,31 @@
+// true false
+// [Counter { n: 2 }, Logger { lines: ["hi", "quit"] }]
+
+interface Handler { mut fn on(e: str) -> bool }
+struct Counter: Handler {
+  n: int
+  mut fn on(e: str) -> bool {
+    self.n += 1
+    true
+  }
+}
+struct Logger: Handler {
+  lines: [str]
+  mut fn on(e: str) -> bool {
+    self.lines.push(e)
+    e != "quit"
+  }
+}
+struct Bus {
+  handlers: [Handler]
+  mut fn send(e: str) -> bool {
+    var ok = true
+    for mut h in self.handlers { if not h.on(e) { ok = false } }
+    ok
+  }
+}
+fn main() {
+  var b = Bus { handlers: [Counter { n: 0 }, Logger { lines: [] }] }
+  print(b.send("hi"), b.send("quit"))
+  print(b.handlers)
+}

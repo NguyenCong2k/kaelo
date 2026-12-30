@@ -1,0 +1,41 @@
+// 6
+// 20.566370614359172
+
+interface Shape {
+  fn area() -> float
+  mut fn scale(k: float)
+}
+struct Rect: Shape {
+  w: float, h: float
+  fn area() -> float { self.w * self.h }
+  mut fn scale(k: float) {
+    self.w *= k
+    self.h *= k
+  }
+}
+struct Circle: Shape {
+  r: float
+  fn area() -> float { math.PI * self.r * self.r }
+  mut fn scale(k: float) { self.r *= k }
+}
+fn largest_area[T: Shape](items: Slice[T]) -> float? {
+  if items.is_empty() { return None }
+  var best = items[0].area()
+  for x in items {
+    best = best.max(x.area())
+  }
+  best
+}
+fn total_area(mut shapes: [Shape]) -> float {
+  var sum = 0.0
+  for mut s in shapes {
+    s.scale(2.0)
+    sum += s.area()
+  }
+  sum
+}
+fn main() {
+  print(largest_area([Rect { w: 1, h: 2 }, Rect { w: 3, h: 2 }]))
+  var all: [Shape] = [Rect { w: 1, h: 2 }, Circle { r: 1 }]
+  print(total_area(mut all))
+}

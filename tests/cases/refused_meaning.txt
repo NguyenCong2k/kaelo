@@ -1,0 +1,1271 @@
+#uses_more refused E234
+fn t0() -> int uses clock { print("x")
+ 1 }
+
+#race_map refused E235
+fn t0() -> int { var m: Map[int, int] = {}
+ parallel for i in 0..5 { m[i] = i }
+ m.len as int }
+#race_map_add refused E235
+fn t0() -> int { var m = {0: 1, 1: 1}
+ parallel for i in 0..2 { m[i] += 1 }
+ m.len as int }
+#race_map_insert refused E235
+fn t0() -> int { var m: Map[int, int] = {}
+ parallel for i in 0..5 { m.insert(i, i) }
+ m.len as int }
+#race_set refused E235
+fn t0() -> int { var m: Set[int] = {}
+ parallel for i in 0..5 { m.insert(i) }
+ m.len as int }
+#race_map_scope refused E235
+fn t0() -> int { var m: Map[str, int] = {}
+ parallel { spawn { m["a"] = 1 } spawn { m["b"] = 2 } }
+ m.len as int }
+#race_map_field refused E235
+struct S { m: Map[int, int] }
+fn t0() -> int { var s = S {}
+ parallel for i in 0..5 { s.m[i] = i }
+ s.m.len as int }
+#race_map_read_write refused E235
+fn t0() -> int { var m = {1: 1, 2: 2}
+ var x = 0
+ parallel { spawn { m[3] = 1 } spawn { x = m[1] } }
+ x }
+#race_map_nested refused E235
+fn t0() -> int { var m: Map[int, [int]] = {}
+ parallel for i in 0..5 { m[i] = [1, 2] }
+ m.len as int }
+#race_map_struct refused E235
+struct S { t: str, n: [int] }
+fn t0() -> int { var m: Map[str, S] = {}
+ parallel for i in 0..5 { m[f"{i}"] = S { t: "a" } }
+ m.len as int }
+#race_map_in_value refused E235
+fn t0() -> int { var m = {1: [1, 2], 2: [3]}
+ parallel for i in 0..2 { m[i].push(4) }
+ m.len as int }
+#wrap_two refused E204
+enum Fail { A(str), B(str) }
+fn a() -> int or str { fail "x" }
+fn go() -> int or Fail { a()? }
+fn t0() -> int { 1 }
+#lost refused E204
+fn a() -> int or str { fail "x" }
+fn t0() -> int { a()
+ 1 }
+#lost2 refused E204
+fn a() or str { fail "x" }
+fn t0() -> int { a()
+ 1 }
+#mod refused E205
+fn t0() -> int { str.parse("1") }
+#mod2 refused E205
+fn t0() -> int { math.sqrt(4.0) as int }
+#a refused E205
+fn t0() -> int { fs.read("x")
+ 1 }
+#b refused E210
+fn t0() -> int { fs.read_file()
+ 1 }
+#c refused E205
+fn t0() -> int { clock.now() as int }
+#d refused E205
+fn t0() -> int { io.foo() }
+#e refused E205
+fn t0() -> int { rand.unit() as int }
+#race_tuple_add refused E235
+fn f(mut p: (int, int)) { parallel for i in 0..100 { p.0 += 1 } }
+fn t0() -> int { 0 }
+#race_tuple_index refused E235
+fn f(mut a: Slice[(int, int)]) { parallel for i in 0..100 { a[0].0 += 1 } }
+fn t0() -> int { 0 }
+#race_tuple_push refused E204
+fn f() { var p = ([], 0)
+ parallel for i in 0..100 { p.0.push(1) } }
+fn t0() -> int { 0 }
+#race_tuple_inout refused E235
+fn bump(mut x: int) { x += 1 }
+fn f(mut p: (int, int)) { parallel for i in 0..100 { bump(mut p.0) } }
+fn t0() -> int { 0 }
+#map_fake refused E205
+fn f(m: Map[str, FakeType]) {}
+fn t0() -> int { 0 }
+#row_vs_cell refused E235
+fn f(mut a: Slice[[int]]) { parallel for i in 0..2 { a[i].push(1)
+  a[0][i] = 5 } }
+fn t0() -> int { 0 }
+#row_read_cell refused E235
+fn f(mut a: Slice[[int]], mut out: Slice[int]) { parallel for i in 0..2 { out[i] = a[i].sum()
+  a[0][i] = 5 } }
+fn t0() -> int { 0 }
+#shifted_view_read refused E206
+fn f(mut a: Slice[int], n: usize) { let v = a.subslice(1 as usize, n)
+ parallel for i in (0 as usize)..(n - 1) as usize { a[i] = v[i] } }
+fn t0() -> int { 0 }
+#view_in_place refused E206
+fn f(mut a: Slice[int], n: usize) { parallel for i in 0..n { a.subslice(i, n)[i] = 1 } }
+fn t0() -> int { 0 }
+#same_part refused E235
+fn t0() -> int { var p = (0, 0)
+ parallel { spawn { p.0 = 11 }
+  spawn { p.0 = 22 } }
+ p.0 }
+#read_part refused E235
+fn t0() -> int { var p = (0, 0)
+ var x = 0
+ parallel { spawn { p.0 = 11 }
+  spawn { x = p.0 } }
+ x }
+#c_mut refused E203
+const L = [1, 3]
+fn t0() -> int { L.push(3)
+ 1 }
+#c_mut2 refused E213
+const L = [1, 3]
+fn t0() -> int { L[0] = 3
+ 1 }
+#c_empty refused E224
+const E = []
+fn t0() -> int { E.len as int }
+#c_cycle refused E224
+const A = [B[0]]
+const B = [A[0]]
+fn t0() -> int { A[0] }
+#bad refused E235
+fn f(mut a: [int], k: usize) {
+  parallel for i in 0..4 {
+    for mut x in a[i * k..(i + 2) * k] { x += 1 }
+  }
+}
+fn t0() -> int { 1 }
+#fuzz_13 refused E216
+struct A { x: A }
+#fuzz_14 refused E216
+struct A { b: B } struct B { a: A }
+#fuzz_16 refused E216
+enum Empty {}
+#fuzz_22 refused E205
+fn f[T](x: T) {} fn g() { f[123](1) }
+#fuzz_28 refused E217
+struct A {
+  x: i32
+  fn m() -> i32 { return 1 }
+  fn m() -> i32 { return 2 }
+}
+#fuzz_29 refused E226
+fn f(x: i32) -> i32 { return match x { 0 => 1 } }
+#fuzz_30 refused E226
+enum E { A, B } fn f(e: E) -> i32 { return match e { E.A => 1 } }
+#fuzz_31 refused E204
+fn f() -> i32 { let r = 1 let v = r? return v }
+#fuzz_32 refused E204
+fn f() { let v = 1? }
+#fuzz_36 refused E205
+fn f() { let x = a.b.c.d() }
+#fuzz_37 refused E205
+fn f() { let x = UnknownStruct { a: 1 } }
+#fuzz_39 refused E219
+fn f() { break }
+#fuzz_40 refused E219
+fn f() { continue }
+#fuzz_42 refused E219
+fn f() { parallel for i in 0..10 { return 1 } }
+#fuzz_44 refused E210
+fn f() { fs.read_file() }
+#fuzz_45 refused E205
+fn f() { let x = FsReadCap {} }
+#fuzz_46 refused E220
+@unknown_attr fn f() {}
+#fuzz_47 refused E204
+fn f() { let (a, b) = 123 }
+#labeled_for_slice_and_defer_move_soundness_2 refused E229
+struct Held { v: [int], m: Mutex[int] }
+fn sink(s: Held) -> int { let kept = s return kept.v.len as int }
+pub fn bad_defer_uaf() -> int {
+    let s = Held { v: [1, 2, 3], m: Mutex.new(0) }
+    var acc: int = 0
+    defer {
+        acc += s.v.len as int
+    }
+    let _k = sink(s)
+    return acc
+}
+#scientific_if_expr_and_compact_attrs_2 refused E211
+fn bad2(c: bool) -> i32 { let x = if c { 1 } else { 1.5 }
+ return x }
+#rejects refused E205
+struct Stack[T] {
+  items: [T]
+  fn new() -> Stack[T] { Stack {} }
+  mut fn push(x: T) { self.items.push(x) }
+}
+fn f() { var s = Stack.new()
+ print(1) }
+#rejects_2 refused E231
+fn f(v: [int]) -> Slice[int] { v.as_slice() }
+#rejects_5 refused E210
+fn f(x: float) { print("%.2f", x) }
+#rejects_6 refused E205
+fn f() { try { print(1) } }
+#rejects_7 refused E225
+fn add(mut v: [int]) { v.push(1) }
+fn f() { var v = [1]
+ add(v) }
+#rejects_8 refused E232
+fn f() { var v = [1, 2]
+ for x in v { v.clear() } }
+#borrow_boundaries refused E201
+struct Inner { v: [int] } struct State { nested: Inner, v: [int] } fn bad(mut a: [int], b: State) {} fn f(mut s: State) { bad(mut s.v, s) }
+#borrow_boundaries_2 refused E201
+struct Inner { v: [int] } struct State { nested: Inner, v: [int] } fn bad(mut a: Inner, mut b: [int]) {} fn f(mut s: State) { bad(mut s.nested, mut s.nested.v) }
+#borrow_boundaries_4 refused E216
+fn f(mut s: Slice[str], t: Slice[str]) { s.copy_from_slice(t) }
+#disjoint_2 refused E201
+struct S { a: [int], b: [int] }
+fn both(mut a: [int], mut b: [int]) { a.push(5) b.push(8) }
+fn probe() -> int {
+    var s = S {a: [], b: []}
+both(mut s.a, mut s.a) return 0 }
+#disjoint_3 refused E201
+struct S { a: [int], b: [int] }
+fn both(mut a: [int], mut b: [int]) { a.push(5) b.push(8) }
+fn probe() -> int {
+    var s = S {a: [], b: []}
+let v = s.a.as_slice() s.a.push(1) return 0 }
+#disjoint_4 refused E201
+struct S { a: [int], b: [int] }
+fn both(mut a: [int], mut b: [int]) { a.push(5) b.push(8) }
+fn probe() -> int {
+    var s = S {a: [], b: []}
+let v = s.a.as_slice() s.a.push(1) return v[0] }
+#reject_unsafe_copies refused E221
+fn f() { let t = (Arena.with_capacity(8), "") let x = t.0 }
+#reject_unsafe_copies_2 refused E216
+fn f() { var v: [str] = [] var s = v.as_mut_slice() s.fill("") }
+#reject_unsafe_copies_3 refused E216
+extern "C" { fn c(v: [int]) } fn f() {}
+#reject_unsafe_copies_4 refused E216
+extern "C" { fn c(v: str) } fn f() {}
+#fixes_4 refused E205
+fn f() -> int { let count = 1
+ return cuont }
+#fixes_5 refused E205
+fn compute() { }
+fn f() { compte() }
+#fixes_6 refused E205
+fn f() { x = 1 }
+#fixes_7 refused E213
+fn f() { let x = 1
+ x = 2 }
+#fixes_8 refused E213
+fn f(x: int) { x = 2 }
+#fixes_9 refused E211
+fn f(n: int) -> i32 { return n }
+#fixes_10 refused E204
+fn f(n: int) -> str { return "n=" + n }
+#fixes_12 refused E211
+fn f(n: int?) -> int { return n }
+#fixes_13 refused E204
+fn f() { let x = None }
+#fixes_14 refused E204
+fn f() { let x = [] }
+#fixes_15 refused E212
+fn f(n: int) -> int { if n > 0 { return 1 } }
+#nested_owners_2 refused E221
+struct S { v: [i32], m: Mutex[int] } fn f(s: S) { let v = s.m }
+#nested_owners_3 refused E229
+struct S { v: [i32], m: Mutex[int] } fn f(s: S) { let v = s let x = s.v.len }
+#nested_owners_4 refused E216
+struct S { v: [i32] } @export_c pub fn f(s: S) {}
+#if_expr_returning_slice_2 refused E213
+fn f() {
+    var a: [int] = []
+    a.push(1)
+    let b: [int] = []
+    let s = if true { a.as_mut_slice() } else { b.as_slice() }
+    s[0] = 2
+}
+
+#emit_exe_stdout_cap_and_debug_traps refused E205
+fn sneaky() { io.println_str("hi") }
+#ffi_2 refused E222
+fn f(v: [int]) { let p = v.as_ptr() }
+#ffi_3 refused E222
+extern "C" { fn call(p: RawPtr) } fn f() { call(None) }
+#ffi_4 refused E223
+fn f(p: RawPtr) { let m = Mutex[RawPtr].new(p) }
+#ffi_5 refused E223
+fn f(p: RawPtr) { parallel for i in 0..2 threads 2 { let z = p.is_null() } }
+#callbacks_closures_and_extern_c refused E230
+struct Bad { f: i32 } fn g() { let b = Bad { f: |x| x + 1 } }
+#callbacks_closures_and_extern_c_2 refused E231
+fn g() -> i32 { return |x| x + 1 }
+#b3_b4_syntax_gaps_2 refused E211
+fn f() -> int { return }
+#b3_b4_syntax_gaps_3 refused E214
+fn f(x: int) -> int { return old(x) }
+#bypass_attempts refused E232
+fn push_helper(mut v: [i32]) { v.push(99) }
+fn bad1() -> i32 {
+    var v: [i32] = []
+    v.push(1)
+    let s = v.as_slice()
+    push_helper(mut v)
+    return s[0]
+}
+#bypass_attempts_2 refused E232
+fn push_helper(mut v: [i32]) { v.push(99) }
+fn bad2() -> i32 {
+    var v: [i32] = []
+    v.push(1)
+    var sum: i32 = 0
+    for i in v {
+        push_helper(mut v)
+        sum += v[i]
+    }
+    return sum
+}
+#bypass_attempts_3 refused E232
+fn bad3() -> i32 {
+    var a = Arena.with_capacity(256)
+    let m = a.mark()
+    let s = a.alloc[i32](4)
+    a.rewind(m)
+    return s[0]
+}
+#bypass_attempts_4 refused E232
+fn rewind_helper(mut a: Arena, m: usize) { a.rewind(m) }
+fn bad4() -> i32 {
+    var a = Arena.with_capacity(256)
+    let m = a.mark()
+    let s = a.alloc[i32](4)
+    rewind_helper(mut a, m)
+    return s[0]
+}
+#bypass_attempts_5 refused E235
+struct Counter { v: int }
+fn bump(mut c: Counter) { c.v += 1 }
+fn race_helper_pfor(a: Slice[int]) -> int {
+    var c = Counter { v: 0 }
+    parallel for i in 0..a.len {
+        bump(mut c)
+    }
+    return c.v
+}
+#bypass_attempts_6 refused E235
+fn fill(mut s: Slice[int], v: int) {
+    for i in 0..s.len { s[i] = v }
+}
+fn race_overlap_scope(mut buf: Slice[int]) {
+    let s1 = buf[0..10]
+    let s2 = buf[5..15]
+    parallel {
+        spawn { fill(mut s1, 1) }
+        spawn { fill(mut s2, 2) }
+    }
+}
+#bypass_attempts_7 refused E235
+fn touch(mut s: Slice[int]) { s[0] += 1 }
+fn race_helper_scope(mut buf: Slice[int]) {
+    parallel {
+        spawn { touch(mut buf) }
+        spawn { touch(mut buf) }
+    }
+}
+#bypass_attempts_8 refused E235
+fn race_vec_push_pfor(n: usize) -> usize {
+    var v: [i32] = []
+    parallel for i in 0..n {
+        v.push(1)
+    }
+    return v.len
+}
+#match_ranges_guards_labels_and_defer refused E226
+fn f(x: i32) -> i32 { return match x { 0 => 1, 1..=5 => 2 } }
+#match_ranges_guards_labels_and_defer_2 refused E226
+fn f(b: bool) -> i32 { return match b { true => 1 } }
+#race_methods refused E235
+fn f() { var v: [i32] = [] parallel for i in 0..4 { v.resize(2, 0) } }
+#race_methods_2 refused E235
+fn f() { var v = "" parallel for i in 0..4 { v.push_byte(0) } }
+#race_methods_3 refused E235
+fn f() { var a: [i32] = [] var v = a.as_mut_slice() parallel for i in 0..4 { v.swap(0, 1) } }
+#mutex_borrow_rejected_and_unsigned_contract_2 refused E230
+fn f(a: Slice[i32]) { let m = Mutex[Slice[i32]].new(a) }
+#mutex_borrow_rejected_and_unsigned_contract_3 refused E230
+struct Bad { m: Mutex[Slice[u8]] } fn f() {}
+#block_vec_owned_index_move_allow_borrow_and_clone refused E229
+pub fn bad_move() -> int {
+    var v: [Mutex[int]] = []
+    v.push(Mutex.new(1))
+    let s = v[0]
+    return 0
+}
+#rejects_3_b refused E232
+fn f() -> int { var v = [1]
+ let s: Slice[int] = v
+ v.push(2)
+ return s[0] }
+#rejects_4_b refused E201
+fn g(a: Slice[int], mut b: [int]) { b.push(a[0]) }
+fn f() { var v = [1]
+ g(v, mut v) }
+#rejects_5_b refused E204
+fn g(mut a: int) { a = 1 }
+fn f() { var x: i32 = 1
+ g(mut x) }
+#rejects_6_b refused E213
+fn f() { let v = [1]
+ var s: Slice[int] = v
+ s[0] = 2 }
+#rejects_7_b refused E235
+fn f() { var s: str = ""
+ parallel for i in 0..4 { s += "x" } }
+#a_contract_prints_nothing refused E215
+fn shown(x: int) -> int { print(x)
+ x }
+fn f(x: int)
+  require shown(x) == x
+{ }
+#a_contract_reads_no_file refused E215
+fn f() -> int
+  ensure result == 1 or fs.read_file("a") == ""
+{ 1 }
+#a_contract_changes_no_list refused E203
+fn f(mut v: [int])
+  ensure v.pop() == 1
+{ }
+#a_contract_changes_no_struct refused E203
+struct Bag { v: [int]
+ mut fn add(x: int) -> bool { self.v.push(x)
+  true } }
+fn f(mut b: Bag)
+  ensure b.add(1)
+{ }
+#a_contract_gives_nothing_to_change refused E203
+fn more(mut x: int) -> int { x += 1
+ x }
+fn f(mut x: int)
+  require more(mut x) > 0
+{ }
+#a_contract_leaves_other_threads_alone refused E215
+fn next(c: AtomicI64) -> int { c.fetch_add(1) }
+fn f(c: AtomicI64)
+  require next(c) == 0
+{ }
+#a_contract_knows_what_it_calls refused E215
+fn f(by: fn(int) -> int, x: int) -> int
+  ensure result == by(x)
+{ by(x) }
+#a_contract_that_calls_its_own_function refused E215
+fn f(x: int) -> int
+  ensure result == f(x)
+{ x }
+#a_contract_that_comes_back_to_its_function refused E215
+fn f(x: int) -> int
+  ensure result == g(x)
+{ x }
+fn g(x: int) -> int { if x > 0 { f(x - 1) } else { x } }
+fn t0() -> int { 1 }
+#rejects_4_b_b refused E204
+fn g() -> int? { None }
+fn f() -> int or str { let x = g()?
+ x }
+#rejects_5_b_b refused E204
+fn g() -> int? { None }
+fn f() -> int { g()? }
+#rejects_6_b_b refused E204
+fn f() -> int? { let x = 1?
+ x }
+#rejects_7_b_b refused E205
+enum A { X, Y }
+enum B { X, Z }
+fn f() { let a = X }
+#rejects_8_b_b refused E226
+fn f(a: int?, b: int) -> int { match (a, b) { (x, 1) => x } }
+#rejects_9_b_b refused E213
+fn f() { let p = (1, 2)
+ p.0 = 3 }
+#rejects_10_b_b refused E225
+fn g(mut n: int) { n += 1 }
+fn f() { var n = 1
+ g(n) }
+#rejects_11 refused E210
+fn f() { print("x = {} {}", 3) }
+#rejects_13 refused E205
+struct P {
+  x: int
+  fn g() -> int { x }
+}
+#rejects_14 refused E206
+struct P { name: int }
+fn f(p: P) -> int { p.nmae }
+#rejects_15 refused E206
+fn f() -> int { [1, 2].summ() }
+#rejects_16 refused E207
+fn f(x: int) -> int { if x { 1 } else { 0 } }
+#rejects_17 refused E207
+fn f(s: str) { while s { } }
+#rejects_18 refused E210
+fn g(a: int, b: str) { }
+fn f() { g(1) }
+#rejects_23 refused E213
+const N = 1
+fn f() { N = 2 }
+#integers_2 refused E224
+const X: i32 = f()
+ fn f() -> i32 { return 0 }
+#owning_struct_self_move_3 refused E229
+        struct Bag {
+  label: str, lock: Mutex[int]
+  fn consume() -> int { let kept = self return kept.label.len as int }
+}
+        fn f(mut b: Bag) -> int { return b.consume() }
+
+#3_test_attribute_sema_validation refused E211
+@test
+fn t() -> i32 { return 1 }
+#3_test_attribute_sema_validation_2 refused E220
+@test(stops = 3)
+fn t() {}
+#3_test_attribute_sema_validation_3 refused E210
+@test(stops = "require")
+fn t(x: i32) {}
+#3_test_attribute_sema_validation_4 refused E220
+@test(fuzz = 0)
+fn t(mut rng: Rng) {}
+#3_test_attribute_sema_validation_5 refused E204
+@test(fuzz = 10)
+fn t(rng: Rng) {}
+#3_test_attribute_sema_validation_6 refused E204
+@test(fuzz = 10)
+fn t() {}
+#3_test_attribute_sema_validation_7 refused E220
+@test(stops = "", fuzz = 5)
+fn t() {}
+#if_slice_tracks_both_owners refused E232
+fn f(cond: bool) -> int {
+    var a: [int] = []
+    var b: [int] = []
+    let s = if cond { a.as_slice() } else { b.as_slice() }
+    let alias = s
+    a.push(3)
+    return alias[0]
+}
+
+#if_slice_tracks_both_owners_2 refused E232
+fn f(cond: bool) -> int {
+    var a: [int] = []
+    var b: [int] = []
+    let s = if cond { a.as_slice() } else { b.as_slice() }
+    let alias = s
+    b.push(3)
+    return alias[0]
+}
+
+#if_slice_tracks_both_owners_3 refused E201
+fn write(mut a: Slice[int], mut b: Slice[int]) { a[0] = b[0] }
+fn f(mut a: Slice[int], mut b: Slice[int], cond: bool) {
+    let s = if cond { a } else { b }
+    write(mut s, mut a)
+}
+
+#closure_return_scope_and_defer_2 refused E211
+fn f() -> int {
+    unsafe {
+        let flag = ffi.with_cstr[bool]("txt", |p| { return 1 })
+    }
+    return 0
+}
+
+#rejects_b_b refused E231
+fn f() -> (Slice[u8], int) { let s = "hello"
+ return (s.as_bytes(), 1) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_4_b_b_b refused E232
+fn f() -> int { var v: [int] = []
+ v.push(1)
+ let t = (v.as_slice(), 1)
+ v.push(2)
+ return t.0[0] }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_5_b_b_b refused E230
+struct P { a: (Slice[u8], int) }
+fn f() { }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_10_b_b_b refused E232
+fn f() -> int { var v: [int] = []
+ v.push(1)
+ return h(v.as_slice(), eatv(v)) }
+fn h(a: Slice[int], n: int) -> int { return a[0] + n }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_11_b refused E232
+fn f() -> int { var v: [int] = []
+ v.push(1)
+ return h(v.as_slice(), grow(mut v)) }
+fn h(a: Slice[int], n: int) -> int { return a[0] + n }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_12_b refused E232
+fn f() { var v: [int] = []
+ v.push(1)
+ v[0] += grow(mut v) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_13_b refused E232
+fn f() { var v: [[int]] = []
+ v.push([])
+ v[0].push(g(mut v)) }
+fn g(mut v: [[int]]) -> int { v.push([])
+ return 1 }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_15_b refused E219
+fn f() -> int { var v: [int] = []
+ v.push(1)
+ v.sort_by(|a, b| if a == b { return 5 } else { (1 as i32) })
+ return 0 }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_16_b refused E201
+fn f() { var v: [int] = []
+ v.push(1)
+ v.sort_by(|a, b| (v[0] - a) as i32) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_17_b refused E201
+fn f(mut v: Slice[int]) { let w = v
+ v.sort_by(|a, b| (w[0] - a) as i32) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_18_b refused E232
+fn f() { var v: [int] = []
+ v.push(1)
+ v.sort_by(|a, b| ev(mut v)) }
+fn ev(mut v: [int]) -> i32 { v.push(1)
+ return 0 }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_19_b refused E201
+struct W { a: [int], b: [int] }
+fn use2(a: Slice[int], mut b: [int]) { b.push(a[0]) }
+fn f(mut w: W) { use2(w.a.as_slice(), mut w.a) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_20_b refused E232
+struct W { a: [int], b: [int] }
+fn use2(a: Slice[int], mut b: [int]) { b.push(a[0]) }
+fn g(mut w: W) -> int { return 1 }
+fn f(mut w: W) { h(w.a.as_slice(), g(mut w)) }
+fn h(a: Slice[int], n: int) { }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_21_b refused E232
+struct W { a: [int], b: [int] }
+fn use2(a: Slice[int], mut b: [int]) { b.push(a[0]) }
+fn f(mut w: W) { for x in w.a { w.a.push(x) } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_22_b refused E232
+fn f() { var s = "a "
+ s.push_str(s.trim()) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_24_b refused E216
+struct B { s: str }
+fn f() { var a = Arena.new()
+ let s = a.alloc[B](1) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_25 refused E235
+fn f(mut a: Slice[int]) { parallel for i in 0..4 { for mut x in a { x += 1 } } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_26 refused E235
+fn f(mut a: Slice[int]) { parallel for i in 0..4 { var s = a[0 as usize..a.len]
+ s[0] = 5 } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_27 refused E235
+fn f(mut a: Slice[int]) { parallel for i in 0..4 { let k = if i > 1 { a[0] = 5
+ 1 } else { 2 } } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_28 refused E235
+fn f() { var a = Arena.new()
+ parallel for i in 0..4 { let s = a.alloc[int](1) } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_29 refused E235
+fn f(mut a: Slice[int]) { parallel for i in 0..4 { var s = a[i * 8..i * 8 + 9]
+ s[0] = 5 } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_30 refused E235
+fn f(mut a: Slice[int]) { parallel for i in 0..4 { var s = a[i * 8..(i + 1) * 8]
+ s[0] = a[0] } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_31 refused E201
+fn f() { let m = Mutex.new(1)
+ lock x = m { lock y = m { y = 2 } } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_32 refused E226
+fn f(o: int?) -> int { return match o { v if v > 1 => 1, None => 3 } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_33 refused E212
+fn f(n: int) -> int { match n { 1 => { return 10 }, _ => { let k = n } } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_34 refused E219
+fn g() -> int? { return None }
+fn f() -> int? { defer { let k = g()? }
+ return 1 }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_35 refused E219
+fn g() -> int? { return None }
+fn f(mut a: Slice[int]) -> int? { parallel for i in 0..a.len { a[i] = g()? }
+ return 1 }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_36 refused E211
+fn main() -> bool { return true }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_37 refused E210
+fn main(x: float) { }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#generic_struct_misses_a_field refused E204
+struct Pair[T] { a: T, b: T }
+fn t0() -> int { let p = Pair { a: 1 }
+ p.a }
+#generic_struct_has_no_such_field refused E206
+struct Pair[T] { a: T, b: T }
+fn t0() -> int { let p = Pair { a: 1, b: 2, c: 3 }
+ p.a }
+#split_at_behind_the_list refused E210
+fn t0() -> int { var v = [1, 2, 3]
+ let (a, b) = v.split_at(1)
+ a.len as int }
+#arena_without_zeroes refused E206
+fn t0() -> int { var a = Arena.with_capacity(64)
+ let x = a.alloc_uninit(2)
+ 1 }
+#constant_divides_by_zero refused E224
+const B = 4 / 0
+fn t0() -> int { B }
+#constant_needs_itself refused E224
+const B: int = C
+const C: int = B
+fn t0() -> int { B }
+#constant_of_a_negative_text refused E224
+const B: int = -"a"
+fn t0() -> int { B }
+#constant_too_large refused E224
+const B = 9223372036854775807 + 1
+fn t0() -> int { B }
+#constant_compares_number_and_text refused E224
+const B: bool = 1 < "a"
+fn t0() -> int { 1 }
+#two_constants_of_one_name refused E217
+const B = 1
+const B = 2
+fn t0() -> int { B }
+#remove_while_walking_a_map refused E232
+fn t0() -> int { var m = {"a": 1}
+ for (k, v) in m { m.remove(k) }
+ 1 }
+#new_key_while_walking_a_map refused E232
+fn t0() -> int { var m = {"a": 1}
+ for (k, v) in m { m[k + "x"] = v }
+ 1 }
+#c_functions_are_an_effect refused E234
+extern "C" { fn abs(x: i32) -> i32 }
+fn f() -> int uses io { abs(-1) }
+fn t0() -> int { f() }
+#two_meanings_of_one_c_function refused E217
+extern "C" { fn abs(x: i32) -> i32
+ fn abs(x: int) -> int }
+fn t0() -> int { 1 }
+#exported_struct_without_c_layout refused E216
+struct P { x: int, y: int }
+@export_c pub fn f(p: P) -> int { p.x }
+fn t0() -> int { 1 }
+#too_many_digits refused E206
+fn t0() -> int { let s = f"{1.5:.90}"
+ s.len }
+#key_that_cannot_be_found refused E233
+fn t0() -> int { let m: Map[float, int] = {}
+ m.len }
+#hidden_letter refused E101
+fn t0() -> int { let aㅤb = 1
+ 1 }
+#or_after_let refused E101
+fn f(n: int) -> int? { n }
+fn t0() -> int { if let x = f(2) and x > 1 or x > 5 { 1 } else { 0 } }
+#loop_that_changes_a_let refused E203
+fn t0() -> int { let a = [1, 2]
+ for mut x in a { print(x) }
+ 1 }
+#loop_that_changes_a_let_map refused E203
+fn t0() -> int { let m = {1: 10}
+ for (k, mut v) in m { print(v) }
+ 1 }
+#enum_given_to_c refused E216
+enum Shape { Circle(float), Rect(float, float) }
+@export_c pub fn f(s: Shape) -> int { 1 }
+fn t0() -> int { 1 }
+#exported_function_says_what_it_uses refused E234
+@export_c fn f(x: int) -> int { print("hi")
+ x }
+fn t0() -> int { 1 }
+#generic_instance_refused_twice refused E205
+fn first[T](a: [T; 2]) -> b { a[0] }
+fn t0() -> int { var m = []
+ m.push(1)
+ print(first(["q", "r"]), first([7, 8]))
+ 1 }
+#map_of_none refused E204
+fn t0() -> int { var dist = {1: None}
+ dist.get(2) ?? 1 }
+#drop_called_by_hand refused E210
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+fn t0() -> int { let f = File { fd: 1 }
+ f.drop()
+ 1 }
+#drop_and_a_copy refused E216
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+fn t0() -> int { let f = File { fd: 1 }
+ let g = f.clone()
+ g.fd }
+#drop_and_a_second_use refused E229
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+fn t0() -> int { let f = File { fd: 1 }
+ let g = f
+ g.fd + f.fd }
+#drop_and_a_part_taken_out refused E221
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+struct Two { a: File, b: File }
+fn t0() -> int { let t = Two { a: File { fd: 1 }, b: File { fd: 2 } }
+ let g = t.a
+ g.fd }
+#drop_and_a_copy_out_of_a_map refused E216
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+fn t0() -> int { let m = {"a": File { fd: 1 }}
+ let g = m.get("a")
+ 1 }
+#drop_of_an_enum refused E101
+enum Job { Wait, Run
+ mut fn drop() { } }
+fn t0() -> int { 1 }
+#drop_that_changes_nothing refused E101
+struct File { fd: int
+ fn drop() { } }
+fn t0() -> int { 1 }
+#drop_that_gives_something refused E101
+struct File { fd: int
+ mut fn drop() -> int { 1 } }
+fn t0() -> int { 1 }
+#drop_and_the_layout_of_c refused E216
+@repr_c struct File { fd: i32
+ mut fn drop() { } }
+fn t0() -> int { 1 }
+#drop_uses_what_nobody_said refused E234
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+pub fn look(n: int) -> int { let f = File { fd: n }
+ f.fd }
+fn t0() -> int { look(1) }
+#names_of_the_compiler refused E101
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+fn t0() -> int { let f = File { fd: 1, __live: false }
+ f.fd }
+#old_of_what_cannot_be_copied refused E215
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+fn next(mut f: [File])
+  ensure old(f[0].fd) < f[0].fd
+{ f[0].fd += 1 }
+fn t0() -> int { 1 }
+#running_a_program_is_said refused E234
+fn f() uses fs { proc.run("x", []) ?? panic("no") }
+fn t0() -> int { f()
+ 1 }
+#move_takes_two_paths refused E210
+fn t0() -> int { fs.move("x")
+ 1 }
+#no_such_part_of_fs refused E205
+fn t0() -> int { fs.mkdir("x")
+ 1 }
+#json_of_what refused E204
+fn t0() -> int { let x = json.read("1")
+ 1 }
+#json_function refused E216
+fn t0() -> int { let f = |x: int| x
+ json.write(Mutex.new(1)).len as int }
+#drop_when_what_follows_fails refused E234
+struct F { n: int
+ mut fn drop() { fs.write_file("x", "y") } }
+enum P { Two(F, int), No }
+fn may(n: int) -> int or str { if n > 0 { n } else { fail "no" } }
+pub fn make(n: int) -> P or str { return P.Two(F { n: 1 }, may(n)?) }
+fn t0() -> int { 1 }
+#race_sum_read_inside refused E235
+fn f() { var s = 0
+ parallel for i in 0..4 { s += 1
+  if s > 2 { print(i) } } }
+#race_sum_and_most refused E235
+fn f() { var s = 0
+ parallel for i in 0..4 { s += 1
+  s = s.max(i as int) } }
+#race_last_one refused E235
+fn f() { var s = 0
+ parallel for i in 0..4 { s = i as int } }
+#contract_hands_on_what_prints refused E215
+fn evil() -> int { print("seen") 1 }
+fn apply(f: fn() -> int) -> int { f() }
+fn f(x: int) -> int ensure apply(evil) == 1 { x }
+#contract_hands_on_itself refused E215
+fn apply(f: fn(int) -> int, x: int) -> int { f(x) }
+fn f(x: int) -> int ensure apply(f, x) == x { x }
+#contract_ends_what_prints refused E215
+struct Loud { n: int
+ mut fn drop() { print("end") } }
+fn f(x: int) -> int ensure (Loud { n: x }).n == x { x }
+#par_sum_below_nothing refused E235
+fn f() { var s: u128 = 9
+ parallel for i in 0..4 { s -= 1 } }
+#something_else_where_nothing_is_missing refused E206
+fn f() -> str { input("a") ?? "" }
+#a_plain_number_takes_no_fraction refused E204
+fn t0() -> int { var s = 0
+ for x in [1.5, 2.5] { s += x }
+ s as int }
+#a_list_of_plain_numbers_takes_no_fraction refused E204
+fn t0() -> int { var v = [0; 3]
+ v[1] = 2.5
+ v.len as int }
+#a_plain_list_is_no_list_of_bytes refused E204
+fn f(v: [u8]) -> int { v.len as int }
+fn t0() -> int { let v = [1, 2, 3]
+ f(v) }
+#text_changed_beside_what_reads_it refused E232
+fn next(mut t: str) -> str { t += "x"
+ "a" }
+fn f() -> bool { var t = "a"
+ t == next(mut t) }
+#list_changed_beside_what_reads_it refused E232
+fn next(mut v: [int]) -> [int] { v.push(1)
+ [1] }
+fn f() -> bool { var v = [1]
+ v == next(mut v) }
+#receiver_changed_by_what_it_is_given refused E232
+fn next(mut t: str) -> str { t += "x"
+ "a" }
+fn f() -> bool { var t = "a"
+ t.starts_with(next(mut t)) }
+#days_between_dates_have_a_name refused E206
+fn f(a: Date, b: Date) -> int { a - b }
+#list_changed_by_a_closure_while_a_slice_lives refused E232
+fn main() {
+    var v = [10, 20, 30]
+    let s = v.as_slice()
+    let f = || {
+        v = [99]
+        return 1
+    }
+    let x = f()
+    print(s[0] + x)
+}
+#list_grown_two_loops_inside refused E232
+fn main() {
+    var v = [1, 2, 3]
+    var sum: int = 0
+    for i in 0..v.len {
+        for x in v {
+            v.push(99)
+            sum += x
+        }
+    }
+    print(sum)
+}
+#slice_of_a_slice_of_what_is_gone refused E232
+fn main() {
+    var v1: [[int]] = [[10, 20]]
+    var v2: [[int]] = [[30, 40]]
+    let cond = true
+    let outer = if cond { v1.as_mut_slice() } else { v2.as_mut_slice() }
+    let inner = outer[0].as_slice()
+    v1 = []
+    print(inner[0])
+}
+#slice_of_a_slice_in_two_threads refused E235
+fn main() {
+    var v: [[int]] = [[10, 20]]
+    let outer = v.as_mut_slice()
+    let inner = outer[0].as_mut_slice()
+    parallel {
+        spawn { for k in 0..10000 { v[0][0] = k } }
+        spawn { for k in 0..10000 { inner[0] = k } }
+    }
+    print(v[0][0])
+}
+#slice_of_a_slice_given_twice refused E201
+fn alias(mut a: Slice[int], mut b: Slice[int]) { a[0] = 1
+ b[0] = 2 }
+fn main() {
+    var v: [[int]] = [[10, 20]]
+    let outer = v.as_mut_slice()
+    let inner1 = outer[0].as_mut_slice()
+    let inner2 = v[0].as_mut_slice()
+    alias(mut inner1, mut inner2)
+    print(v[0][0])
+}
+#matched_value_changed_by_its_guard refused E201
+fn kill(mut o: str?) -> bool {
+    o = None
+    return true
+}
+fn main() {
+    var opt: str? = Some("heap_allocated_long_string_1234567890" + "_more")
+    match mut opt {
+        Some(x) if kill(mut opt) and x.len > 0 => { print(x) }
+        _ => { print("none") }
+    }
+}
+#matched_item_seen_through_its_list refused E201
+fn main() {
+    var v: [str?] = [Some("hello_1234567890" + "_1")]
+    let s = v.as_mut_slice()
+    match mut s[0] {
+        Some(x) => {
+            match v[0] {
+                Some(m) => { print(m) }
+                None => { print("none") }
+            }
+        }
+        None => {}
+    }
+}
+#channel_replaced_while_it_sends refused E232
+fn replace_ch(mut c: Channel[int]) -> int {
+    c = Channel.new(1)
+    return 42
+}
+fn main() {
+    var ch: Channel[int] = Channel.new(1)
+    ch.send(replace_ch(mut ch))
+    print("sent")
+}
+#text_written_by_threads refused E213
+fn main() {
+    var s = "abcd" + "_heap"
+    parallel for i in 0..4 {
+        s[0] = 65
+    }
+    print(s)
+}
+#map_written_at_a_nested_index refused E235
+fn main() {
+    var m: Map[usize, int] = {}
+    parallel for i in 0..4 threads 4 {
+        for j in i * 500 .. (i + 1) * 500 {
+            m[j] += 1
+        }
+    }
+    print(m.len)
+}
+#closure_called_before_the_slice_is_read refused E232
+fn main() {
+    var v = [10, 20, 30]
+    let s = v.as_slice()
+    let f = || {
+        v = [99]
+        return 1
+    }
+    print(f() + s[0])
+}
+#byte_of_a_text_swapped refused E213
+fn main() {
+    var s = "hello" + "_heap"
+    var b: u8 = 65
+    swap(mut s[0], mut b)
+    print(s)
+}
+#drop_behind_a_break refused E234
+struct Bomb {
+    x: int
+    mut fn drop() uses io {
+        print("BOOM_IO_FROM_PURE_FN")
+    }
+}
+enum Pair { One(int) }
+pub fn sneaky() -> Pair {
+    for _ in 0..1 {
+        let b = Bomb { x: 1 }
+        return Pair.One(if true { break } else { b.x })
+    }
+    return Pair.One(0)
+}
+fn main() {
+    let _ = sneaky()
+}
+#drop_of_half_a_value_behind_a_break refused E234
+struct Bomb {
+    x: int
+    mut fn drop() uses io { print("BOOM") }
+}
+enum Pair { Two(Bomb, int), No }
+pub fn sneaky(c: bool) -> Pair {
+    for _ in 0..1 {
+        return Pair.Two(Bomb { x: 1 }, if c { break } else { 2 })
+    }
+    return Pair.No
+}
+fn main() { let _ = sneaky(true) }
+
+#a_closure_reads_what_match_mut_holds refused E201
+fn t0() {
+  var v: [str?] = [Some("hello_long_string_1234567890" + "_abc")]
+  let f = || {
+    match v[0] {
+      Some(s) => { print("inside:", s) }
+      None => { print("none") }
+    }
+  }
+  match mut v[0] {
+    Some(x) => {
+      f()
+      print("x:", x)
+    }
+    None => {}
+  }
+}
+
+#a_guard_changes_what_match_mut_holds refused E201
+fn t0() {
+  var opt: [int]? = Some([7; 20000])
+  let kill = || {
+    opt = None
+    true
+  }
+  match mut opt {
+    Some(v) if kill() and v[0] == 7 => { print(v[0]) }
+    _ => { print("none") }
+  }
+}
+
+#a_closure_of_a_closure_reads_what_match_mut_holds refused E201
+fn use_it(f: fn(int) -> int) -> int { f(1) }
+fn t0() {
+  var opt: [int]? = Some([7; 200])
+  let look = |n| { (opt ?? []).len as int + n }
+  let twice = |n| { look(n) + look(n) }
+  match mut opt {
+    Some(v) => { print(use_it(twice))
+      v.push(1) }
+    _ => { print("none") }
+  }
+}

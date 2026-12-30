@@ -1,0 +1,32 @@
+// 1 None 3
+
+struct Cache[V] {
+  limit: usize
+  items: Map[str, V]
+  order: [str]
+
+  mut fn get(key: str) -> V? {
+    let found = self.items.get(key)?
+    self.order.retain(|k| k != key)
+    self.order.push(key)
+    found
+  }
+  mut fn put(key: str, value: V) {
+    if self.items.len >= self.limit and not self.items.contains(key) {
+      let oldest = self.order.remove(0)
+      self.items.remove(oldest)
+    }
+    self.order.retain(|k| k != key)
+    self.order.push(key)
+    self.items[key] = value
+  }
+}
+
+fn main() uses io {
+  var c: Cache[int] = Cache { limit: 2 }
+  c.put("a", 1)
+  c.put("b", 2)
+  c.get("a")
+  c.put("c", 3)
+  print(c.get("a"), c.get("b"), c.get("c"))
+}

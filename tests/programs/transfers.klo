@@ -1,0 +1,48 @@
+// Ann -> Ben: 30
+// error: 300 needed, only 70 there
+// error: there is no account of Cleo
+// {"Ann": 70, "Ben": 50}
+
+enum BankError {
+  NotFound(str)
+  NotEnough { need: int, have: int }
+}
+
+fn explain(e: BankError) -> str {
+  match e {
+    NotFound(name) => f"there is no account of {name}"
+    NotEnough { need, have } => f"{need} needed, only {have} there"
+  }
+}
+
+struct Bank {
+  accounts: Map[str, int]
+
+  fn balance(name: str) -> int or BankError {
+    self.accounts.get(name) ?? fail NotFound(name)
+  }
+  mut fn withdraw(name: str, amount: int) -> int or BankError
+    require amount > 0
+  {
+    let have = self.balance(name)?
+    if have < amount { fail NotEnough { need: amount, have } }
+    self.accounts[name] = have - amount
+    have - amount
+  }
+  mut fn transfer(from: str, to: str, amount: int) or BankError {
+    self.balance(to)?
+    self.withdraw(from, amount)?
+    self.accounts[to] += amount
+  }
+}
+
+fn main() uses io {
+  var bank = Bank { accounts: {"Ann": 100, "Ben": 20} }
+  for (from, to, amount) in [("Ann", "Ben", 30), ("Ann", "Ben", 300), ("Ann", "Cleo", 1)] {
+    match bank.transfer(from, to, amount) {
+      _ => print(f"{from} -> {to}: {amount}")
+      fail e => print(f"error: {explain(e)}")
+    }
+  }
+  print(bank.accounts)
+}

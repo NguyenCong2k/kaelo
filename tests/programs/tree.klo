@@ -1,0 +1,43 @@
+// [1, 2, 3, 5, 8, 9]
+
+struct Node { key: int, left: int = -1, right: int = -1 }
+struct Tree {
+  nodes: [Node], root: int = -1
+  mut fn insert(key: int) {
+    self.nodes.push(Node { key })
+    let id = self.nodes.len as int - 1
+    if self.root < 0 {
+      self.root = id
+      return
+    }
+    var cur = self.root
+    while true {
+      if key < self.nodes[cur].key {
+        if self.nodes[cur].left < 0 {
+          self.nodes[cur].left = id
+          break
+        }
+        cur = self.nodes[cur].left
+      } else {
+        if self.nodes[cur].right < 0 {
+          self.nodes[cur].right = id
+          break
+        }
+        cur = self.nodes[cur].right
+      }
+    }
+  }
+  fn walk(at: int, mut out: [int]) {
+    if at < 0 { return }
+    self.walk(self.nodes[at].left, mut out)
+    out.push(self.nodes[at].key)
+    self.walk(self.nodes[at].right, mut out)
+  }
+}
+fn main() {
+  var t = Tree {}
+  for k in [5, 2, 8, 1, 9, 3] { t.insert(k) }
+  var out = []
+  t.walk(t.root, mut out)
+  print(out)
+}

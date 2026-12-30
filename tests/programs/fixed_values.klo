@@ -1,0 +1,64 @@
+// 8 3 5
+// 77 0 3
+// 103
+// [3, 4] [1, 2]
+// [1, 2] [3, 4]
+// 3
+// [9, 9, 9, 9, 9, 9, 9, 9]
+// 0 77
+// [[0, 1, 2], [6, 7, 8], [3, 4, 5]]
+// 36 false true
+// [50, 60]
+// 110
+// 3
+struct Big { a: [int; 8], b: [[float; 4]; 4], tag: u8 }
+fn make(k: int) -> Big { Big { a: [k; 8], b: [[k as float; 4]; 4], tag: 1 } }
+fn both(b: Big, mut c: Big) -> int { c.a[0] = 5 b.a[0] + c.a[0] }
+fn twice(mut b: Big) -> Big { b.a[1] = 77 b }
+fn rec(b: Big, n: int) -> int { if n == 0 { return b.a[3] } var c = b c.a[3] += 1 rec(c, n - 1) }
+fn swap_them(mut a: [int; 2], mut b: [int; 2]) { let t = a a = b b = t }
+fn main() {
+  var x = make(3)
+  var y = x
+  y.a[0] = 1
+  print(both(x, mut y), x.a[0], y.a[0])
+  let z = twice(mut x)
+  x.a[1] = 0
+  print(z.a[1], x.a[1], z.b[3][3])
+  print(rec(x, 100))
+  var p: [int; 2] = [1, 2]
+  var q: [int; 2] = [3, 4]
+  swap_them(mut p, mut q)
+  print(p, q)
+  swap(mut p, mut q)
+  print(p, q)
+  let c = if x.a[0] > 1 { x } else { y }
+  x.a[2] = 1000
+  print(c.a[2])
+  let r = make(9).a
+  print(r)
+  let w = (x, twice(mut x))
+  print(w.0.a[1], w.1.a[1])
+  var grid: [[int; 3]; 3] = [[0; 3]; 3]
+  for i in 0..3 { for j in 0..3 { grid[i][j] = i * 3 + j } }
+  let mid = grid[1]
+  grid[1] = grid[2]
+  grid[2] = mid
+  print(grid)
+  var total = 0
+  for row in grid { for c in row { total += c } }
+  print(total, grid[0] == grid[1], grid[0] < grid[1])
+  parallel for i in 0..4 { let l = grid[1][i % 3] if l > 100 { print(l) } }
+  let (l, rr) = split_at(mut p, 1)
+  l[0] = 50
+  rr[0] = 60
+  print(p)
+  print(old_sum(p))
+  let f = |i: int| grid[i][0]
+  print(f(2))
+}
+fn old_sum(v: [int; 2]) -> int
+  require v.len == 2
+  require forall x in v: x > 0
+  ensure result == v[0] + v[1]
+{ v[0] + v[1] }

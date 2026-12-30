@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+
+# Compiled runtime
+.kaelo-cache/
+
+# Build output: rebuild with `kaelo.py build`
+examples/**/generated/
+*.dll
+*.exe
+*.lib
+*.obj
+*.o
+*.pdb
+*.so
+*.dylib
+*.vsix
+*.whl
+build/
+dist/

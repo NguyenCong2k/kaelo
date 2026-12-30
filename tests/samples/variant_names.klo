@@ -1,0 +1,5 @@
+enum Shape { Dot, Circle(Circle), Str(str), Group([Shape]), Pair(Shape, Shape) }
+struct Circle { r: int, inside: Shape? }
+fn size(s: Shape) -> int { match s { Dot => 1, Circle(c) => c.r + (match c.inside { x => size(x), None => 0 }), Str(t) => t.len as int, Group(v) => v.map(|x| size(x)).sum(), Pair(a, b) => size(a) * size(b) } }
+// = 21
+fn t0() -> int { size(Pair(Str("abc"), Group([Circle { r: 4, inside: Str("xy") }, Dot]))) }

@@ -1,0 +1,12 @@
+// the      3
+// brown    1
+// dog      1
+
+fn main() {
+  let text = "the quick brown fox jumps over the lazy dog the end"
+  var counts = {}
+  for w in text.split(" ") { counts[w] = (counts.get(w) ?? 0) + 1 }
+  var items = counts.items().map(|(w, n)| (n, w))
+  items.sort_by(|a, b| b.0 < a.0 or (a.0 == b.0 and a.1 < b.1))
+  for (n, w) in items[..3] { print(f"{w:<6} {n:>3}") }
+}

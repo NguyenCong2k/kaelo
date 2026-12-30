@@ -1,0 +1,267 @@
+// Texts, and bytes as the characters of ASCII. `pub fn text_lines(text)` is the method `text.lines()`, `byte_is_digit(c)` is `c.is_digit()`.
+
+fn pad(text: str, width: usize, side: u8) -> str {
+  let shown = width_of(text)
+  let gap = if shown < width { width - shown } else { 0 }
+  let zeros = side == '0'
+  let signed = zeros and text.starts_with("-")
+  let before = if side == '<' { 0 } else if side == '^' { gap / 2 } else { gap }
+  var out = ""
+  if signed { out.push_str("-") }
+  for i in 0..before { out.push_str(if zeros { "0" } else { " " }) }
+  out.push_str(if signed { text[1..] } else { text })
+  for i in before..gap { out.push_str(" ") }
+  out
+}
+
+// The same letter as a capital, or as a small one: Latin with the accents of Europe and Vietnam, Greek, Cyrillic.
+fn letter_as(code: int, capital: bool) -> int {
+  // Two letters side by side, of which the capital comes first and is even or odd.
+  let first_even = code >= 256 and code <= 303 or code >= 306 and code <= 311 or code >= 330 and code <= 375
+    or code == 416 or code == 417 or code >= 7840 and code <= 7935
+  let first_odd = code >= 313 and code <= 328 or code >= 377 and code <= 382 or code == 431 or code == 432
+  if first_even or first_odd {
+    let is_capital = (code % 2 == 0) == first_even
+    return if is_capital == capital { code } else if capital { code - 1 } else { code + 1 }
+  }
+  // The accents of Greek, and the one letter of Latin whose capital lies far away.
+  for (small, big) in [(255, 376), (940, 902), (941, 904), (942, 905), (943, 906), (970, 938), (971, 939), (972, 908), (973, 910), (974, 911)] {
+    if code == if capital { small } else { big } { return if capital { big } else { small } }
+  }
+  if capital {
+    if code == 962 { return 931 }
+    if code >= 224 and code <= 254 and code != 247 or code >= 945 and code <= 969 and code != 962 or code >= 1072 and code <= 1103 { return code - 32 }
+    if code >= 1104 and code <= 1119 { return code - 80 }
+  } else {
+    if code >= 192 and code <= 222 and code != 215 or code >= 913 and code <= 937 or code >= 1040 and code <= 1071 { return code + 32 }
+    if code >= 1024 and code <= 1039 { return code + 80 }
+  }
+  code
+}
+
+fn in_case(text: str, capital: bool) -> str {
+  let bytes = text.as_bytes()
+  let first: u8 = if capital { 'a' } else { 'A' }
+  var out = ""
+  var i: usize = 0
+  while i < bytes.len {
+    let c = bytes[i]
+    if c < 128 {
+      out.push_byte(if c >= first and c < first + 26 { c ^ 32 } else { c })
+      i += 1
+    } else {
+      var end = i + 1
+      while end < bytes.len and bytes[end] & 192 == 128 { end += 1 }
+      let code = code_at(bytes[i..end])
+      let other = letter_as(code, capital)
+      // What is no letter stays as it is, also bytes that only look like the beginning of one.
+      if other != code and text_of_code(code).len == end - i { push_code(mut out, other) }
+      else { for k in i..end { out.push_byte(bytes[k]) } }
+      i = end
+    }
+  }
+  out
+}
+pub fn text_upper(text: str) -> str { in_case(text, true) }
+pub fn text_lower(text: str) -> str { in_case(text, false) }
+
+// How many characters, where `len` is how many bytes.
+fn width_of(text: str) -> usize { text.as_bytes().count(|c| (c & 192) != 128) }
+
+pub fn text_repeat(text: str, count: usize) -> str {
+  var out = ""
+  for i in 0..count { out.push_str(text) }
+  out
+}
+
+pub fn text_replace(text: str, old: str, new: str) -> str {
+  if old.is_empty() { panic("replace() of an empty text") }
+  var out = ""
+  for i, part in text.split(old) {
+    if i > 0 { out.push_str(new) }
+    out.push_str(part)
+  }
+  out
+}
+
+pub fn text_lines(text: str) -> [str] {
+  let body = if text.ends_with("\n") { text[..text.len - 1] } else { text }
+  if text.is_empty() { return [] }
+  var out: [str] = []
+  for line in body.split("\n") {
+    out.push(if line.ends_with("\r") { line[..line.len - 1].clone() } else { line.clone() })
+  }
+  out
+}
+
+// The characters, each as a text of its own.
+pub fn text_chars(text: str) -> [str] {
+  let bytes = text.as_bytes()
+  var out: [str] = []
+  var start: usize = 0
+  for i in 1..bytes.len + 1 {
+    if i == bytes.len or (bytes[i] & 192) != 128 {
+      if start < bytes.len { out.push(text[start..i]) }
+      start = i
+    }
+  }
+  out
+}
+
+pub fn text_reversed(text: str) -> str {
+  let bytes = text.as_bytes()
+  var out = ""
+  var last = bytes.len
+  for i in (0..bytes.len).rev() {
+    if i == 0 or (bytes[i] & 192) != 128 {
+      out.push_str(text[i..last])
+      last = i
+    }
+  }
+  out
+}
+
+pub fn byte_is_digit(c: u8) -> bool { c >= '0' and c <= '9' }
+pub fn byte_is_upper(c: u8) -> bool { c >= 'A' and c <= 'Z' }
+pub fn byte_is_lower(c: u8) -> bool { c >= 'a' and c <= 'z' }
+pub fn byte_is_alpha(c: u8) -> bool { byte_is_upper(c) or byte_is_lower(c) }
+pub fn byte_is_alnum(c: u8) -> bool { byte_is_alpha(c) or byte_is_digit(c) }
+pub fn byte_is_space(c: u8) -> bool { c == ' ' or c >= 9 and c <= 13 }
+pub fn byte_upper(c: u8) -> u8 { if byte_is_lower(c) { c - 32 } else { c } }
+pub fn byte_lower(c: u8) -> u8 { if byte_is_upper(c) { c + 32 } else { c } }
+fn text_of_byte(c: u8) -> str {
+  var out = ""
+  out.push_byte(c)
+  out
+}
+
+// The character with this number, as UTF-8.
+fn text_of_code(code: int) -> str {
+  var out = ""
+  push_code(mut out, code)
+  out
+}
+
+fn push_code(mut out: str, code: int) {
+  if code < 0 or code > 1114111 or code >= 55296 and code < 57344 { panic("no character has this number") }
+  if code < 128 { out.push_byte(code as u8) }
+  else if code < 2048 {
+    out.push_byte((192 + code / 64) as u8)
+    out.push_byte((128 + code % 64) as u8)
+  } else if code < 65536 {
+    out.push_byte((224 + code / 4096) as u8)
+    out.push_byte((128 + code / 64 % 64) as u8)
+    out.push_byte((128 + code % 64) as u8)
+  } else {
+    out.push_byte((240 + code / 262144) as u8)
+    out.push_byte((128 + code / 4096 % 64) as u8)
+    out.push_byte((128 + code / 64 % 64) as u8)
+    out.push_byte((128 + code % 64) as u8)
+  }
+}
+
+// The number of the first character.
+fn code_of(text: str) -> int {
+  if text.is_empty() { panic("ord() of an empty text") }
+  code_at(text.as_bytes())
+}
+fn code_at(bytes: Slice[u8]) -> int {
+  let first = bytes[0] as int
+  if first < 128 { return first }
+  let more = if first >= 240 { 3 } else if first >= 224 { 2 } else { 1 }
+  var code = if more == 3 { first - 240 } else if more == 2 { first - 224 } else { first - 192 }
+  for i in 1..more + 1 { if i < bytes.len as int { code = code * 64 + bytes[i] as int % 64 } }
+  code
+}
+
+pub fn text_words(text: str) -> [str] {
+  var out: [str] = []
+  let bytes = text.as_bytes()
+  var start: usize = 0
+  for i in 0..bytes.len + 1 {
+    if i == bytes.len or byte_is_space(bytes[i]) {
+      if i > start { out.push(text[start..i]) }
+      start = i + 1
+    }
+  }
+  out
+}
+
+pub fn text_count(text: str, wanted: str) -> usize {
+  if wanted.is_empty() { return 0 }
+  var found: usize = 0
+  for _ in text.split(wanted) { found += 1 }
+  found - 1
+}
+
+pub fn text_trim_start(text: str) -> str {
+  let bytes = text.as_bytes()
+  var i: usize = 0
+  while i < bytes.len and byte_is_space(bytes[i]) { i += 1 }
+  text[i..].to_string()
+}
+pub fn text_trim_end(text: str) -> str {
+  let bytes = text.as_bytes()
+  var i = bytes.len
+  while i > 0 and byte_is_space(bytes[i - 1]) { i -= 1 }
+  text[..i].to_string()
+}
+
+pub fn text_is_digit(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| byte_is_digit(c)) }
+pub fn text_is_alpha(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| byte_is_alpha(c)) }
+pub fn text_is_alnum(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| byte_is_alnum(c)) }
+pub fn text_is_space(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| byte_is_space(c)) }
+pub fn text_is_upper(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| not byte_is_lower(c)) and text.as_bytes().any(|c| byte_is_upper(c)) }
+pub fn text_is_lower(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| not byte_is_upper(c)) and text.as_bytes().any(|c| byte_is_lower(c)) }
+
+// Takes as long for a wrong password that begins right as for any other of its length.
+fn same_secret(a: str, b: str) -> bool { secret.__differ(a, b) == 0 }
+// The bytes are gone from memory too, not only from the variable.
+fn wipe(mut text: str) {
+  secret.__wipe(text)
+  text = ""
+}
+pub fn text_split_once(text: str, by: str) -> (str, str)? {
+  let at = text.find(by)?
+  (text[..at].to_string(), text[at + by.len..].to_string())
+}
+pub fn text_strip_prefix(text: str, start: str) -> str? {
+  if text.starts_with(start) { text[start.len..].to_string() } else { None }
+}
+pub fn text_strip_suffix(text: str, end: str) -> str? {
+  if text.ends_with(end) { text[..text.len - end.len].to_string() } else { None }
+}
+pub fn text_clear(mut text: str) { text = "" }
+
+fn has_byte(text: str, wanted: u8) -> bool {
+  for c in text { if c == wanted { return true } }
+  false
+}
+
+pub fn text_to_int(text: str) -> int? {
+  match text.__parse_i64() { n => n, fail _ => None }
+}
+pub fn text_to_float(text: str) -> float? {
+  match text.__parse_f64() { x => x, fail _ => None }
+}
+
+// A text as it is written in a program, so that where it ends can be seen.
+fn quoted(text: str) -> str {
+  var out = "\""
+  for c in text {
+    if c == '"' or c == '\\' { out += '\\' }
+    if c == '\n' { out += "\\n" }
+    else if c == '\t' { out += "\\t" }
+    else if c == '\r' { out += "\\r" }
+    else if c == '\0' { out += "\\0" }
+    else { out += c }
+  }
+  out + "\""
+}
+
+// The first letter as a capital, the rest as it is.
+pub fn text_capitalize(text: str) -> str {
+  let letters = text.chars()
+  if letters.is_empty() { return "" }
+  letters[0].upper() + text[letters[0].len..]
+}

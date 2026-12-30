@@ -1,0 +1,41 @@
+{
+  "scopeName": "source.kaelo",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "name": "comment.line.double-slash.kaelo", "match": "//.*$" },
+        { "include": "#text" },
+        { "name": "constant.character.kaelo", "match": "'(?:\\\\.|[^'\\\\\\n])'" },
+        { "name": "constant.numeric.kaelo", "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.(?!\\.)\\d[\\d_]*)?(?:[eE][+-]?\\d[\\d_]*)?)" },
+        { "name": "invalid.deprecated.unwritten.kaelo", "match": "\\?\\?\\?" },
+        { "match": "\\b(fn)\\s+(\\w+)", "captures": { "1": { "name": "storage.type.function.kaelo" }, "2": { "name": "entity.name.function.kaelo" } } },
+        { "match": "\\b(struct|enum|interface)\\s+(\\w+)", "captures": { "1": { "name": "storage.type.kaelo" }, "2": { "name": "entity.name.type.kaelo" } } },
+        { "name": "constant.language.kaelo", "match": "\\b(?:true|false|None)\\b" },
+        { "name": "variable.language.self.kaelo", "match": "\\bself\\b" },
+        { "name": "keyword.other.contract.kaelo", "match": "\\b(?:require|ensure|old|result|forall|exists|uses)\\b" },
+        { "name": "keyword.control.kaelo", "match": "\\b(?:as|break|continue|defer|else|fail|for|if|in|match|return|while|parallel|spawn|threads|lock|unsafe)\\b" },
+        { "name": "keyword.operator.word.kaelo", "match": "\\b(?:and|or|not)\\b" },
+        { "name": "storage.modifier.kaelo", "match": "\\b(?:const|extern|import|let|mut|pub|var|fn|struct|enum|interface)\\b" },
+        { "name": "storage.modifier.attribute.kaelo", "match": "@\\w+" },
+        { "name": "support.type.kaelo", "match": "\\b(?:int|float|bool|str|usize|[iu](?:8|16|32|64|128)|f32|f64|Map|Set|Slice|Self)\\b" },
+        { "name": "entity.name.type.kaelo", "match": "\\b[A-Z]\\w*\\b" },
+        { "name": "entity.name.function.call.kaelo", "match": "\\b\\w+(?=\\()" }
+      ]
+    },
+    "text": {
+      "patterns": [
+        { "name": "string.quoted.triple.kaelo", "begin": "f\"\"\"", "end": "\"\"\"", "patterns": [{ "include": "#escape" }, { "include": "#inside" }] },
+        { "name": "string.quoted.triple.kaelo", "begin": "\"\"\"", "end": "\"\"\"", "patterns": [{ "include": "#escape" }] },
+        { "name": "string.quoted.double.kaelo", "begin": "f\"", "end": "\"|$", "patterns": [{ "include": "#escape" }, { "include": "#inside" }] },
+        { "name": "string.quoted.double.kaelo", "begin": "\"", "end": "\"|$", "patterns": [{ "include": "#escape" }] }
+      ]
+    },
+    "escape": { "name": "constant.character.escape.kaelo", "match": "\\\\.|\\{\\{|\\}\\}" },
+    "inside": {
+      "name": "meta.embedded.kaelo", "begin": "\\{", "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.kaelo" } }, "endCaptures": { "0": { "name": "punctuation.section.embedded.kaelo" } },
+      "patterns": [{ "include": "#code" }]
+    }
+  }
+}

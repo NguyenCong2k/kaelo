@@ -1,0 +1,108 @@
+// hello_1234567890_1
+// abc_heap_text_long_1234567 changed_heap_text_long_1234567
+// heap_allocated_long_string_1234567890_more
+// old_heap_value_1234567 old_heap_value_1234567_new
+// 6
+// 4 9
+// zz zz
+// zzqr
+// 1 [3, 4]
+// [[1, 2, 3, 4]]
+
+fn kill(mut o: str?) -> bool {
+  o = None
+  return false
+}
+enum E { A(int), B }
+struct W {
+  a: [[int]]
+  b: [int]
+}
+fn index_changed() {
+  var v: [str?] = [Some("hello_1234567890" + "_1"), Some("world_1234567890" + "_2")]
+  var i: usize = 0
+  match mut v[i] {
+    Some(s) => { i = 1 }
+    None => {}
+  }
+  match v[0] {
+    Some(s) => { print(s) }
+    None => { print("none") }
+  }
+}
+fn text_changed() {
+  var s = "abc" + "_heap_text_long_1234567"
+  match s {
+    "x" => { print("no") }
+    y => {
+      s = "changed" + "_heap_text_long_1234567"
+      print(y, s)
+    }
+  }
+}
+fn guard_that_changes() {
+  var opt: str? = Some("heap_allocated_long_string_1234567890" + "_more")
+  match opt {
+    Some(_) if kill(mut opt) => { print("a") }
+    Some(y) => { print(y) }
+    None => { print("none") }
+  }
+}
+fn replaced_by_itself() {
+  var opt: str? = Some("old" + "_heap_value_1234567")
+  let was = opt.replace(Some((opt ?? "none") + "_new"))
+  print(was, opt)
+  var c = 3
+  var n: int? = Some(1)
+  match mut n {
+    Some(x) if c > 2 => { x += 5 }
+    _ => {}
+  }
+  print(n)
+}
+fn number_and_tuple() {
+  var s = 4
+  match s {
+    1 => { print("no") }
+    y => {
+      s = 9
+      print(y, s)
+    }
+  }
+  var t = (1, "a" + "b")
+  match t {
+    (1, y) => {
+      t = (2, "z" + "z")
+      print(y, t.1)
+    }
+    _ => {}
+  }
+  let k = match t.1 {
+    z => {
+      t.1 = "q" + "r"
+      z + t.1
+    }
+  }
+  print(k)
+}
+fn slices_of_slices() {
+  var w = W { a: [[1, 2]], b: [3] }
+  let outer = w.a.as_mut_slice()
+  let inner = outer[0].as_slice()
+  w.b.push(4)
+  print(inner[0], w.b)
+  for x in w.b {
+    for i in 0..w.a.len {
+      w.a[i].push(x)
+    }
+  }
+  print(w.a)
+}
+fn main() {
+  index_changed()
+  text_changed()
+  guard_that_changes()
+  replaced_by_itself()
+  number_and_tuple()
+  slices_of_slices()
+}

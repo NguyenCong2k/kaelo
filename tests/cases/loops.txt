@@ -1,0 +1,358 @@
+#fits_to_the_last = 9223372036854775807
+fn f(a: [int], start: int) -> int { var s = start
+ for x in a { s += x }
+ s }
+fn t0() -> int { let a = [3; 20]
+ f(a, int.MAX - 60) }
+#one_too_many stops
+fn f(a: [int], start: int) -> int { var s = start
+ for x in a { s += x }
+ s }
+fn t0() -> int { let a = [3; 20]
+ f(a, int.MAX - 59) }
+#fits_down_to_the_last = -9223372036854775808
+fn f(a: [int], start: int) -> int { var s = start
+ for x in a { s -= x }
+ s }
+fn t0() -> int { let a = [3; 20]
+ f(a, int.MIN + 60) }
+#too_large_in_between stops
+fn f(a: [int]) -> int { var s = 0
+ for x in a { s += x }
+ s }
+fn t0() -> int { var a = [0; 20]
+ a[7] = int.MAX
+ a[8] = 1
+ a[9] = -1
+ f(a) }
+#a_large_one_that_fits = 9223372036854775807
+fn f(a: [int]) -> int { var s = 0
+ for x in a { s += x }
+ s }
+fn t0() -> int { var a = [0; 20]
+ a[7] = int.MAX
+ a[8] = -1
+ a[9] = 1
+ f(a) }
+#products_that_fit = 1
+fn f(a: [int], b: [int]) -> int { var s = 0
+ for i in 0..a.len { s += a[i] * b[i] }
+ s }
+fn t0() -> int { var a = [0; 20]
+ var b = [0; 20]
+ a[4] = 3037000499
+ b[4] = 3037000499
+ a[5] = -3037000499
+ b[5] = 3037000499
+ a[19] = 1
+ b[19] = 1
+ f(a, b) }
+#a_product_that_does_not stops
+fn f(a: [int], b: [int]) -> int { var s = 0
+ for i in 0..a.len { s += a[i] * b[i] }
+ s }
+fn t0() -> int { var a = [0; 20]
+ a[4] = 3037000500
+ f(a, a) }
+#last_index_outside stops
+fn f(a: [int], n: usize) -> int { var s = 0
+ for i in 0..n { s += a[i] }
+ s }
+fn t0() -> int { f([1; 20], 21) }
+#left_before_the_end = 20
+fn f(a: [int], n: usize) -> int { var s = 0
+ for i in 0..n { if i == a.len { break }
+  s += a[i] }
+ s }
+fn t0() -> int { f([1; 20], 21) }
+#index_below_zero stops
+fn f(a: [int], by: int) -> int { var s = 0
+ for i in 0..a.len { s += a[(i as int - by) as usize] }
+ s }
+fn t0() -> int { f([1; 20], 1) }
+#backwards = 210
+fn f(a: [int]) -> int { var s = 0
+ for i in (0..a.len).rev() { s = s * 1 + a[i] }
+ s }
+fn t0() -> int { var a: [int] = []
+ for i in 1..21 { a.push(i) }
+ f(a) }
+#steps = 63
+fn f(a: [int]) -> int { var s = 0
+ for i in (0..a.len).step_by(3) { s += a[i] }
+ s }
+fn t0() -> int { var a: [int] = []
+ for i in 0..20 { a.push(i) }
+ f(a) }
+#while_counts = 190
+fn f(a: [int]) -> int { var s = 0
+ var i = 0
+ while i < a.len as int { s += a[i as usize]
+  i += 1 }
+ s }
+fn t0() -> int { var a: [int] = []
+ for i in 0..20 { a.push(i) }
+ f(a) }
+#while_goes_outside stops
+fn f(a: [int]) -> int { var s = 0
+ var i: usize = 0
+ while i <= a.len { s += a[i]
+  i += 1 }
+ s }
+fn t0() -> int { f([1; 20]) }
+#while_never_starts = 0
+fn f(a: [int], from: usize) -> int { var s = 0
+ var i = from
+ while i < a.len { s += a[i]
+  i += 1 }
+ s }
+fn t0() -> int { f([1; 20], usize.MAX) }
+#written_until_it_stops stops
+fn f(mut out: [int], a: [int]) { for i in 0..out.len { out[i] = a[i] + 1 } }
+fn t0() -> int { var a = [1; 20]
+ a[13] = int.MAX
+ var out = [0; 20]
+ f(mut out, a)
+ out[0] }
+#taken_back_and_again = 2
+fn f(mut w: [int], a: [int], k: int) { for i in 0..w.len { w[i] += a[i] * k } }
+fn t0() -> int { var a = [1; 20]
+ a[3] = 1 << 61
+ var w = [0; 20]
+ w[3] = -1
+ f(mut w, a, 3)
+ w[0] + w[19] - (w[3] - (1 << 61) * 3 + 1) - 4 }
+#product_too_large_in_a_list stops
+fn f(mut w: [int], a: [int], k: int) { for i in 0..w.len { w[i] += a[i] * k } }
+fn t0() -> int { var a = [1; 20]
+ a[3] = 1 << 61
+ var w = [0; 20]
+ f(mut w, a, 4)
+ w[0] }
+#own_element = 1048576
+fn f(mut a: [int]) { for i in 1..a.len { a[i] = a[i - 1] + a[i - 1] } }
+fn t0() -> int { var a = [1; 21]
+ f(mut a)
+ a[20] }
+#divided_by_zero stops
+fn f(a: [int], by: int) -> int { var s = 0
+ for x in a { s += x / by }
+ s }
+fn t0() -> int { f([1; 20], 0) }
+#never_divided = 0
+fn f(a: [int], by: int) -> int { var s = 0
+ for x in a { s += x / by }
+ s }
+fn t0() -> int { f([], 0) }
+#short_types stops
+fn f(a: [i32]) -> i32 { var s: i32 = 0
+ for x in a { s += x * x }
+ s }
+fn t0() -> int { f([15000; 20]) as int }
+#choice_fits = 9223372036854775807
+fn f(x: int, up: bool) -> int { if up { 3 * x + 1 } else { x / 2 } }
+fn t0() -> int { f(3074457345618258602, true) }
+#choice_too_large stops
+fn f(x: int, up: bool) -> int { if up { 3 * x + 1 } else { x / 2 } }
+fn t0() -> int { f(3074457345618258603, true) }
+#choice_not_taken = 1537228672809129301
+fn f(x: int, up: bool) -> int { if up { 3 * x + 1 } else { x / 2 } }
+fn t0() -> int { f(3074457345618258603, false) }
+#choice_below stops
+fn f(x: int, up: bool) -> int { var y = 0
+ if up { y = 3 * x + 1 }
+ y }
+fn t0() -> int { f(-3074457345618258604, true) }
+#push_moves_the_end = 1005
+fn t0() -> int { var o = [1, 2, 3, 4, 5]
+ var i: usize = 0
+ while i < o.len { o.push(i as int)
+  i += 2 }
+ (i * 100) as int + o.len as int - 5 }
+#push_like_with_checks = 4096
+fn t0() -> int { var o: [int] = []
+ for i in 0..3000 { o.push(i) }
+ if o.len == 3000 and o[2999] == 2999 { o.capacity() as int } else { 0 } }
+#push_starts_again stops
+fn f(a: [int]) -> int { var o: [int] = []
+ for x in a { o.push(x * 3) }
+ o[0] }
+fn t0() -> int { f([4000000000000000000; 20]) }
+#top_after_0 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ if big > a[0] { a[0] = big }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_1 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ if a[at] < big { a[at] = big }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_2 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ a[at] = a[at].max(big)
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_3 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ if big > 0 { a[at] = big } else { a[at] = 1 }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_4 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ a[at] = if big > 0 { big } else { 1 }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_5 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ for mut x in a { if big > x { x = big } }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_6 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ parallel for i in 0..a.len { a[i] = big }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_7 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ if big > 5 { a[at] += big }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_8 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ while a[at] < big { a[at] = big }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_9 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ a.insert(0, big)
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_after_10 stops
+fn f(big: int, at: usize) -> int { var a: [int] = []
+ a.resize(20, 0)
+ for k in 0..3 { if big > a[k] { a[k] = big } }
+ for i in 1..a.len { a[i] = a[i - 1] + a[i] + 10 }
+ a[a.len - 1] }
+fn t0() -> int { f(9_223_372_036_854_775_807, 3) }
+#top_of_a_list_with_a_large_item_behind_a_slice stops
+fn t0() -> int {
+    var best: [int] = [0; 4]
+    let s = best[0..4]
+    s[0] = 9223372036854775807
+    var acc: int = 0
+    for i in 0..4 {
+        let v = best[i] + 10
+        if v > acc {
+            acc = v
+        }
+    }
+    acc
+}
+#sum_of_the_item_before_past_the_end stops
+fn f(items: [int], put: int) -> int {
+    var best: [int] = [0; 8]
+    let s = best[0..8]
+    s[0] = put
+    for x in items {
+        for i in 1..8 {
+            best[i] = best[i - 1] + x
+        }
+    }
+    return best[7]
+}
+fn t0() -> int {
+    let _ = f([1, 2], 5)
+    f([1, 2], 9223372036854775800)
+}
+#difference_in_the_head_of_a_loop stops
+fn t0() -> int {
+    var i: u64 = 0
+    let a: u64 = 12
+    while a - i > 0 {
+        i += 5
+    }
+    i as int
+}
+#number_grown_behind_a_continue stops
+fn f(a: [int]) -> int {
+    var x: int = 0
+    for i in 0..a.len {
+        x = x * 10 + 1
+        let _skip = if a[i] > 0 { continue } else { 0 }
+        if x > 9999 { x = 0 }
+    }
+    return x
+}
+fn t0() -> int {
+    let a: [int] = [1; 30]
+    f(a)
+}
+#division_in_a_sum stops
+fn f(n: usize, a: int, b: int) -> int {
+    var total: int = 0
+    for i in 0..n {
+        total += a / b
+    }
+    return total
+}
+fn t0() -> int {
+    f(10, 1, 0)
+}
+#shift_in_a_sum stops
+fn f(n: usize, a: int, b: int) -> int {
+    var total: int = 0
+    for i in 0..n {
+        total += a << b
+    }
+    return total
+}
+fn t0() -> int {
+    f(10, 1, 100)
+}
+#index_times_a_large_step stops
+fn f(n: int, k: int, a: [int]) -> int {
+    var total = 0
+    for i in 0..n { total += a[i * k] }
+    return total
+}
+fn t0() -> int {
+    let a: [int] = [1; 30]
+    let _ = f(20, 1, a)
+    f(5, 4611686018427387904, a)
+}
+#small_numbers_up_to_their_end = 1249
+fn t0() -> int {
+    var i: u64 = 0
+    let a: u64 = 1000
+    var s: u64 = 0
+    while i + 1 < a {
+        s += i
+        i += 1
+    }
+    var j: u8 = 0
+    while j + 3 < 255 { j += 1 }
+    var k: u8 = 0
+    while k + 3 < 255 { k += 2 }
+    (i as int) + (j as int - 252) + (k as int - 252) + (s as int - 498501) + 250
+}

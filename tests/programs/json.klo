@@ -1,0 +1,53 @@
+// {"name":"Lea \"q\" \n é\\","age":30,"tags":["a","b"],"home":{"street":"x","zip":null},"kind":{"Pair":[3,"p"]},"scores":{"m":1.5},"next":{"name":"B","age":4,"tags":[],"home":{"street":"","zip":7},"kind":"Admin","scores":{},"next":null}}
+// true
+// true
+// {
+//   "street": "x",
+//   "zip": null
+// } [
+//   1,
+//   2
+// ] {
+//   "a": [
+//     true
+//   ]
+// }
+// fail line 1, column 10: a text in "..." belongs here, and there is '3'
+// User { name: "x", age: 30, tags: [], home: Address { street: "s", zip: None }, kind: Guest(5), scores: {"q": 100}, next: None }
+// fail line 1, column 26: 'home' is missing in this object
+// List([Int(1), Float(2.5), Text("é😀"), Null, Object({"k": List([Bool(false)])}), Float(1.2345678901234567e+19)])
+// [1,2.5,"é😀",null,{"k":[false]},1.2345678901234567e+19]
+// [(1, "a"), (2, "b")]
+// fail line 1, column 5: this number does not fit in u8
+// {5: true} {"5":true}
+// 6869 aGVsbG8= [104, 101, 108, 108, 111] [104, 105] None
+enum Kind { Admin, Guest(int), Pair(int, str) }
+struct Address { street: str, zip: int? }
+struct User { name: str, age: int = 30, tags: [str], home: Address, kind: Kind, scores: Map[str, float], next: User? }
+
+fn load(text: str) -> User or str { json.read(text)? }
+fn main() {
+  let u = User {
+    name: "Lea \"q\" \n é\\", tags: ["a", "b"], home: Address { street: "x", zip: None }, kind: Kind.Pair(3, "p"), scores: {"m": 1.5},
+    next: User { name: "B", age: 4, tags: [], home: Address { street: "", zip: 7 }, kind: Kind.Admin, scores: {}, next: None }
+  }
+  let text = json.write(u)
+  print(text)
+  let back = load(text)
+  print(back.is_ok())
+  if let v = back { print(json.write(v) == text) }
+  print(json.pretty(u.home), json.pretty([1, 2]), json.pretty({"a": [true]}))
+  print(load("{\"name\": 3}"))
+  print(load("{\"name\": \"x\",\n \"home\": {\"street\": \"s\"}, \"extra\": [1, {\"a\": null}], \"tags\": [], \"kind\": {\"Guest\": 5}, \"scores\": {\"q\": 1e2}}"))
+  print(load("{\"name\": \"x\", \"tags\": []}"))
+  let any: Json = json.read("[1, 2.5, \"\\u00e9\\ud83d\\ude00\", null, {\"k\": [false]}, 12345678901234567890]")
+  print(any)
+  print(json.write(any))
+  let xs: [(int, str)] = json.read("[[1, \"a\"], [2, \"b\"]]")
+  print(xs)
+  let bad: [u8] or str = json.read("[1, 300]")
+  print(bad)
+  let m: Map[int, bool] = json.read("{\"5\": true}")
+  print(m, json.write(m))
+  print("hi".as_bytes().to_hex(), "hello".as_bytes().to_base64(), "aGVsbG8=".from_base64(), "6869".from_hex(), "a".from_base64())
+}

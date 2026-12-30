@@ -1,0 +1,36 @@
+// end 1
+// end 2
+// end 5
+// end 7
+// end 8
+// 70 other text that is quite long enough
+// ["a!", "b!"]
+// end 80
+// end 70
+// end 50
+// end 12
+// end 11
+struct H {
+  n: int
+  mut fn drop() { print("end", self.n) }
+}
+enum E { One(H, str), Two }
+fn main() {
+  var l = [H { n: 1 }, H { n: 2 }]
+  for mut x in l { x = H { n: x.n + 10 } }
+  var m: Map[str, H] = {"a": H { n: 5 }}
+  for k, mut v in m { v = H { n: 50 } }
+  var e = One(H { n: 7 }, "hello")
+  match mut e {
+    One(h, s) => {
+      h = H { n: 70 }
+      s = "other text that is quite long enough"
+    }, _ => {}
+  }
+  var o: H? = H { n: 8 }
+  match mut o { Some(h) => h = H { n: 80 }, None => {} }
+  match e { One(h, s) => print(h.n, s), _ => {} }
+  var names = ["a", "b"]
+  for mut s in names { s = s + "!" }
+  print(names)
+}

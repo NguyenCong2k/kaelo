@@ -1,0 +1,38 @@
+struct P {
+  name: str, tags: [str]
+  fn size() -> usize { self.name.len + self.tags.len }
+  fn both(o: P) -> usize { self.size() + o.size() }
+  fn renamed(name: str) -> P { P { name: name, tags: self.tags.clone() } }
+}
+enum Shape { Named(str), Dot }
+fn make(n: int) -> P { P { name: f"p{n}", tags: ["a", "b"] } }
+fn len_of(s: str) -> usize { s.len }
+fn twice(s: str, t: str) -> usize { len_of(s) + len_of(t) }
+fn early(v: [str], k: usize) -> usize or str {
+  if k >= v.len { fail f"bad {k}" }
+  v[k].len
+}
+fn chain(k: usize) -> usize or str {
+  let a = early(["x", "yy"], k)?
+  a + early(["zzz"], 0)?
+}
+fn map_size(m: Map[str, int]) -> int { (m.get("a") ?? 0) + m.len as int }
+fn deep(v: [[int]]) -> int {
+  var s = 0 for r in v { s += row(r) }
+  s
+}
+fn row(v: [int]) -> int {
+  var s = 0 for x in v { s += x }
+  s
+}
+// = 69
+fn t0() -> int {
+  let p = make(3)
+  let q = p.renamed("other")
+  let s: str = "abc"
+  var m: Map[str, int] = {}
+  m.insert("a", 4)
+  var total: usize = p.both(q) + p.size() + make(5).size() + len_of("lit") + len_of(p.name) + twice(s, s) + twice(f"{1}", s)
+  for i in (0 as usize)..3 { match chain(i) { n => { total += n } fail e => { total += e.len + len_of(e) } } }
+  total as int + map_size(m) + map_size(m) + deep([[1, 2], [3]])
+}

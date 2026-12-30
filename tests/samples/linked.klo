@@ -1,0 +1,74 @@
+struct Node { key: int, left: Node?, right: Node? }
+fn insert(mut at: Node?, key: int) {
+  match mut at {
+    None => { at = Node { key: key, left: None, right: None } },
+    n => if key < n.key { insert(mut n.left, key) } else { insert(mut n.right, key) },
+  }
+}
+fn total(at: Node?) -> int { match at { None => 0, n => n.key + total(n.left) + total(n.right) } }
+fn height(at: Node?) -> int { if let n = at { 1 + max(height(n.left), height(n.right)) } else { 0 } }
+fn low(at: Node?) -> Node? { match at { None => None, n => if n.left.is_none() { n } else { low(n.left) } } }
+struct List {
+  head: Link?, len: int
+  mut fn push(v: int) {
+    let old = self.head.take()
+    self.head = Link { v: v, next: old }
+    self.len += 1
+  }
+  mut fn pop() -> int? {
+    match self.head.take() {
+      None => None, l => {
+        self.head = l.next
+        self.len -= 1
+        l.v
+      }
+    }
+  }
+  fn sum() -> int {
+    var s = 0
+    var at = self.head
+    while let l = at {
+      s += l.v
+      at = l.next
+    }
+    s
+  }
+  mut fn reverse() {
+    var prev: Link? = None
+    var at = self.head.take()
+    while let link = at {
+      var l = link
+      at = l.next
+      l.next = prev
+      prev = l
+    }
+    self.head = prev
+  }
+}
+struct Link { v: int, next: Link? }
+fn t1() -> int {
+  var root = None
+  for k in [5, 2, 8, 1] { insert(mut root, k) }
+  total(root) * 100 + height(root) * 10 + (low(root) ?? panic("none")).key
+}
+// = 2112
+fn t2() -> int {
+  var root: Node? = Node { key: 5, left: None, right: None }
+  insert(mut root, 7)
+  let copy = root
+  insert(mut root, 9)
+  total(root) * 100 + total(copy)
+}
+// = 643
+fn t3() -> int {
+  var l = List { head: None, len: 0 }
+  for i in 1..=4 { l.push(i) }
+  let last = l.pop() ?? panic("none")
+  l.sum() * 100 + last * 10 + l.len
+}
+// = 10
+fn t4() -> int {
+  let nodes = [Node { key: 5, left: None, right: None }]
+  let top = nodes.last()
+  total(top) + total(nodes.first())
+}

@@ -1,0 +1,91 @@
+// Whole numbers: powers, digits, ranges as lists, chance, and what the runs of a `parallel for` have found.
+
+fn int_pow[T](base: T, power: usize) -> T {
+  var result: T = 1
+  var square = base
+  var left = power
+  while left > 0 {
+    if left % 2 == 1 { result *= square }
+    left /= 2
+    if left > 0 { square *= square }
+  }
+  result
+}
+
+fn int_digits(value: u64, base: u64, upper: bool) -> str {
+  let digits = (if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }).as_bytes()
+  var rest = value
+  var out: [u8] = []
+  while true {
+    out.push(digits[rest % base])
+    rest /= base
+    if rest == 0 { break }
+  }
+  var text = ""
+  for i in (0..out.len).rev() { text.push_byte(out[i]) }
+  text
+}
+
+fn int_list[T](from: T, to: T) -> [T] {
+  var out: [T] = []
+  for i in from..to { out.push(i) }
+  out
+}
+
+fn int_list_to[T](from: T, last: T) -> [T] {
+  var out: [T] = []
+  for i in from..=last { out.push(i) }
+  out
+}
+
+// What the runs of a `parallel for` have found, put together: always in the same order, whatever the threads did. Halves are
+// added to halves, so a sum of floats loses much less than one that is made number by number.
+fn gathered_sum[T](mut v: [T]) -> T {
+  var n = v.len
+  while n > 1 {
+    let half = (n + 1) / 2
+    for i in 0..n - half { v[i] += v[half + i] }
+    n = half
+  }
+  v[0]
+}
+fn gathered_max[T](mut v: [T]) -> T {
+  var best = v[0]
+  for x in v { best = best.max(x) }
+  best
+}
+fn gathered_min[T](mut v: [T]) -> T {
+  var best = v[0]
+  for x in v { best = best.min(x) }
+  best
+}
+
+fn random_between(low: int, high: int) -> int {
+  if high <= low { panic("random() of an empty range") }
+  rand.between(low, high - 1)
+}
+fn random_to(low: int, last: int) -> int {
+  if last < low { panic("random() of an empty range") }
+  rand.between(low, last)
+}
+
+// -1, 0 or 1. What is no number (NaN) comes after all numbers: so each list has one order, and a sort always finds it.
+fn order[T](a: T, b: T) -> i32 {
+  if a < b or a == a and b != b { -1 } else if b < a or b == b and a != a { 1 } else { 0 }
+}
+
+pub fn smaller[T](a: T, b: T) -> T { if b < a { b } else { a } }
+
+pub fn larger[T](a: T, b: T) -> T { if a < b { b } else { a } }
+
+// 1234567.5 as 1,234,567.5: a comma between each three digits before the point.
+fn with_commas(number: str) -> str {
+  let end = number.find(".") ?? number.len
+  let first = if number.starts_with("-") { 1 } else { 0 }
+  var out = ""
+  for i, c in number {
+    if i > first and i < end and (end - i) % 3 == 0 { out += ',' }
+    out += c
+  }
+  out
+}

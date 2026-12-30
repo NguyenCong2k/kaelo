@@ -1,0 +1,9 @@
+// {"a": {"x": 6, "y": 2}} 2
+
+fn main() {
+  var m: Map[str, Map[str, int]] = {}
+  m["a"] = {"x": 1}
+  m["a"]["y"] = 2
+  m["a"]["x"] += 5
+  print(m, m["a"].len)
+}

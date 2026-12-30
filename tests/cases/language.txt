@@ -1,0 +1,337 @@
+#ty_opt = 7
+fn f(x: int?) -> int? { match x { v => v + 1, None => None } }
+fn t0() -> int { let a: int? = 5
+ (f(a) ?? 0) + (f(None) ?? 1) }
+#ty_nested = 6
+fn f() -> [int?] { [1, None, 5] }
+fn t0() -> int { var s = 0
+ for x in f() { s += x ?? 0 }
+ s }
+#ty_res_opt = 3
+fn f(n: int) -> int? or str { if n < 0 { fail "neg" }
+ if n == 0 { return None }
+ n }
+fn t0() -> int { match f(3) { v => v ?? 0, fail _ => 9 } }
+#ty_void = 1
+fn f(n: int) or str { if n < 0 { fail "neg" } }
+fn t0() -> int { if f(1).is_ok() and f(-1).is_err() { 1 } else { 0 } }
+#ty_map_set = 5
+fn t0() -> int { var m: Map[str, int] = {}
+ m["a"] += 2
+ var s: Set[int] = {}
+ s.insert(1)
+ s.insert(1)
+ var n: Map[str, [int]] = {}
+ n["x"].push(4)
+ m["a"] + s.len as int * 2 + n.len as int }
+#ty_fnptr = 8
+fn ap(f: fn(int) -> int?, x: int) -> int { f(x) ?? 0 }
+fn half(x: int) -> int? { if x % 2 == 0 { x / 2 } else { None } }
+fn t0() -> int { ap(half, 16) + ap(half, 3) }
+#ty_tuple = 9
+fn f() -> (int, str)? { (4, "hello") }
+fn t0() -> int { match f() { (a, s) => a + s.len as int, None => 0 } }
+#ty_generic = 4
+fn first[T](xs: [T]) -> T? { if xs.is_empty() { return None }
+ xs[0] }
+struct Keep[T] { it: T? }
+fn t0() -> int { var k: Keep[int] = Keep {}
+ k.it = first([4, 5])
+ k.it ?? 0 }
+#val_question = 12
+struct P { x: int, y: int }
+fn g(a: int?) -> P? { let found = a
+ P { x: found?, y: 5 } }
+fn t0() -> int { let p = g(7) ?? return 0
+ p.x + p.y }
+#leave_break = 6
+fn t0() -> int { var s = 0
+ for t in ["1", "2", "3", "x", "9"] { let n = t.to_int() ?? break
+  s += n }
+ s }
+#leave_expr = 21
+fn f(a: int?) -> int { 1 + (a ?? return 20) }
+fn t0() -> int { f(None) + f(0) }
+#trail_comma = 3
+fn add(a: int, b: int) -> int { a + b }
+fn t0() -> int { add(
+  1,
+  2,
+ ) }
+#defer_line = 11
+fn f(mut v: [int]) { defer v.push(1)
+ v.push(5) }
+fn t0() -> int { var v: [int] = []
+ f(mut v)
+ v[0] * 2 + v[1] }
+#flat_spec = 4
+fn clamp(x: int, lo: int, hi: int) -> int
+  require lo <= hi
+  ensure result >= lo and result <= hi
+{ if x < lo { lo } else if x > hi { hi } else { x } }
+fn t0() -> int { clamp(9, 0, 4) }
+#flat_match = 2
+fn find(v: Slice[int], t: int) -> usize?
+  ensure match result { i => v[i] == t, None => forall x in v: x != t }
+{ for i, x in v { if x == t { return i } }
+ None }
+fn t0() -> int { if find([1, 2, 3], 9).is_some() { return 0 }
+ (find([1, 2, 3], 3) ?? 0) as int }
+#flat_generic = 3
+fn pick[T](v: [T], i: usize) -> T
+  require i < v.len
+  ensure match i { 0 => true, _ => v.len > 1 }
+{ v[i] }
+fn after() -> int { 1 }
+fn t0() -> int { pick([1, 2], 1) + after() }
+#exists_name = 1
+fn t0() -> int { let exists = true
+ if exists { 1 } else { 0 } }
+#own_map = 4
+struct Map { w: int }
+fn t0() -> int { let m = Map { w: 4 }
+ m.w }
+#box_any = 100
+interface Shape { fn area() -> int }
+struct Sq: Shape {
+  s: int
+  fn area() -> int { self.s * self.s }
+}
+struct Re: Shape {
+  w: int, h: int
+  fn area() -> int { self.w * self.h }
+}
+struct Tree { shape: Shape, next: Tree? }
+fn total(t: Tree) -> int { t.shape.area() + (match t.next { n => total(n), None => 0 }) }
+fn t0() -> int { total(Tree { shape: Sq { s: 8 }, next: Tree { shape: Re { w: 4, h: 9 } } }) }
+#uses_none = 2
+fn t0() -> int uses clock { let a = now()
+ if a > 0 { 2 } else { 0 } }
+
+#ssa1 = 3
+struct T { a: str, v: [int] }
+fn t0() -> int { let c = [T { a: "x", v: [1, 2] }, T { a: "y", v: [3] }]
+ c.map(|s| s.v.len).sum() as int }
+#ssa2 = 3
+struct T { a: str, v: [int] }
+fn t0() -> int { let c = [T { a: "x", v: [1, 2] }, T { a: "y", v: [3] }]
+ var n = 0
+ for i, s in c { n += s.v.len }
+ n as int }
+#ssa3 = 4
+struct T { a: str?, n: int }
+fn t0() -> int { let c = [T { a: None, n: 1 }, T { a: "abc", n: 1 }]
+ var n = 0
+ for t in c { let who = t.a ?? "z"
+  n += who.len }
+ n as int }
+#ssa4 = 4
+struct T { a: str?, n: int }
+fn t0() -> int { let c = [T { a: None, n: 1 }, T { a: "abc", n: 1 }]
+ var n = 0
+ for i, t in c { n += (t.a ?? "z").len }
+ n as int }
+#gen_lit = 2
+struct C[V] { limit: usize, items: Map[str, V] }
+fn t0() -> int { var c: C[int] = C { limit: 2 }
+ c.items["a"] = 1
+ c.limit as int }
+#gen_lit2 = 2
+struct C[V] { limit: usize, items: [V] }
+fn t0() -> int { var c: C[int] = C { limit: 2 }
+ c.items.push(1)
+ c.limit as int }
+#gen_lit3 = 1
+struct C[V] { items: Map[str, V] }
+fn t0() -> int { var c: C[int] = C {}
+ c.items["a"] = 1
+ c.items["a"] }
+#nested_text = 3
+fn t0() -> int { let a: str? = None
+ let s = f"{a ?? "abc"}"
+ s.len as int }
+#loop3 = 66
+fn t0() -> int { var s = 0
+ for (a, b, c) in [(1, 2, 3), (10, 20, 30)] { s += a + b + c }
+ s }
+#loop_i2 = 36
+fn t0() -> int { var s = 0
+ for i, (a, t) in [(1, "x"), (30, "abc")] { s += a + t.len as int + i as int }
+ s }
+#loop_pair = 3
+fn t0() -> int { var s = 0
+ for (a, b) in [(1, 2)] { s += a + b }
+ s }
+#box_payload = 5
+enum E { Num(int) Add(E, E) Maybe(int?) }
+fn ev(e: E) -> int { match e { Num(x) => x, Add(a, b) => ev(a) + ev(b), Maybe(m) => m ?? 0 } }
+fn t0() -> int { ev(Add(Num(2), Add(Maybe(3), Maybe(None)))) }
+#retain = 24
+fn t0() -> int { var v = [1, 2, 3, 4]
+ v.retain(|x| x % 2 == 0)
+ v[0] * 10 + v[1] }
+#retain_own = 2
+struct B { v: [str] }
+fn t0() -> int { var b = B { v: ["a", "b", "a", "c"] }
+ let k = "a"
+ b.v.retain(|x| x != k)
+ b.v.len as int }
+#sorted_by = 31
+fn t0() -> int { let v = [1, 3, 2]
+ let w = v.sorted_by(|a, b| b < a)
+ w[0] * 10 + w[2] }
+#sorted_key = 13
+struct P { n: int }
+fn t0() -> int { let w = [P { n: 3 }, P { n: 1 }].sorted_by_key(|p| p.n)
+ w[0].n * 10 + w[1].n }
+#split_once = 12
+fn f(t: str) -> int? { let (a, b) = t.split_once("=")?
+ a.len as int * 10 + b.len as int }
+fn t0() -> int { (f("a=bc") ?? 0) + (f("zz") ?? 0) }
+#strip = 5
+fn t0() -> int { let a = "abc".strip_prefix("a") ?? ""
+ let b = "abc".strip_suffix("x") ?? "zzz"
+ (a.len + b.len) as int }
+#case_vn = 1
+fn t0() -> int { assert_eq("Bình ăn phở, đường Điện Biên Phủ ươn".upper(), "BÌNH ĂN PHỞ, ĐƯỜNG ĐIỆN BIÊN PHỦ ƯƠN")
+ assert_eq("BÌNH ĂN PHỞ, ĐƯỜNG ỲỸỴ Ơ 9z".lower(), "bình ăn phở, đường ỳỹỵ ơ 9z")
+ assert_eq("Привет ёж".upper(), "ПРИВЕТ ЁЖ")
+ assert_eq("😀 ok 中".upper(), "😀 OK 中")
+ assert_eq("Ÿ÷×ß".lower().upper(), "Ÿ÷×ß")
+ 1 }
+#pad_vn = 1
+fn t0() -> int { let s = "Bình"
+ assert_eq(f"{s:<6}|{s:>6}|{s:^6}|", "Bình  |  Bình| Bình |")
+ let n = -5
+ assert_eq(f"{n:05}|{"ab":<4}|", "-0005|ab  |")
+ 1 }
+#wrap = 7
+enum Fail { File(str), Empty, Bad(int) }
+fn a() -> int or str { fail "x" }
+fn b() -> int or int { fail 3 }
+fn go(n: int) -> int or Fail { if n == 1 { return a()? }
+ let q = b()?
+ q }
+fn t0() -> int { var s = 0
+ match go(1) { x => s += x
+  fail File(w) => s += w.len as int
+  fail _ => s += 100 }
+ match go(2) { x => s += x
+  fail Bad(k) => s += k * 2
+  fail _ => s += 100 }
+ s }
+#lost_ok = 1
+fn a() or str { fail "x" }
+fn t0() -> int { let _ = a()
+ 1 }
+#pi = 3
+fn t0() -> int { math.PI as int }
+#text = 6
+enum E1 { Bad(int) }
+fn a() -> int or E1 { fail Bad(4) }
+fn b() -> int or str { a()? }
+fn t0() -> int { match b() { n => n, fail w => w.len as int } }
+#types_of_another_file_in_every_container = 22
+struct T { n: int }
+enum Fail { Bad, Low(int) }
+struct SliceInfo { n: int }
+struct Pair[A] { a: A, b: A? }
+fn both[T](x: T, y: [T]) -> (T, int) { (x, y.len) }
+fn at(m: Map[str, [T]], k: str) -> T or Fail {
+  let xs = m.get(k) ?? fail Bad
+  if xs.is_empty() { fail Low(3) }
+  T { n: xs[0].n }
+}
+fn found(o: (T, T?)?) -> int { match o { Some(p) => p.0.n + (p.1 ?? T { n: 5 }).n, None => 100 } }
+fn t0() -> int {
+  var m: Map[str, [T]] = {}
+  m["a"] = [T { n: 2 }]
+  m["b"] = []
+  var s = 0
+  for k in ["a", "b", "c"] { match at(m, k) { x => s += x.n
+    fail Low(d) => s += d
+    fail _ => s += 1 } }
+  let (t, k) = both(T { n: 4 }, [T { n: 1 }])
+  let p = Pair { a: T { n: 1 }, b: T { n: 1 } }
+  let q: Map[(int, str), T?] = { (1, "x"): T { n: 1 } }
+  s + t.n + k + found((T { n: 3 }, None)) + p.a.n + (p.b ?? T { n: 50 }).n + q.len as int + SliceInfo { n: 0 }.n
+}
+#no_later_line_changes_a_number = 1
+fn t0() -> int { let v = [10, 20, 30]
+ var x = 3
+ let first = x -% 5
+ let y = x as u8
+ let w = x *% 5000000000000000000
+ var i = 2
+ var s = 0
+ while i >= 0 { s += v[i]
+  i -= 1 }
+ var n = 0
+ n += v.len
+ assert_eq((first, y as int, w, s, n - 5, i), (-2, 3, -3446744073709551616, 60, -2, -1))
+ 1 }
+#boxed_values_are_equal_by_what_they_hold = 1
+struct Node { v: int, next: Node? }
+enum X { Num(int), Neg(X), Two(X, X), Many([X]) }
+struct Tree { name: str, kids: [Tree] }
+fn chain(n: int) -> Node? { var out: Node? = None
+ for i in 0..n { out = Node { v: i, next: out } }
+ out }
+fn t0() -> int {
+ assert(chain(5) == chain(5) and chain(5) != chain(6) and not (chain(4) != chain(4)))
+ let a = Two(Num(1), Neg(Num(2)))
+ let b = Two(Num(1), Neg(Num(2)))
+ assert(a == b and a == a and a != Neg(Num(1)) and [Num(3), a.clone()].contains(b))
+ assert(Many([Num(1), a.clone()]) == Many([Num(1), b.clone()]))
+ let t = Tree { name: "a", kids: [Tree { name: "b", kids: [] }] }
+ assert(t == t.clone() and ([chain(1), chain(2)].index_of(chain(2)) ?? 9) == 1)
+ 1 }
+#what_stands_left_is_read_first = 1212
+fn up(mut n: int) -> int { n += 1
+ n }
+fn word(mut n: int) -> str { n += 1
+ "z" }
+fn put(a: int, b: int, c: str) -> int { a * 10 + b }
+fn t0() -> int { var n = 1
+ let first = put(n, up(mut n), "a" + "b")
+ n = 1
+ let second = put(n, up(mut n), word(mut n))
+ n = 1
+ assert(not (n in [up(mut n)]))
+ n = 1
+ assert(match (n, up(mut n)) { (1, 2) => true, _ => false })
+ first * 100 + second }
+#a_short_function_takes_a_text_made_there = 3
+fn t0() -> int { let twice = |x: str| x + "b"
+ twice("q" + "r").len as int }
+#a_short_function_that_ends_in_a_text = 311
+fn t0() -> int { let names = ["ann", "bob"]
+ var n = 0
+ let pick = |i: int| { n += 1
+  names[i] }
+ let made = |i: int| { let t = "abc" + "def"
+  t[i..] }
+ assert(pick(1) == "bob")
+ assert_eq(made(1), "bcdef")
+ pick(0).len as int * 100 + 10 + n - 1 }
+#an_empty_list_is_told_later = 1117
+fn t0() -> int { var a = []
+ let before = a.len
+ a.push(7)
+ var b = []
+ for i in 0..3 { if i > 0 { b.push([i]) } }
+ var best = None
+ for x in a { if best == None { best = x } }
+ var words = []
+ for w in ["b", "a"] { words.push(w) }
+ var m = {}
+ m["k"] = []
+ m["k"].push(1.5)
+ let same = [1, 2].map(|x| [x, 1].map(|y| y + x).sum()).sum()
+ let first = ["x", "yy"].map(|s| s + "z").find(|s| s.len == 3)
+ if words != ["b", "a"] or first != "yyz" or m["k"][0] != 1.5 or same != 11 { return 0 }
+ before as int + (best ?? 0) + b[1][0] * 5 + 1100 }
+#none_is_asked_for_first = 9
+fn t0() -> int { var best = None
+ for x in [4, 9, 2] { if best == None or x > (best ?? 0) { best = x } }
+ if None != best { best ?? 0 } else { 0 } }

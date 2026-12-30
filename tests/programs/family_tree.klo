@@ -1,0 +1,36 @@
+// 100
+
+struct Node {
+  key: int
+  left: Node?
+  right: Node?
+
+  mut fn insert(key: int) {
+    if key < self.key {
+      match mut self.left {
+        child => child.insert(key)
+        None => self.left = Node { key }
+      }
+    } else if key > self.key {
+      match mut self.right {
+        child => child.insert(key)
+        None => self.right = Node { key }
+      }
+    }
+  }
+  fn sum() -> int {
+    let l = match self.left { n => n.sum(), None => 0 }
+    let r = match self.right { n => n.sum(), None => 0 }
+    self.key + l + r
+  }
+}
+fn demo_tree() -> int {
+  var root = Node { key: 5 }
+  for k in [2, 8, 1, 4, 9] {
+    root.insert(k)
+  }
+  let backup = root
+  root.insert(100)
+  root.sum() - backup.sum()
+}
+fn main() { print(demo_tree()) }

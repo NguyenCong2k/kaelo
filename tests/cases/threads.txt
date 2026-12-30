@@ -1,0 +1,641 @@
+#par_words = 60
+fn t0() -> int { var v = [0; 10]
+ parallel for i in 0..v.len { v[i] = i as int }
+ var a = 0
+ var b = 0
+ parallel { spawn { a = 10 } spawn { b = 5 } }
+ v.sum() + a + b }
+#map_per_element = 4
+struct S { m: Map[int, int] }
+fn t0() -> int { var v = [S {}, S {}, S {}, S {}]
+ parallel for i in 0..4 { v[i].m[7] = i as int }
+ var n = 0
+ for s in v { n += s.m.len }
+ n as int }
+#map_read_only = 3
+fn t0() -> int { let m = {0: 1, 1: 2}
+ var v = [0; 2]
+ parallel for i in 0..2 { v[i] = m[i as int] }
+ v.sum() }
+#own_row = 6
+fn t0() -> int { var a = [[1, 2], [3, 4]]
+ parallel for i in 0..2 { a[i][0] = 0 }
+ a[0][0] + a[0][1] + a[1][0] + a[1][1] }
+#own_pair = 23
+fn t0() -> int { var a = [(1, 2), (3, 4)]
+ parallel for i in 0..2 { a[i].0 = i as int * 10
+   a[i].1 = a[i].1 * 2 }
+ a[0].0 + a[1].0 + a[1].1 + a[0].1 + 1 }
+#two_parts = 33
+fn t0() -> int { var p = (0, 0)
+ parallel { spawn { p.0 = 11 }
+  spawn { p.1 = 22 } }
+ p.0 + p.1 }
+#two_fields = 33
+struct P { a: int, b: int }
+fn t0() -> int { var p = P { a: 0, b: 0 }
+ parallel { spawn { p.a = 11 }
+  spawn { p.b = 22 } }
+ p.a + p.b }
+#two_rows = 5
+fn t0() -> int { var a = [[1, 2], [3, 4]]
+ parallel { spawn { a[0][0] = 2 }
+  spawn { a[1][0] = 3 } }
+ a[0][0] + a[1][0] }
+#opt_ok_or = 4
+fn f(o: Mutex[int]?) -> Mutex[int] or str { o ?? fail "none" }
+fn t0() -> int { match f(Mutex[int].new(4)) { m => m.into_inner(), fail _ => 0 } }
+#par_incl = 15
+fn t0() -> int { var v = [0, 0, 0, 0, 0]
+ let last = (4 as usize)
+ parallel for i in 0..=last { v[i] = 3 }
+ v.sum() }
+#align_par = 9
+fn t0() -> int { let a = (4 as i128)
+ let b = (5 as i128)
+ let one = 1
+ var v = [0, 0, 0]
+ parallel for i in 0..3 { v[i] = (a + b) as int * one / 3 }
+ v.sum() }
+#cut = 40
+fn f(mut a: [int], k: usize) {
+  parallel for i in 0..4 {
+    var s = a[i * k..(i + 1) * k]
+    for mut x in s { x += 1 }
+  }
+}
+fn t0() -> int { var a = [0; 40]
+ f(mut a, 10)
+ a.sum() }
+#cut2 = 40
+fn f(mut a: [int], k: usize) {
+  parallel for i in 0..4 {
+    for mut x in a[i * k..(i + 1) * k] { x += 1 }
+  }
+}
+fn t0() -> int { var a = [0; 40]
+ f(mut a, 10)
+ a.sum() }
+#nat = 50
+fn t0() -> int { var a = [0; 50]
+ let size = 10
+ parallel for part in 0..5 {
+   for j in part * size..(part + 1) * size { a[j] = 1 }
+ }
+ a.sum() }
+#cont = 25
+fn t0() -> int { var a = [0; 50]
+ parallel for i in 0..50 { if i % 2 == 0 { continue }
+ a[i] = 1 }
+ a.sum() }
+#thr = 45
+fn t0() -> int { let m = Mutex.new(0)
+ parallel for i in 0..10 threads 4 { lock total = m { total += i } }
+ lock total = m { return total }
+}
+#cast2 = 5
+fn t0() -> int { (5 as u8) as int }
+#clock_cap_in_parallel_workers fine
+        @export_c pub fn t0() -> int uses clock {
+            let acc = AtomicI64.new(0)
+            parallel for tid in 0..4 threads 4 {
+                let t = clock.monotonic_ns()
+                if t > (0 as u64) {
+                    let _ = acc.fetch_add(1)
+                }
+            }
+            return acc.load()
+        }
+
+
+#thread_pool_repeated_dispatches fine
+        @export_c pub fn t0() -> int uses clock {
+            let acc = AtomicI64.new(0)
+            for _r in 0..(20 as usize) {
+                parallel for tid in 0..4 threads 4 {
+                    let _ = acc.fetch_add((tid as int) + 1)
+                }
+            }
+            var data: [int] = []
+            data.resize(64, 0)
+            let sl = data.as_mut_slice()
+            for _r in 0..(10 as usize) {
+                parallel for i in 0..sl.len threads 4 {
+                    sl[i] += 1
+                }
+            }
+            var sum: int = acc.load()
+            for i in 0..sl.len { sum += sl[i] }
+            return sum
+        }
+
+
+#workers fine
+        @export_c pub fn t0() -> int {
+            let n = AtomicI64.new(0)
+            let best = AtomicI64.new(100)
+            let flag = AtomicBool.new(false)
+            let m = Mutex[[int]].new([])
+            parallel for tid in 0..4 threads 4 {
+                for i in 0..100 {
+                    n.fetch_add(1)
+                    lock g = m { g.push(i) }
+                }
+                best.fetch_min(tid as int)
+                flag.swap(true)
+            }
+            let v = m.into_inner()
+            if flag.load() and best.compare_exchange(0, 5) {
+                return n.load() + best.load() + (v.len as int)
+            }
+            return 0
+        }
+
+
+#unlock_early fine
+        fn early(mut m: Mutex[int], opt: int?) -> int? {
+            lock x = m {
+                x += 1
+                let v = opt?
+                if v > 0 { return x }
+            }
+            return None
+        }
+        @export_c pub fn t0() -> int {
+            var m = Mutex.new(0)
+            let a = early(mut m, None)
+            let b = early(mut m, 3)
+            for i in 0..2 { lock x = m { x += 1 break } }
+            return m.into_inner()
+        }
+
+
+#collections fine
+        @export_c pub fn t0() -> int {
+            var s: Set[str] = {}
+            if not s.insert("abc") { return 0 }
+            if s.insert("abc") or not s.contains("abc") { return 1 }
+            var h = MaxHeap {}
+            h.push(1.0, "a")
+            h.push(5.0, "abc")
+            let (k, x) = h.pop() ?? ((0.0, ""))
+            var v: [str] = []
+            v.push(x)
+            v.push("")
+            let y = v.swap_remove(0)
+            v.truncate(0)
+            var a: [i32] = []
+            a.push(5)
+            a.push(9)
+            a.push(1)
+            a.sort()
+            let last = a.pop() ?? 0
+            let m = Mutex[MinHeap[int, int]].new(MinHeap {})
+            parallel for tid in 0..4 threads 4 { lock q = m { q.push(tid as int, 2) } }
+            var q = m.into_inner()
+            let first = q.peek_key() ?? 10
+            return (last as int) + (y.len as int) + (q.len as int) + first
+        }
+
+#nested_and_oversubscribed_workers fine
+        fn inner() -> int {
+            let a = AtomicI64.new(0)
+            parallel for i in 0..2 threads 2 { let _ = a.fetch_add(1) }
+            return a.load()
+        }
+        @export_c pub fn t0() -> int {
+            let total = AtomicI64.new(0)
+            parallel for i in 0..67 threads 67 {
+                let _ = total.fetch_add((i as int) + inner())
+            }
+            return total.load()
+        }
+
+
+#guide_compiles_19 fine
+fn main() {
+  let hits = AtomicI64.new(0)
+  let squares = Mutex[[int]].new([])
+  parallel for id in 0..4 threads 4 {
+    for i in 0..100 { hits.fetch_add(1) }
+    lock list = squares { list.push(id * id) }
+  }
+  print(hits.load(), squares.into_inner().sorted())
+}
+#guide_compiles_20 fine
+fn double_all(v: Slice[float], mut out: Slice[float]) {
+  parallel for i in 0..v.len { out[i] = v[i] * 2.0 }
+}
+fn main() {
+  let v = [1.0, 2.5]
+  var out = [0.0; 2]
+  double_all(v, mut out)
+  print(out)
+  var a = [3, 1, 2]
+  a.sort_by(|x, y| y - x)
+  print(a)
+}
+#accepts_4 fine
+fn f(mut a: Slice[int], k: usize) { parallel for i in 0..4 { var s = a[i * k..(i + 1) * k]
+ for mut x in s { x += 1 } } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#accepts_5 fine
+fn f(mut a: Slice[int]) { let (l, r) = split_at(mut a, a.len / (2 as usize))
+ parallel { spawn { for mut x in l { x = 1 } } spawn { for mut x in r { x = 2 } } } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#accepts_9 fine
+fn f() { let m = Mutex.new(1)
+ lock x = m { x = 2 }
+ lock y = m { y = 3 } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#no_hot_heap_allocations fine
+fn probe(mut a: Slice[int]) {
+    parallel for tid in 0..4 threads 4 { let _ = tid + 1 }
+    parallel for i in 0..a.len threads 4 { a[i] += 1 }
+}
+
+#agree_59 = 5140
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = [0; 100]
+ parallel for i in 0..v.len { v[i] = i as int + size(f"{i}") }
+ return total(v) }
+#agree_60 = 600
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = [0; 100]
+ parallel for i in 0..v.len { var s = 0
+ for x in [1, 2, 3] { s += x }
+ v[i] = s }
+ return total(v) }
+#agree_61 = 40
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let m = Mutex[str].new("")
+ parallel for id in 0..4 threads 4 { for i in 0..10 { lock s = m { s += "x" } } }
+ let s = m.into_inner()
+ return size(s) }
+#tuple_unpack_in_parallel_for fine
+fn pair_of(i: int) -> (int, int) {
+    return (i * 2, i * 3)
+}
+
+fn par_tuple_unpack(mut out_arr: Slice[int]) {
+    parallel for i in 0..out_arr.len {
+        let (a, b) = pair_of(i as int)
+        out_arr[i] = a + b
+    }
+}
+
+#nested = 122500
+fn t0() -> int { var g = [[0; 50]; 50]
+ parallel for i in 0..50 { parallel for j in 0..50 { g[i][j] = (i + j) as int } }
+ g.map(|r| r.sum()).sum() }
+#split_again = 987
+fn fib(n: int) -> int { if n < 2 { return n }
+ var a = 0
+ var b = 0
+ parallel { spawn { a = fib(n - 1) }
+  spawn { b = fib(n - 2) } }
+ a + b }
+fn t0() -> int { fib(16) }
+#no_threads stops
+fn t0() -> int { var n = 0
+ let v = Mutex.new(0)
+ parallel for i in 0..4 threads n as usize { lock x = v { x += 1 } }
+ 1 }
+#chan_queue = 12
+fn t0() -> int { let c: Channel[int] = Channel.new(3)
+ c.send(1)
+ c.send(2)
+ let a = c.receive() ?? 0
+ c.send(4)
+ c.send(5)
+ c.close()
+ var n = a
+ for x in c { n += x }
+ if c.receive() == None { n } else { 0 } }
+#chan_two = 499500
+fn t0() -> int { let c: Channel[int] = Channel.new(2)
+ var n = 0
+ parallel { spawn { for i in 0..1000 { c.send(i) }
+   c.close() }
+  spawn { for x in c { n += x } } }
+ n }
+#chan_crew = 9900
+struct Desk { jobs: Channel[int], done: Channel[int] }
+fn worker(d: Desk) { for j in d.jobs { d.done.send(j * 2) } }
+fn t0() -> int { let d = Desk { jobs: Channel.new(1), done: Channel.new(1) }
+ var n = 0
+ parallel { spawn { for i in 0..100 { d.jobs.send(i) }
+   d.jobs.close() }
+  spawn { parallel for w in 0..4 threads 4 { worker(d) }
+   d.done.close() }
+  spawn { while let x = d.done.receive() { n += x } } }
+ n }
+#chan_each_way = 50
+fn t0() -> int { let there: Channel[int] = Channel.new(1)
+ let back: Channel[int] = Channel.new(1)
+ var n = 0
+ parallel { spawn { for i in 0..50 { there.send(1)
+    n += back.receive() ?? 100 } }
+  spawn { for i in 0..50 { back.send(there.receive() ?? 100) } } }
+ n }
+#chan_owned = 6
+struct Tree { v: int, left: Tree? }
+fn t0() -> int { let c: Channel[Tree] = Channel.new(4)
+ let words: Channel[(str, [int])] = Channel.new(4)
+ words.send(("ab", [1]))
+ words.send(("left behind in the channel, longer than 24 bytes", [2, 3]))
+ parallel { spawn { for i in 1..4 { c.send(Tree { v: i, left: Tree { v: i, left: None } }) }
+   c.close() }
+  spawn { } }
+ var n = 0
+ for t in c { if t.left != None { n += t.v } }
+ if let (w, l) = words.receive() { n + w.len as int + l.len as int - 3 } else { 0 } }
+#chan_label = 3
+fn t0() -> int { let c: Channel[int] = Channel.new(9)
+ for i in 0..9 { c.send(i) }
+ var n = 0
+ all: for x in c { for y in 0..2 { if x == 3 { break all }
+   if y == 1 { continue all }
+   n += 1 } }
+ n }
+#chan_array = 3
+fn t0() -> int { let c: Channel[[int; 3]] = Channel.new(2)
+ c.send([1, 2, 3])
+ if let q = c.receive() { q[2] } else { 0 } }
+#chan_full stops
+fn t0() -> int { let c: Channel[int] = Channel.new(1)
+ c.send(1)
+ c.send(2)
+ 1 }
+#chan_never_closed stops
+fn t0() -> int { let c: Channel[int] = Channel.new(1)
+ var n = 0
+ parallel { spawn { c.send(1) }
+  spawn { for x in c { n += x } } }
+ n }
+#chan_both_wait stops
+fn t0() -> int { let a: Channel[int] = Channel.new(1)
+ let b: Channel[int] = Channel.new(1)
+ parallel { spawn { b.send(a.receive() ?? 0) }
+  spawn { a.send(b.receive() ?? 0) } }
+ 1 }
+#mutex_both_wait stops
+fn t0() -> int { let a: Mutex[int] = Mutex.new(0)
+ let b: Mutex[int] = Mutex.new(0)
+ let here: Channel[int] = Channel.new(2)
+ let go: Channel[int] = Channel.new(2)
+ parallel { spawn { lock x = a { here.send(1) go.receive()
+   lock y = b { y += x } } }
+  spawn { lock y = b { here.send(1) go.receive()
+   lock x = a { x += y } } }
+  spawn { here.receive() here.receive() go.send(1) go.send(1) } }
+ 1 }
+#mutex_and_chan_wait stops
+fn t0() -> int { let a: Mutex[int] = Mutex.new(0)
+ let c: Channel[int] = Channel.new(1)
+ let held: Channel[int] = Channel.new(1)
+ parallel { spawn { lock x = a { held.send(1)
+   x += c.receive() ?? 5 } }
+  spawn { held.receive()
+   lock x = a { c.send(x) } } }
+ 1 }
+#mutex_in_a_ring stops
+struct Bank { a: Mutex[int], b: Mutex[int], c: Mutex[int] }
+fn t0() -> int { let s = Bank { a: Mutex.new(0), b: Mutex.new(0), c: Mutex.new(0) }
+ let here: Channel[int] = Channel.new(3)
+ let go: Channel[int] = Channel.new(3)
+ parallel { spawn { lock p = s.a { here.send(1) go.receive()
+   lock q = s.b { q += p } } }
+  spawn { lock p = s.b { here.send(1) go.receive()
+   lock q = s.c { q += p } } }
+  spawn { lock p = s.c { here.send(1) go.receive()
+   lock q = s.a { q += p } } }
+  spawn { for i in 0..3 { here.receive() }
+   for i in 0..3 { go.send(1) } } }
+ 1 }
+#mutex_held_while_another_waits = 118
+fn t0() -> int { let a = Mutex.new(1)
+ let b = Mutex.new(10)
+ let c: Channel[int] = Channel.new(1)
+ parallel { spawn { lock x = a { x += c.receive() ?? 0 } }
+  spawn { lock y = b { y += 1 }
+   c.send(5)
+   lock x = a { x += 100 } }
+  spawn { lock x = a { lock y = b { y += 1 } } } }
+ a.into_inner() + b.into_inner() }
+#mutex_held_for_long = 3
+fn t0() -> int { let a: Mutex[int] = Mutex.new(0)
+ let held: Channel[int] = Channel.new(3)
+ parallel { spawn { lock x = a { held.send(1) held.send(1)
+   sleep(0.3)
+   x += 1 } }
+  spawn { held.receive()
+   lock x = a { x += 1 } }
+  spawn { held.receive()
+   lock x = a { x += 1 } } }
+ a.into_inner() }
+#chan_is_closed stops
+fn t0() -> int { let c: Channel[int] = Channel.new(1)
+ c.close()
+ c.send(1)
+ 1 }
+#chan_no_room stops
+fn t0() -> int { let c: Channel[int] = Channel.new(0)
+ 1 }
+#chan_of_what refused E210
+fn t0() -> int { let c = Channel.new(4)
+ 1 }
+#chan_counted refused E204
+fn t0() -> int { let c: Channel[int] = Channel.new(4)
+ for i, x in c { print(x) }
+ 1 }
+#chan_for_mut refused E204
+fn t0() -> int { let c: Channel[int] = Channel.new(4)
+ for mut x in c { x += 1 }
+ 1 }
+#chan_of_views refused E230
+fn t0() -> int { let c: Channel[Slice[int]] = Channel.new(4)
+ 1 }
+#chan_of_pointers refused E223
+fn t0() -> int { let c: Channel[CPtr[int]] = Channel.new(4)
+ 1 }
+#chan_wrong refused E204
+fn t0() -> int { let c: Channel[int] = Channel.new(4)
+ c.send("a")
+ 1 }
+#parallel_calls_what_it_was_given = 6
+fn each(f: fn(int) -> int, mut out: [int]) { parallel for i in 0..out.len { out[i] = f(i as int) } }
+fn twice(x: int) -> int { x * 2 }
+fn t0() -> int { var out = [0, 0, 0]
+ each(twice, mut out)
+ out[0] + out[1] + out[2] }
+#par_sum = 65
+fn t0() -> int { let v = [1, 2, 3, 4]
+ var s = 5
+ parallel for i in 0..v.len { s += v[i] * 10
+  if i == 3 { continue }
+  s -= v[i]
+  if i == 0 { s -= 34 } }
+ s }
+#par_sum_only_the_end_has_to_fit = 9223372036854775802
+fn t0() -> int { let v = [int.MAX, 1, 1, -7]
+ var s = 0
+ parallel for i in 0..v.len { s += v[i] }
+ s }
+#par_sum_too_large stops
+fn t0() -> int { var s: u8 = 0
+ parallel for _i in 0..300 { s += 1 }
+ s as int }
+#par_sum_around = 4
+fn t0() -> int { var s: u8 = 250
+ parallel for _i in 0..10 { s +%= 1 }
+ s as int }
+#par_sum_of_nothing = 7
+fn t0() -> int { var s = 7
+ parallel for i in 5..5 { s += i as int }
+ s }
+#par_sum_in_two_loops = 60
+fn t0() -> int { var s = 0
+ parallel for i in 0..4 { parallel for j in 0..5 { s += (i * j) as int } }
+ s }
+#par_sum_and_list = 4950
+fn t0() -> int { var out = [0; 100]
+ var s = 0
+ parallel for i in 0..=99 threads 3 { out[i] = i as int
+  s += out[i] }
+ if out.sum() == s { s } else { 0 } }
+#par_most_and_least = 97
+fn t0() -> int { let v = (0..40_000).map(|i| (i * 7919 % 10_007) as int)
+ var most = 0
+ var least = 1.5
+ parallel for i in 0..v.len { most = most.max(v[i] % 98)
+  least = least.min(v[i] as float + 0.5) }
+ if least == 0.5 { most } else { 0 } }
+#par_sum_of_floats = 3
+fn sum(v: [float], many: usize) -> float { var s = 0.0
+ parallel for i in 0..v.len threads many { s += v[i] }
+ s }
+fn t0() -> int { let v = (0..50_000).map(|i| 1.0 / (i as float + 1.0))
+ [sum(v, 1) == sum(v, 7), sum(v, 1) == sum(v, 16), (sum(v, 3) - 11.397003949278519).abs() < 1.0e-9].count(true) as int }
+#par_sum_of_the_widest = 4
+fn sum(n: usize, each: u128) -> u128 { var s: u128 = 1
+ parallel for i in 0..n { s += each }
+ s }
+fn less(n: usize) -> i128 { var s: i128 = 0
+ parallel for i in 0..n { s -= i as i128 }
+ s }
+fn t0() -> int { let big = (1 as u128) << 127
+ [sum(1, big) == big + 1, sum(100_000, 3) == 300_001, less(100_000) == -4_999_950_000, sum(0, big) == 1].count(true) as int }
+#par_sum_past_the_widest stops
+fn t0() -> int { var s: u128 = 0
+ let big = (1 as u128) << 127
+ parallel for i in 0..2 { s += big }
+ if s == 0 { 1 } else { 2 } }
+#closed_channel_in_a_parallel_for stops
+fn t0() -> int {
+    let c: Channel[int] = Channel.new(1)
+    c.close()
+    parallel for i in 0..4 threads 4 {
+        c.send(i)
+    }
+    1
+}

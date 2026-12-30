@@ -1,0 +1,29 @@
+// steps: 7
+
+const DIRS = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+fn bfs(grid: [str], start: (int, int), goal: (int, int)) -> int? {
+  let h = grid.len as int
+  let w = grid[0].len as int
+  var dist = [[-1; w]; h]
+  var queue = [start]
+  dist[start.0][start.1] = 0
+  var head = 0
+  while head < queue.len {
+    let (r, c) = queue[head]
+    head += 1
+    if (r, c) == goal { return dist[r][c] }
+    for (dr, dc) in DIRS {
+      let nr = r + dr
+      let nc = c + dc
+      if nr < 0 or nr >= h or nc < 0 or nc >= w { continue }
+      if grid[nr][nc] == '#' or dist[nr][nc] != -1 { continue }
+      dist[nr][nc] = dist[r][c] + 1
+      queue.push((nr, nc))
+    }
+  }
+  None
+}
+fn main() {
+  let grid = ["..#.", "..#.", "...."]
+  match bfs(grid, (0, 0), (0, 3)) { d => print(f"steps: {d}"), None => print("no way") }
+}

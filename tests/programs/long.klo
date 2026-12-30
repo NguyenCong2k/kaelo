@@ -1,0 +1,23 @@
+// one
+//   two "quoted"
+// three	x
+// Dear An,
+//   sum =    3
+// plain 3
+
+fn main() {
+  let who = "An"
+  let a = """
+    one
+      two "quoted"
+    three\tx
+    """
+  let b = f"""
+    Dear {who},
+      sum = {1 + 2:>4}
+    """
+  let c = """plain"""
+  print(a)
+  print(b)
+  print(c, a.lines().len)
+}

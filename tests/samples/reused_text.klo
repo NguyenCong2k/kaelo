@@ -1,0 +1,80 @@
+struct P { n: str }
+fn keep(s: str) -> P { P { n: s } }
+fn mk(i: int) -> str { f"<{i}>" }
+// = 15
+fn t0() -> int {
+  var v: [str] = []
+  let s = mk(1)
+  v.push(s)
+  v.push(s)
+  let p = keep(s)
+  let q = P { n: s }
+  (v[0].len + v[1].len + p.n.len + q.n.len + s.len) as int
+}
+// = 3
+fn t1() -> int {
+  var v: [str] = []
+  let s = mk(2)
+  for i in 0..3 { v.push(s) }
+  v.len
+}
+// = 5
+fn t2() -> int {
+  var v: [str] = []
+  for i in 0..4 {
+    let s = mk(i)
+    if i % 2 == 0 { v.push(s) } else {
+      let k = keep(s)
+      v.push(k.n)
+    }
+    if i == 3 { v.push(s) }
+  }
+  v.len
+}
+// = 41
+fn t3() -> int {
+  let o: str? = "abc"
+  var v: [str] = []
+  match o {
+    r => {
+      v.push(r)
+      v.push(r)
+    } None => {}
+  }
+  let (a, b) = (mk(5), 1)
+  v.push(a)
+  v.push(a)
+  v.len * 10 + b
+}
+// = 33
+fn t4() -> int {
+  let s = mk(7)
+  let f = if true { s } else { mk(1) }
+  let c = [s, s, f]
+  c.len * 10 + s.len
+}
+fn both(a: str, b: str) -> int {
+  let x = a
+  let y = b
+  x.len + y.len
+}
+// = 9
+fn t5() -> int {
+  let s = mk(7)
+  both(s, s) + s.len
+}
+fn back(s: str) -> str {
+  let k = s
+  return s + k
+}
+// = 6
+fn t6() -> int { back(mk(1)).len }
+// = 344
+fn t7() -> int {
+  var s = mk(1)
+  let old = s
+  s += "x"
+  let older = s
+  s = mk(22)
+  old.len * 100 + older.len * 10 + s.len
+}

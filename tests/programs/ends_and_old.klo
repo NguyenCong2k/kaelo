@@ -1,0 +1,49 @@
+// close 1
+// 5 5
+// Big { n: 2, i: In { a: [1, 1], b: "bx", at: (3, "s") }, l: [2, 4, 6], opt: o } [2, 3]
+struct In { a: [int], b: str, at: (int, str) }
+struct Big { n: int, i: In, l: [int; 3], opt: str? }
+struct File {
+  fd: int, size: int, log: [str]
+  mut fn drop() { print("close", self.fd) }
+  mut fn grow(k: int)
+    require k > 0
+    ensure self.size == old(self.size) + k and self.log.len == old(self.log.len) + 1
+    ensure old(self.log).len < self.log.len
+  {
+    self.size += k
+    self.log.push("g")
+  }
+}
+fn eat(f: File) -> int
+  ensure result == f.size
+{
+  let g = f
+  g.size
+}
+fn change(mut b: Big)
+  ensure b.n == old(b.n) + 1
+  ensure b.i.a.len == old(b).i.a.len + 1
+  ensure b.i.b.len == old(b.i).b.len + 1 and old(b.i.b) != b.i.b
+  ensure b.i.at.1 == old(b.i.at.1) and b.i.at.0 == old(b.i.at).0
+  ensure forall k in 0..3: b.l[k] == old(b.l[k]) * 2
+  ensure forall k in 0..old(b.i.a.len): b.i.a[k] == old(b.i.a[k])
+  ensure old(b.opt.is_some()) == b.opt.is_some()
+{
+  b.n += 1
+  b.i.a.push(1)
+  b.i.b += "x"
+  for i in 0..3 { b.l[i] *= 2 }
+}
+fn sorted(mut v: Slice[int])
+  ensure v.len == old(v.len) and old(v[0]) + old(v).len >= v[0] { if v[0] > v[1] { v.swap(0, 1) } }
+fn main() {
+  var f = File { fd: 1, size: 3, log: [] }
+  f.grow(2)
+  print(f.size, eat(f))
+  var b = Big { n: 1, i: In { a: [1], b: "b", at: (3, "s") }, l: [1, 2, 3], opt: "o" }
+  change(mut b)
+  var v = [3, 2]
+  sorted(mut v)
+  print(b, v)
+}

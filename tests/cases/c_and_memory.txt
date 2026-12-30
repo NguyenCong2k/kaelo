@@ -1,0 +1,107 @@
+#ffi = 17
+struct State { n: int, data: [int] }
+fn t0() -> int {
+  unsafe {
+    let h = ffi.box_into_raw[State](State { n: 9, data: [] })
+    let n = ffi.with_box_mut[State, int](h, |s| {
+      s.data.push(3)
+      s.n += 1
+      if s.n > 100 { return 5 }
+      s.n
+    })
+    let z = ffi.box_from_raw[State](h)
+    return n + z.data[0] + 4
+  }
+}
+#ffi_b fine
+        struct State { n: int, data: [int] }
+        @export_c pub fn t0() -> int {
+            let p: CPtr[u8] = None
+            if not p.is_null() { return -1 }
+            unsafe {
+                let h = ffi.box_into_raw[State](State {n: 9, data: []})
+                let n = ffi.with_box_mut[State, int](h, |s| {
+                    s.data.push(3)
+                    s.n += 1
+                    s.n
+                })
+                let z = ffi.box_from_raw[State](h)
+                let s = ffi.with_cstr("demo", |p| (String.from_cstr(p) ?? ""))
+                let data = z.data.as_slice()
+                let view = ffi.cptr_to_slice(data.as_ptr(), 1)
+                var buf: [u8] = []
+                buf.push(65)
+                buf.push(0)
+                buf.push(66)
+                buf.push(0)
+                let c = String.from_cstr(buf.as_ptr()) ?? ""
+                if c.len != 1 { return -2 }
+                return n + view[0] + (s.len as int)
+            }
+        }
+
+
+#early_return_in_ffi_closures fine
+        struct BoxState { v: [int], flag: bool }
+        @export_c pub fn t0() -> int {
+            var v: [int] = []
+            v.push(7)
+            v.push(8)
+            unsafe {
+                let h = ffi.box_into_raw[BoxState](BoxState { v: v, flag: true })
+                let r1 = ffi.with_box_mut[BoxState, int](h, |s| {
+                    let local_s = "must_drop_on_early_ret"
+                    if s.flag {
+                        return (s.v[0] + s.v[1]) + (local_s.len as int)
+                    }
+                    return 0
+                })
+                let r2 = ffi.with_box_mut[BoxState, int](h, |s| {
+                    s.flag = false
+                    if s.flag {
+                        return -1
+                    }
+                    s.v.push(9)
+                    s.v[2]
+                })
+                let s_txt = "hello"
+                let r3 = ffi.with_cstr[int](s_txt, |p| {
+                    let local_v: [i32] = []
+                    if not p.is_null() {
+                        return 42 + (local_v.len as int)
+                    }
+                    return -1
+                })
+                let st = ffi.box_from_raw[BoxState](h)
+                return r1 + r2 + r3 + (st.v.len as int)
+            }
+        }
+
+
+#closure_return_scope_and_defer fine
+        struct State { n: int }
+        @export_c pub fn t0() -> int {
+            unsafe {
+                let h = ffi.box_into_raw[State](State { n: 2 })
+                let flag = ffi.with_box_mut[State, bool](h, |s| {
+                    defer { s.n += 10 }
+                    if s.n == 2 { return true } else { return false }
+                })
+                let st = ffi.box_from_raw[State](h)
+                if flag { return st.n }
+                return -1
+            }
+        }
+
+
+#accepts_10 fine
+extern "C" { fn malloc(n: usize) -> CMutPtr[u8]
+ fn getenv(n: CPtr[u8]) -> CPtr[u8] }
+fn f() { var v: [int] = []
+ v.push(1)
+ }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }

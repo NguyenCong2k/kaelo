@@ -1,0 +1,27 @@
+// made first_y
+// end first_y
+// in first_y
+// end second_x
+// in second_x
+
+struct In {
+  n: str
+  mut fn drop() { print("in", self.n) }
+}
+struct Holder {
+  s: In
+  replace: bool
+  mut fn drop() {
+    print("end", self.s.n)
+    if self.replace {
+      self = Holder { s: In { n: "second" + "_x" }, replace: false }
+    }
+  }
+}
+fn replaced() {
+  let h = Holder { s: In { n: "first" + "_y" }, replace: true }
+  print("made", h.s.n)
+}
+fn main() {
+  replaced()
+}

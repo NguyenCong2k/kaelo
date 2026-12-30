@@ -1,0 +1,92 @@
+// [0, 3, 2, 37, 19, 12, 128, 35, 22, 273]
+// [[-1, 2, 6, 12], [1, -1, 9, 16], [2, 6, -1, 20], [3, 8, 15, -1], [-1, 10, 18, 28], [5, -1, 21, 32]]
+// 0 19
+// 1 26
+// 2 29
+// 3 28
+// 1.5 59
+// 1.5 62
+// [18446744073127207624, 18446744073544863640, 18446744072962519637, 18446744073380175649, 18446744072797831678]
+// [16, 24, 32, 40, 16, 25, 36, 49, 64]
+// [2, 4, -1, 0]
+enum Shape { Circle(float), Box(float, float), Nothing }
+struct Hit { near: f32, count: i32 }
+
+fn area(s: Shape) -> float {
+  match s {
+    Circle(r) => 3.0 * r * r
+    Box(w, h) => w * h
+    Nothing => 0
+  }
+}
+fn pair(i: int) -> (int, int) { (i / 3, i % 3) }
+fn bump(mut n: int, by: int) { n += by }
+
+@gpu
+fn shapes(all: [Shape], mut out: [float]) {
+  let n = all.len
+  parallel for i in 0..n { out[i] = area(all[i]) }
+  parallel for i in 0..n {
+    let (a, b) = pair(i as int)
+    var c = a * 10
+    bump(mut c, b)
+    out[i] += c as float
+  }
+}
+@gpu
+fn table(weights: [int; 4], mut out: [[int; 4]], mut hits: [Hit]) {
+  parallel for i in 0..out.len {
+    var row: [int; 4] = [0; 4]
+    for k in 0..4 { row[k] = weights[k] * (i as int + k as int) }
+    row[(i % 4)] = -1
+    out[i] = row
+    var h = hits[i]
+    h.count += row.sum() as i32
+    if h.count > 50 { h.near = 1.5 }
+    hits[i] = h
+  }
+}
+@gpu
+fn wide(mut out: [u64], x: u64) {
+  parallel for i in 0..out.len {
+    let big = (x as u128) * (i as u128 + 1)
+    out[i] = ((big >> 64) as u64) ^ ((big % 1000000007) as u64) ^ (x +% i as u64)
+  }
+}
+@gpu
+fn half(mut xs: Slice[int]) {
+  let (left, right) = split_at(mut xs, xs.len / 2)
+  parallel for i in 0..left.len { left[i] = right[i] - left[i] }
+}
+@gpu
+fn search(xs: [int], wanted: [int], mut at: [int]) {
+  parallel for i in 0..wanted.len {
+    var lo = 0
+    var hi = xs.len
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if xs[mid] < wanted[i] { lo = mid + 1 } else { hi = mid }
+    }
+    at[i] = if lo < xs.len and xs[lo] == wanted[i] { lo as int } else { -1 }
+  }
+}
+fn main() {
+  let all = (0..10).map(|i| if i % 3 == 0 { Shape.Circle(i as float) } else if i % 3 == 1 { Shape.Box(i as float, 2) } else { Shape.Nothing })
+  var out = (0..10).map(|_| 0.0)
+  shapes(all, mut out)
+  print(out)
+  var rows: [[int; 4]] = [[0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4]]
+  var hits = (0..6).map(|i| Hit { near: i as f32, count: i as i32 })
+  table([1, 2, 3, 4], mut rows, mut hits)
+  print(rows)
+  for h in hits { print(h.near, h.count) }
+  var w = (0..5).map(|_| 0 as u64)
+  wide(mut w, 0xFFFFFFFFFFFFFFF1)
+  print(w)
+  var hs = (0..9).map(|i| (i * i) as int)
+  half(mut hs)
+  print(hs)
+  var at = [0, 0, 0, 0]
+  search([1, 5, 9, 12, 80], [9, 80, 2, 1], mut at)
+  print(at)
+}

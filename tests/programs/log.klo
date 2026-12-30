@@ -1,0 +1,37 @@
+// 1 bad lines, INFO=2, WARN=1
+// true
+
+struct Entry {
+  level: str
+  text: str
+}
+
+fn parse(line: str) -> Entry? {
+  let (level, text) = line.split_once(": ")?
+  Entry { level, text }
+}
+
+fn summary(path: str) -> str or str uses fs {
+  let content = fs.read_file(path)?
+  var count: Map[str, int] = {}
+  var bad = 0
+  for line in content.lines() {
+    let e = parse(line) else {
+      bad += 1
+      continue
+    }
+    count[e.level] += 1
+  }
+  var out = f"{bad} bad lines"
+  for level in count.keys().sorted() {
+    out += f", {level}={count[level]}"
+  }
+  out
+}
+
+pub fn main() or str uses fs, io {
+  fs.write_file("app.log", "INFO: open\nWARN: slow\n???\nINFO: close\n")?
+  print(summary("app.log")?)
+  let missing = summary("missing.log")
+  print(missing.is_err())
+}

@@ -1,0 +1,189 @@
+struct Cfg { w: int = 80, title: str = "none", tags: [str] }
+struct Acc { id: int, money: int }
+struct Bank {
+  accs: Map[int, Acc], log: [str]
+  mut fn open(id: int, money = 0) { self.accs[id] = Acc { id, money } }
+  mut fn pay(from: int, to: int, n: int) -> int or str {
+    if from not in self.accs { fail f"no account {from}" }
+    if to not in self.accs { fail f"no account {to}" }
+    if self.accs[from].money < n { fail "not enough money" }
+    self.accs[from].money -= n
+    self.accs[to].money += n
+    self.log.push(f"{from}->{to}: {n}")
+    self.accs[from].money
+  }
+}
+enum BankErr { NoAcc(int), Poor }
+enum Op { Num(float), Add, Mul }
+fn size(s: str) -> int { s.len }
+// = 86
+fn t0() -> int {
+  let c = Cfg { title: "x" }
+  let d = Cfg { w: 5, ..c }
+  c.w + d.w + size(d.title) + d.tags.len
+}
+// = 701643
+fn t1() -> int {
+  var b = Bank {}
+  b.open(1, money: 100)
+  b.open(2)
+  let left = b.pay(1, 2, 30) ?? panic("none")
+  let bad = match b.pay(2, 1, 99) { _ => 0, fail e => size(e) }
+  let none = b.pay(7, 1, 1).map_err(|e| size(e))
+  let k = match none { _ => 0, fail n => n }
+  left * 10000 + bad * 100 + k + b.accs[2].money + b.log.len
+}
+fn each(v: [int], f: fn(int) -> int) -> int {
+  var s = 0
+  for x in v { s += f(x) }
+  s
+}
+// = 6123
+fn t2() -> int {
+  let k = 10
+  var calls = 0
+  let v = [1, 2, 3]
+  let a = each(v, |x| x * k)
+  let b = each(v, |x| {
+    calls += 1
+    return x + calls
+  })
+  a * 100 + b * 10 + calls
+}
+fn go(n: int, f: fn(int) -> int) -> int { if n == 0 { 0 } else { f(n) + go(n - 1, f) } }
+// = 20
+fn t3() -> int {
+  let k = 2
+  go(4, |x| x * k)
+}
+fn pick[T](v: [T], ok: fn(T) -> bool) -> [T] { v.filter(|x| ok(x)) }
+// = 72
+fn t4() -> int {
+  let lim = 2
+  let w = pick([1, 2, 3, 4], |x| x > lim)
+  w.sum() * 10 + w.len
+}
+// = 14
+fn t5() -> int {
+  let toks = "3 4 + 2 *".split(" ")
+  var st: [float] = []
+  for t in toks {
+    let op = match t { "+" => Op.Add, "*" => Op.Mul, n => Op.Num(n.to_float() ?? panic("none")) }
+    match op {
+      Num(x) => st.push(x), Add => {
+        let b = st.pop()
+        let a = st.pop()
+        st.push(a + b)
+      }, Mul => {
+        let b = st.pop()
+        let a = st.pop()
+        st.push(a * b)
+      }
+    }
+  }
+  st[0] as int
+}
+// = 13122
+fn t6() -> int {
+  var ps = [Acc { id: 1, money: 5 }, Acc { id: 2, money: 6 }]
+  for mut p in ps { p.money *= 2 }
+  var m = {"a": 1, "b": 2}
+  for k, mut v in m { v += size(k) * 10 }
+  ps[0].money + ps[1].money + m["a"] * 100 + m["b"] * 1000
+}
+// = 33
+fn t7() -> int {
+  let text = "the quick brown the lazy the end"
+  var count = {}
+  for w in text.split(" ") { if w in count { count[w] += 1 } else { count[w] = 1 } }
+  var top = count.items().map(|(w, n)| (n, w))
+  top.sort_by(|a, b| b.0 - a.0)
+  let (n, w) = (top[0].0, top[0].1)
+  n * 10 + size(w)
+}
+// = 3
+fn t8() -> int {
+  let x = 5
+  let x = x * 2
+  let x = f"{x}!"
+  size(x)
+}
+// = 1539
+fn t9() -> int {
+  var s = 0
+  for i in 0..10 {
+    if i % 2 == 0 { continue }
+    s += i
+  }
+  for i in (1..10).step_by(4) { s += i * 100 }
+  for (a, b) in [1, 2, 3].zip([4, 5]) { s += a * b }
+  s
+}
+fn odd(n: int) -> int or str { half(n) ?? fail "odd" }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+// = 56
+fn t10() -> int {
+  let a = half(8).and_then(|x| half(x)).map(|x| x + 1) ?? 0
+  let b = half(6).and_then(|x| half(x)) ?? 50
+  let c = odd(3)
+  let d = match c { _ => 0, fail e => size(e) }
+  a + b + d
+}
+// = 50
+fn t11() -> int {
+  if let n = half(10) { return n + "abc".len + ("40".to_int() ?? 0) + f"{12}".len }
+  0
+}
+fn bs(v: [int], x: int) -> int? {
+  var lo = 0
+  var hi = v.len
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if v[mid] == x { return mid }
+    if v[mid] < x { lo = mid + 1 } else { hi = mid }
+  }
+  None
+}
+// = 29
+fn t12() -> int { (bs([1, 3, 5, 7, 9], 7) ?? panic("none")) * 10 + (bs([1, 3], 2) ?? -1) }
+// = 1
+fn t13() -> int {
+  let s = "racecar"
+  if s == s.reversed() and s.starts_with("race") { 1 } else { 0 }
+}
+// = 7
+fn t14() -> int {
+  var grid = [["."; 3]; 2]
+  grid[1][2] = "#"
+  size(grid.map(|row| row.join("")).join("\n"))
+}
+// = 22
+fn t15() -> int {
+  var g = {}
+  for w in ["aa", "b", "cc"] {
+    let k = w.len
+    if k not in g { g[k] = [] }
+    g[k].push(w)
+  }
+  g[2].len * 10 + g.len
+}
+// = 304
+fn t16() -> int {
+  let xs = [4, 2, 9]
+  let s = xs.sorted()
+  let r = s.reversed()
+  s[0] * 100 + r[0] * 10 + (1..=3).map(|x| x * x).sum()
+}
+fn ret(v: [int]) -> int {
+  var w = []
+  for x in v { w.push(if x < 0 { return -9 } else { x }) }
+  w.sum()
+}
+// = 291
+fn t17() -> int { ret([1, 2]) * 100 + ret([1, -1]) }
+fn cl(s: str) -> int {
+  match f"{s}!" { "a!" => { return 5 }, _ => {} }
+  0
+}
+// = 50
+fn t18() -> int { cl("a") * 10 + cl("b") }

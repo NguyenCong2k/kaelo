@@ -1,0 +1,39 @@
+// 1229
+// 4 threads, at most 4.5
+// 19900
+
+struct Stats { count: int = 0, best: float = 0.0 }
+
+fn is_prime(n: usize) -> bool {
+  if n < 2 { return false }
+  for d in 2..n {
+    if d * d > n { break }
+    if n % d == 0 { return false }
+  }
+  true
+}
+
+fn main() uses io {
+  let n: usize = 10_000
+  var flags = [false; n]
+  parallel for i in 0..n { flags[i] = is_prime(i) }
+  print(flags.filter(|f| f).len)
+
+  let stats = Mutex.new(Stats {})
+  parallel for id in 0..4 threads 4 {
+    let mine = (id as float) * 1.5
+    lock s = stats {
+      s.count += 1
+      s.best = s.best.max(mine)
+    }
+  }
+  lock s = stats { print(f"{s.count} threads, at most {s.best}") }
+
+  var left = 0
+  var right = 0
+  parallel {
+    spawn { for i in 0..100 { left += i } }
+    spawn { for i in 100..200 { right += i } }
+  }
+  print(left + right)
+}

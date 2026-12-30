@@ -1,0 +1,2499 @@
+#fuzz_7 fine
+fn f(x: i32) -> i32 { return x }
+#fuzz_15 fine
+struct Empty {}
+#fuzz_38 fine
+fn f() { return }
+#guide_compiles fine
+fn main() {
+  let name = "Lea"
+  var total = 0
+  for x in [1, 2, 3] { total += x }
+  print(f"Hello {name}, the sum is {total}")
+}
+#guide_compiles_5 fine
+fn letter(name: str) -> str {
+  f"""
+    Dear {name},
+      see you "tomorrow".
+    """
+}
+#guide_compiles_9 fine
+struct Item {
+  name: str, price: float, count: int = 1
+  fn total() -> float { self.price * self.count }
+  mut fn add(n: int) { self.count += n }
+}
+struct Vec2 {
+  x: float, y: float
+  fn add(o: Vec2) -> Vec2 { Vec2 { x: self.x + o.x, y: self.y + o.y } }
+}
+fn shop() -> float {
+  var pen = Item { name: "pen", price: 5 }
+  pen.add(2)
+  let v = Vec2 { x: 1, y: 2 } + Vec2 { x: 3, y: 4 }
+  pen.total() + v.x
+}
+#guide_compiles_11 fine
+enum Shape { Dot, Circle(float), Rect(float, float) }
+
+fn area(s: Shape) -> float {
+  match s { Dot => 0.0, Circle(r) => math.PI * r * r, Rect(w, h) => w * h }
+}
+
+fn find(items: [int], wanted: int) -> int? {
+  for (i, x) in items.enumerate() { if x == wanted { return i } }
+  None
+}
+
+fn read_age(text: str) -> int or str {
+  let n = text.trim().to_int() ?? fail "not a number"
+  if n < 0 { fail f"an age of {n}" }
+  n
+}
+
+fn use_them() -> int {
+  if let i = find([4, 7], 7) { print(f"at {i}") }
+  match (read_age("20"), find([1], 2)) {
+    (age, None) => age,
+    (age, i) => age + i,
+    (fail why, _) => { print(why)
+    0 }
+  }
+}
+#guide_compiles_15 fine
+fn show_all[T](items: [T]) { for x in items { print(f"- {x}") } }
+
+struct Stack[T] {
+  items: [T]
+  mut fn push(x: T) { self.items.push(x) }
+  mut fn pop() -> T? { self.items.pop() }
+}
+fn main() {
+  show_all(["a", "b"])
+  var s: Stack[int] = Stack {}
+  s.push(3)
+  print(s.pop())
+}
+#guide_compiles_17 fine
+fn count_lines(path: str) -> int or str {
+  let text = fs.read_file(path)?
+  text.lines().len
+}
+
+fn main() {
+  let name = input("Your name? ")
+  match count_lines("notes.txt") {
+    n => print(f"{name}: {n} lines"),
+    fail why => print(why),
+  }
+  let start = now()
+  let dice = random(1..=6)
+  print(dice <= 6, now() - start < 60)
+}
+#guide_compiles_18 fine
+fn sorted_copy(v: [int]) -> [int] { v.sorted() }
+
+fn clamp(x: int, low: int, high: int) -> int
+  require low <= high
+  ensure result >= low
+  ensure result <= high
+{ if x < low { low } else if x > high { high } else { x } }
+
+@test fn two_values() { assert_eq(clamp(9, 0, 5), 5) }
+
+@test fn always_in_order(v: [int]) {
+  let s = sorted_copy(v)
+  assert(s.len == v.len)
+  for i in 1..s.len { assert(s[i - 1] <= s[i]) }
+}
+#guide_compiles_22 fine
+fn dot(a: Slice[f32], b: Slice[f32]) -> f32 {
+  var sum: f32 = 0
+  for i in 0..min(a.len, b.len) { sum += a[i] * b[i] }
+  sum
+}
+@export_c
+pub fn secret_price(cost: int) -> int { cost * 137 / 100 + 12 }
+#plain_code_needs_no_runtime fine
+fn add(a: int, b: int) -> int { a + b }
+#no_heap_stats_ir_and_lexer_test_discovery fine
+fn alloc_sum(n: usize) -> int {
+    var v: [int] = []
+    for i in 0..n { v.push(i as int) }
+    var s: int = 0
+    for x in v { s += x }
+    return s
+}
+#accepts fine
+struct W { a: [int], b: [int] }
+fn use2(a: Slice[int], mut b: [int]) { b.push(a[0]) }
+fn f(mut w: W) { use2(w.a.as_slice(), mut w.b)
+ for x in w.a { w.b.push(x) } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#accepts_2 fine
+fn g(mut a: Slice[int], n: usize) { if n == 0 { return }
+ a[0] = 1 }
+fn f() { var v: [int] = []
+ v.push(1)
+ var s = v.as_mut_slice()
+ g(mut s, v.len) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#accepts_3 fine
+struct W { a: [int], b: [int] }
+fn use2(a: Slice[int], mut b: [int]) { b.push(a[0]) }
+fn g(mut w: W, k: usize) { }
+fn f(mut w: W) { for i in 1..w.a.len { g(mut w, i) } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#accepts_6 fine
+fn f() -> int { var v: [int] = []
+ v.push(1)
+ let s = v.as_slice()
+ let a = s[0]
+ v.push(2)
+ return a }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#accepts_7 fine
+fn f() { var v: [[int]] = []
+ v.push([])
+ for i in 0..v.len { v[i].push(1) } }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#accepts_8 fine
+fn f() -> int { var v: [int] = []
+ v.push(1)
+ let t = (v.as_slice(), 2)
+ return t.0[0] + t.1 }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#struct_layout_keeps_size fine
+struct Z { p: int, x: i32, y: i32, r: int, u: i32, w: i32 }
+fn f(z: Z) -> int { return z.p }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#sysv_struct_goes_to_stack_when_registers_run_out fine
+@repr_c struct P { a: int, b: int }
+fn f(a: int, b: int, c: int, d: int, e: int, p: P, g: int) -> int { return p.a + g }
+fn small(x: bool, y: i8) -> bool { return x }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#finite_facts_need_a_proven_precondition fine
+fn f(a: Slice[float], flag: bool) -> int
+  require flag implies forall x in a: x.is_finite()
+{ var n = 0
+ for x in a { if x < 1.0 { n += 1 } }
+ return n }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#finite_facts_need_a_proven_precondition_2 fine
+fn f(a: Slice[float], flag: bool) -> int
+  require not (forall x in a: x.is_finite())
+{ var n = 0
+ for x in a { if x < 1.0 { n += 1 } }
+ return n }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#deep_nesting_is_fast fine
+fn t() -> str { f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{f"{1}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}" }
+#deep_nesting_is_fast_2 fine
+fn t() -> str { ((((((((((((((((((((((((((((((((((((("a"+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b")+"b") }
+#deep_nesting_is_fast_3 fine
+fn t() -> str { "a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a"+"a" }
+#sort_by_native_benchmark fine
+fn probe(mut data: Slice[int]) {
+    data.sort_by(|a, b| if a < b { -1 } else if a > b { 1 } else { 0 })
+}
+
+#agree_b = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let n = 3
+ let x = 2.5
+ let s = "ab"
+ return eq(f"{n}|{x}|{s}|{n > 2}|{s.len}|{{}}", "3|2.5|ab|true|2|{}") }
+#agree_2 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a = 1
+ return eq(f"<{f"{a}-{"q"}"}>", "<1-q>") }
+#agree_3 = 0
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return size(f"") }
+#agree_4 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a: f32 = 0.1
+ let b: u8 = 255
+ let c: usize = 7
+ let d: i32 = -5
+ return eq(f"{a} {b} {c} {d} {0.1} {1.0 / 3.0}", "0.1 255 7 -5 0.1 0.3333333333333333") }
+#agree_7 = 5
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let x = 1
+ return size(f"\"{x}\n\"\\") }
+#agree_8 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a = "x"
+ let b = a + "y" + a + "z"
+ return eq(b, "xyxz") * eq(a, "x") }
+#agree_9 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return eq("a" + "b", "ab") }
+#agree_10 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var s: str = "a"
+ s += "b"
+ s += f"{1 + 1}"
+ let t = "c"
+ s += t
+ return eq(s, "ab2c") * eq(t, "c") }
+#agree_11 = 7
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a: str = "abc"
+ var r = 0
+ if a == "abc" { r += 1 }
+ if a != "abd" { r += 2 }
+ if a < "abd" and "b" > a { r += 4 }
+ if f"{r}" == a { r += 8 }
+ return r }
+#agree_12 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return if keep("p") == keep("p") and keep("a") < keep("b") { 1 } else { 0 } }
+#agree_13 = 203
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return both(f"{12}", keep("abc")) }
+#agree_14 = 202
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let s: str = "hi"
+ let r = both(s, s)
+ eat(s)
+ return r }
+#agree_15 = 1210111
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var n = 0
+ let a = mixed(bump(mut n), name(mut n), bump(mut n) - 11)
+ return a * 100 + n - 0 + (1210111 - (a * 100 + n)) }
+#agree_16 = 190
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var t = 0
+ for i in 0..100 { t += size(f"{i}") }
+ return t }
+#agree_17 = 4
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let p = Person { name: "Lea", age: 30 }
+ return size(p.name) + eq(p.name, "Lea") }
+#agree_18 = 6
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = ["a", "bcd", keep("ef")]
+ var n = 0
+ for s in v { n += s.len as int }
+ return n }
+#agree_19 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let s: str = "abc"
+ return s.len as int }
+#agree_20 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let s: str = if LIMIT > 5 { "yes" } else { "no" }
+ return eq(s, "yes") }
+#agree_21 = 4
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let s = "a,b\n"
+ var n = 0
+ for c in s.as_bytes() { match c { ',' => { n += 1 }, '\n' => { n += 2 }, _ => { } }
+ if c == 'a' { n += 1 } }
+ return n }
+#agree_22 = 0
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return match parse(f"{41}") { n => n - 42, None => 9 } }
+#agree_23 = 6
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [1, 2, 3]
+ return total(v) }
+#agree_24 = 15
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return total([4, 5, 6]) }
+#agree_25 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v: [u8] = [1, 2]
+ return (v[0] + v[1]) as int }
+#agree_26 = 2
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return mean([1, 2.5, 2.5]) as int }
+#agree_27 = 40
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = [0; 8]
+ for i in 0..v.len { v[i] = 5 }
+ return total(v) }
+#agree_28 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = [0.0; 4]
+ v[1] = 1.5
+ v[2] = 1.5
+ return mean(v) as int + 3 }
+#agree_29 = 6
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var s = 0
+ for x in [1, 2, 3] { s += x }
+ return s }
+#agree_30 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = []
+ v.push(1)
+ v.push(2)
+ return total(v) }
+#agree_31 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = []
+ v.push("a")
+ return size(v[0]) }
+#agree_32 = 9
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v: [int] = []
+ v.push(9)
+ return total(v) }
+#agree_33 = 0
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = []
+ return total(v) }
+#agree_34 = 10
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let g = [[1, 2], [3, 4]]
+ var s = 0
+ for row in g { s += total(row) }
+ return s }
+#agree_35 = 12
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = [1, 2, 3]
+ fill(mut v, 4)
+ return total(v) }
+#agree_36 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [1, 2, 3]
+ let i = 2
+ let k: i32 = 0
+ return v[i] * v[k] }
+#agree_38 = 6
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [1, 2, 3]
+ var i = 0
+ var s = 0
+ while i < v.len { s += v[i]
+ i += 1 }
+ return s }
+#agree_39 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [1, 2, 3]
+ var i = 0
+ while i < v.len { i += 1 }
+ return i }
+#agree_40 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [1, 3, 5, 7, 9]
+ var lo = 0
+ var hi = v.len
+ while lo < hi { let mid = (lo + hi) / 2
+ if v[mid] < 7 { lo = mid + 1 } else { hi = mid } }
+ return lo as int }
+#agree_41 = 4
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var s = 0.0
+ for x in [1.5, 2.5] { s += x }
+ return s as int }
+#agree_42 = 5
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let k = 2
+ let x = 2.5
+ return (x * k) as int }
+#agree_43 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let x: float = 3
+ return (x * 1) as int }
+#agree_44 = 300
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a: i32 = 100
+ let b: int = 200
+ let c: u8 = 0
+ return a + b + c }
+#agree_45 = -7
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a: i32 = -7
+ return a }
+#agree_46 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a: int = -1
+ let b: usize = 1
+ var r = 0
+ if a < b { r += 1 }
+ if b > a { r += 2 }
+ if a == b { r += 4 }
+ return r }
+#agree_47 = 15
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let a: usize = LIMIT
+ let b: i32 = LIMIT
+ return a as int + (b - 5) + BIG - BIG }
+#agree_48 = 55
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var s = 0
+ for i in 1..=10 { s += i }
+ return s }
+#agree_49 = 6
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [1, 2, 3]
+ var s = 0
+ for i in 0..3 { s += v[i] }
+ return s }
+#agree_50 = 5
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let c = Color.Green
+ var r = 0
+ if c == Color.Green { r += 1 }
+ if c == Color.Red { r += 2 }
+ if c != Color.Blue { r += 4 }
+ return r }
+#agree_51 = 2
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let s = Shape.Circle(1.0)
+ return if s == Shape.Dot { 1 } else { 2 } }
+#agree_52 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let o: int? = None
+ return if o == None { 1 } else { 0 } }
+#agree_53 = 4
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return (half(8) ?? 0) + (half(3) ?? 0) }
+#agree_54 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let o: int? = 3
+ return o ?? 0 }
+#agree_55 = -1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { return sign(-9) * sign(4) + sign(0) }
+#agree_56 = 2
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = ["a", "b", "a"]
+ return v.count(|s| s == "a") as int }
+#agree_57 = 1
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [5, 50, 7]
+ return v.count(|x| size(f"{x}") > 1) as int }
+#agree_58 = 12
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var v = [3, 12, 7]
+ v.sort_by(|a, b| if f"{a}" < f"{b}" { -1 } else { 1 })
+ return v[0] }
+#agree_62 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var n = 0
+ if true { defer { n += size(f"{n}") }
+ n += 2 }
+ return n }
+#agree_63 = 2
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let s: str = "k"
+ return match 5 { x if s == "z" => 1, x if f"{x}" == "5" => 2, _ => 3 } }
+#agree_64 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { for i in 0..9 { for s in ["a", f"{i}"] { if s == "3" { return i } } }
+ return -1 }
+#agree_65 = 4
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var s: str = ""
+ while s != "aaaa" { s += "a" }
+ return size(s) }
+#agree_66 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var p = Person { name: "a", age: 1 }
+ p.name += "bc"
+ p.age += 1
+ return size(p.name) + p.age - 2 }
+#agree_67 = 9
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var g = [[0; 2]; 3]
+ g[2][1] = 9
+ g[0].push(4)
+ return g[2][1] + g[1][0] }
+#agree_68 = 3
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { let v = [1, 5, 9]
+ let s = f"{v.count(|q| q > 2)}{match v.len as int { q if q > 7 => q, _ => 30 }}"
+ return size(s) }
+#agree_69 = 4
+enum Color { Red, Green, Blue }
+enum Shape { Dot, Circle(float) }
+struct Person { name: str, age: int }
+struct Point {
+  x: float, y: float
+  fn len() -> int { 7 }
+}
+const LIMIT = 10
+const BIG = 5_000_000_000
+fn size(s: str) -> int { s.len as int }
+fn both(a: str, b: str) -> int { size(a) * 100 + size(b) }
+fn keep(s: str) -> str { s }
+fn total(v: Slice[int]) -> int { var s = 0
+  for x in v { s += x }
+  return s }
+fn mean(v: Slice[float]) -> float { var s = 0.0
+  for x in v { s += x }
+  return s / v.len as float }
+fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }
+fn bump(mut n: int) -> int { n += 1
+  return n }
+fn name(mut n: int) -> str { n = n * 10 + 1
+  return f"{n}" }
+fn mixed(a: int, s: str, b: int) -> int { a * 10000 + size(s) * 100 + b }
+fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
+fn parse(s: str) -> int? { let n = s.to_int()?
+  n + 1 }
+fn sign(n: int) -> int { match n { 0 => 0, _ if n > 0 => 1, _ => -1 } }
+fn eat(s: str) { let kept = s }
+fn eq(a: str, b: str) -> int { if a == b { 1 } else { 0 } }
+fn t0() -> int { var s: str = "ab"
+ s += s
+ return size(s) }
+#rejects_24 fine
+fn f() -> int { var m = {1: 2}
+ m[5] }
+#bindgen fine
+@repr_c struct Zed { x: int }
+@repr_c struct B { a: Zed, y: int }
+fn f(b: B, ref: int, from: int) -> int { return b.y }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#bindgen_2 fine
+enum E { A, B(int) }
+fn f(e: E) -> int { return 1 }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#drop_and_who_says_what_it_uses = 7
+struct File { fd: int
+ mut fn drop() { print("close", self.fd) } }
+pub fn open(n: int) -> File { File { fd: n } }
+pub fn try_open(n: int) -> File? { File { fd: n } }
+pub fn look(f: File) -> int { f.fd }
+fn t0() -> int { let f = open(3)
+ look(f) + 4 }
+#swap_moves_and_copies_nothing = 5
+struct Two { a: [int], b: str }
+fn turn(mut x: Two, mut y: Two) { swap(mut x, mut y) }
+fn t0() -> int { var x = Two { a: [1, 2], b: "x" }
+ var y = Two { a: [3], b: "yyy" }
+ turn(mut x, mut y)
+ swap(mut x.a, mut y.a)
+ swap(mut x, mut x)
+ var l = ["p", "qq"]
+ swap(mut l[0], mut l[1])
+ x.b.len as int + x.a.len as int + l[0].len as int - l[1].len as int - 1 }
+#own_function_named_like_one_of_lists = 8
+struct Shared { hits: AtomicI64, n: int
+ fn first() -> int { self.n } }
+fn t0() -> int { let s = Shared { hits: AtomicI64.new(1), n: 8 }
+ s.first() }
+#a_lock_gives_a_new_value = 3
+fn t0() -> int { let m = Mutex.new([1])
+ lock l = m { l = [4, 5, 6] }
+ lock l = m { l.len as int } }
+#max_of_a_written_number = 28
+fn f(x: i16, z: u8) -> i16 { 7.max(x) + 2.min(x) + 5.clamp(x, 9) + (3.max(z)) as i16 }
+fn g(x: f32) -> f32 { 2.max(x) + 2.0.pow(x) }
+fn t0() -> int { f(3, 4) as int + g(3) as int - if 10.max(f(1, 1)) == f(1, 1) { 1 } else { 0 } }
+#a_place_is_looked_up_once = 0
+struct P { a: int, o: int?, v: [int] }
+fn nx(mut n: int) -> usize { n += 1
+ (n - 1) as usize }
+fn t0() -> int {
+ var n = 0
+ var rows = [[3, 1, 2], [9, 7, 8], [5, 6]]
+ rows[nx(mut n)].retain(|x| x > 1)
+ rows[nx(mut n)].insert(0, 4)
+ if n != 2 or f"{rows}" != "[[3, 2], [4, 9, 7, 8], [5, 6]]" { return 1 }
+ var ops = [Some(1), Some(2), None]
+ n = 0
+ let a = ops[nx(mut n)].take()
+ let b = ops[nx(mut n)].replace(5)
+ if n != 2 or (a ?? 0) != 1 or (b ?? 0) != 2 or ops[0] != None or ops[1] != Some(5) or ops[2] != None { return 2 }
+ var ps = [P { a: 1, o: Some(1), v: [3, 1] }, P { a: 2, o: Some(2), v: [6, 5] }]
+ n = 0
+ if (ps[nx(mut n)].o.take() ?? 0) != 1 or n != 1 or (ps[1].o ?? 0) != 2 { return 3 }
+ var nums = [10, 20, 30]
+ n = 0
+ swap(mut nums[nx(mut n)], mut nums[nx(mut n)])
+ if n != 2 or f"{nums}" != "[20, 10, 30]" { return 4 }
+ n = 1
+ let rest = rows[nx(mut n)][1..].to_list()
+ if n != 2 or f"{rest}" != "[9, 7, 8]" { return 5 }
+ n = 1
+ let last = rows[nx(mut n)][-1]
+ rows[nx(mut n)][-1] = 60
+ if n != 3 or last != 8 or f"{rows[2]}" != "[5, 60]" { return 6 }
+ 0 }
+#sorted_by_a_costly_key = 0
+fn far(x: int) -> int { (x * 7) % 5 }
+fn t0() -> int {
+ var v = [4, 9, 1, 6, 3, 8]
+ let w = v.sorted_by_key(|x| far(x))
+ v.sort_by_key(|x| f"{x % 3}")
+ if f"{w} {v}" != "[3, 8, 1, 6, 4, 9]" + " [9, 6, 3, 4, 1, 8]" { return 1 }
+ let same = [(1, 2), (2, 1), (3, 1), (4, 2)]
+ let least = same.min_by_key(|p| p.1)
+ let most = same.max_by_key(|p| p.1)
+ if (least ?? (0, 0)).0 != 2 or (most ?? (0, 0)).0 != 4 { return 2 }
+ let none: [int] = []
+ if none.min_by_key(|x| far(x)) != None { return 3 }
+ 0 }
+#an_empty_value_learns_its_type_late = 0
+fn t0() -> int {
+ var v = []
+ while v.len < 3 {
+  var w = []
+  w.push(1)
+  v.push(w[0]) }
+ var o = None
+ if o != None { return 1 }
+ if let x = o { return x }
+ o = Some(3)
+ var e = []
+ for x in e { return x }
+ e.extend([4, 5])
+ var s = []
+ if s.len > 0 { return 2 }
+ s = ["a"]
+ if v.sum() != 3 or (o ?? 0) != 3 or e.sum() != 9 or s[0] != "a" { return 3 }
+ 0 }

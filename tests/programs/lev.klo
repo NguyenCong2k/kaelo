@@ -1,0 +1,12 @@
+// 3
+
+fn lev(a: str, b: str) -> int {
+  var prev = (0..b.len + 1).to_list()
+  for i in 0..a.len {
+    var cur = [i + 1]
+    for j in 0..b.len { cur.push(min(prev[j] + (a[i] != b[j]) as int, prev[j + 1] + 1, cur[j] + 1)) }
+    prev = cur
+  }
+  prev[-1]
+}
+fn main() { print(lev("kitten", "sitting")) }

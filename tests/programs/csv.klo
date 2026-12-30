@@ -1,0 +1,21 @@
+// skip: bob,x,Rome
+// {"Oslo": ["cat", "ann"]}
+// 30
+
+struct Row { name: str, age: int, city: str }
+fn parse(line: str) -> Row? {
+  let parts = line.split(",")
+  if parts.len != 3 { return None }
+  let age = parts[1].trim().to_int()?
+  Row { name: parts[0], age, city: parts[2].trim() }
+}
+fn main() {
+  let data = "ann, 30, Oslo\nbob,x,Rome\ncat,25,Oslo"
+  var rows = []
+  for line in data.lines() { if let r = parse(line) { rows.push(r) } else { print(f"skip: {line}") } }
+  rows.sort_by(|a, b| a.age - b.age)
+  var by_city: Map[str, [str]] = {}
+  for r in rows { by_city[r.city].push(r.name) }
+  print(by_city)
+  print(rows.map(|r| r.age).max())
+}

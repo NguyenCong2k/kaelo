@@ -1,0 +1,76 @@
+// 1 + 2 * 3 = 7
+// -(2 + 3) * 4 = -20
+// 2 * (3: there is no ')' at 4
+// 1 + x: a number belongs at 2
+
+enum Expr {
+  Num(float)
+  Add(Expr, Expr)
+  Mul(Expr, Expr)
+  Neg(Expr)
+}
+
+fn eval(e: Expr) -> float {
+  match e {
+    Num(x) => x
+    Add(a, b) => eval(a) + eval(b)
+    Mul(a, b) => eval(a) * eval(b)
+    Neg(a) => -eval(a)
+  }
+}
+
+struct Parser {
+  text: str
+  at: usize = 0
+
+  fn peek() -> u8? {
+    if self.at < self.text.len { self.text[self.at] } else { None }
+  }
+  mut fn take(c: u8) -> bool {
+    if self.peek() == c {
+      self.at += 1
+      return true
+    }
+    false
+  }
+  mut fn sum() -> Expr or str {
+    var left = self.product()?
+    while self.take('+') { left = Add(left, self.product()?) }
+    left
+  }
+  mut fn product() -> Expr or str {
+    var left = self.atom()?
+    while self.take('*') { left = Mul(left, self.atom()?) }
+    left
+  }
+  mut fn atom() -> Expr or str {
+    if self.take('-') { return Neg(self.atom()?) }
+    if self.take('(') {
+      let inside = self.sum()?
+      if not self.take(')') { fail f"there is no ')' at {self.at}" }
+      return inside
+    }
+    let start = self.at
+    while let c = self.peek() {
+      if c.is_digit() or c == '.' { self.at += 1 } else { break }
+    }
+    let n = self.text[start..self.at].to_float() ?? fail f"a number belongs at {start}"
+    Num(n)
+  }
+}
+
+fn calc(text: str) -> float or str {
+  var p = Parser { text: text.replace(" ", "") }
+  let e = p.sum()?
+  if p.at < p.text.len { fail f"something is left over at {p.at}" }
+  eval(e)
+}
+
+fn main() uses io {
+  for s in ["1 + 2 * 3", "-(2 + 3) * 4", "2 * (3", "1 + x"] {
+    match calc(s) {
+      v => print(f"{s} = {v}")
+      fail e => print(f"{s}: {e}")
+    }
+  }
+}

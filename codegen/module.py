@@ -1,0 +1,148 @@
+"""Puts the LLVM text of a program together: its types, its functions, its entry, and the runtime it needs."""
+from __future__ import annotations
+
+import re
+
+from core.diagnostics import Diagnostic, ErrorCode
+from core.layout import TRIPLES, enum_slot_count, in_box, is_pointer, ll_type
+from sema import TypedProgram
+from . import heap
+from .base import BaseMixin, CodegenAbort, heap_types, vec_ll_type
+from .c_abi import CMixin, declaration
+from .clear import ClearMixin
+from .containers import ContainersMixin
+from .debug_info import DebugInfoBuilder
+from .expressions import ExpressionsMixin
+from .statements import StatementsMixin
+from runtime.cache import cached_runtime
+
+def _intrinsics() -> str:
+    out = [f"declare {ll} @llvm.{name}.{t}({ll})" for t, ll in (("f64", "double"), ("f32", "float"))
+           for name in ("fabs", "sqrt", "floor", "ceil", "round", "sin", "cos", "exp", "log")]
+    out += [f"declare {ll} @llvm.pow.{t}({ll}, {ll})" for t, ll in (("f64", "double"), ("f32", "float"))]
+    out.append("declare double @llvm.maxnum.f64(double, double)")
+    out += [f"declare {t} @llvm.abs.{t}({t}, i1 immarg)" for t in ("i32", "i64")]
+    out += [f"declare {t} @llvm.{name}.{t}({t}, {t})" for t in ("i32", "i64") for name in ("smin", "smax", "umax", "uadd.sat")]
+    out += [f"declare {t} @llvm.{name}.{t}({t}, i1 immarg)" for t, name in (("i64", "cttz"), ("i64", "ctlz"), ("i128", "ctlz"))]
+    out += ["declare i64 @llvm.ctpop.i64(i64)", "declare void @llvm.trap()", "declare i1 @llvm.expect.i1(i1, i1)", *(f"declare void @llvm.{name}.p0.p0.i64(ptr, ptr, i64, i1 immarg)" for name in ("memmove", "memcpy"))]
+    out += [f"declare {{ i{n}, i1 }} @llvm.{op}.with.overflow.i{n}(i{n}, i{n})" for n in (8, 16, 32, 64, 128)
+            for op in ("sadd", "ssub", "smul", "uadd", "usub", "umul")]
+    return "\n".join(out)
+
+
+INTRINSICS = _intrinsics()
+
+
+class FunctionEmitter(BaseMixin, ClearMixin, CMixin, ExpressionsMixin, ContainersMixin, StatementsMixin):
+    """Writes one function."""
+
+
+def generate(typed: TypedProgram) -> tuple[str | None, list[Diagnostic]]:
+    typed.runtime_object, typed.glue, typed.literals, typed.constant_lists, typed.symbol_uses, typed.outlined = None, {}, [], {}, {}, {}
+    typed.debug_info = DebugInfoBuilder(typed.ast.span.file, target=typed.target) if typed.profile == "debug" else None
+    from . import card
+    typed.card = card.Card(typed) if typed.gpu and typed.target in card.TARGETS else None
+    parts, inner_types, wrong = [], [], []
+    for name in typed.function_order:
+        emitter = FunctionEmitter(typed.functions[name], typed)
+        try:
+            parts += ["\n".join(emitter.generate()), *emitter.extra_functions]
+            inner_types += emitter.extra_types
+        except CodegenAbort as why:
+            wrong.append(why.diagnostic)
+    if not wrong and typed.card and typed.card.loops:
+        try:
+            typed.literals += typed.card.descriptions()
+        except CodegenAbort as why:
+            wrong.append(why.diagnostic)
+    if wrong:
+        return None, wrong
+    parts += typed.glue.values()
+    parallel = any(tf.parallel_info for tf in typed.functions.values())
+    externs = {name: declaration(name, ex, typed) for name, ex in typed.externs.items()}
+
+    # The runtime is linked when the code names something that only the runtime has. 128-bit division is a call that clang adds later.
+    bare = [re.sub(r";[^\n]*", "", part) for part in parts]
+    named = {name for part in bare for name in re.findall(r"@([A-Za-z]\w*)", part)}
+    own = {name for part in bare for name in re.findall(r"^define [^\n]*?@(\w+)\(", part, re.M)}
+    library = bool(named - own - set(externs) - heap.FUNCTIONS - {"llvm"}) or any(
+        t in ("i128", "u128") for tf in typed.functions.values() for t in tf.expr_types.values())
+    runtime = library or parallel or typed.debug_traps or typed.takes_stops or typed.profile == "debug" or typed.emit_test_runner
+
+    if typed.emit_test_runner:
+        parts.append(_test_entry(typed, parallel))
+    elif typed.emit_exe:
+        parts.append(_program_entry(typed, parallel, runtime))
+    memory = heap_types(typed)
+    containers = [*(f"{vec_ll_type(t)} = type {{ ptr, i64, i64 }}" for t in memory["lists"]), *["%arena = type { ptr, i64, i64 }"] * memory["arena"]]
+    if runtime or named & heap.FUNCTIONS:
+        own_heap = library and typed.target == "win64" and not typed.heap_stats and typed.emit_exe
+        containers.append(heap.heap(typed.target, typed.heap_stats, own_heap))
+    head = [*(f'target triple = "{x}"' for x in [TRIPLES.get(typed.target)] if x), INTRINSICS, *_kept(typed), *externs.values(),
+            *_types(typed), *containers, *inner_types, *typed.literals]
+    text = "\n".join(head) + "\n\n" + "\n\n".join(parts)
+    attributes = "nounwind"
+    if typed.target.startswith("linux") and any(typed.in_memory.values()):
+        attributes += ' "probe-stack"="inline-asm"'  # a large frame must not step over the page that guards the stack; Windows checks by itself
+    if typed.sanitize:
+        attributes += f" sanitize_{typed.sanitize}"
+    if runtime:
+        try:
+            text, attributes = _with_runtime(typed, text, attributes)
+        except (OSError, ValueError) as why:
+            return None, [Diagnostic(ErrorCode.E402_CODEGEN_ERROR, str(why))]
+    text += f"\n\nattributes #0 = {{ {attributes} }}\n"
+    if typed.debug_info is not None:
+        text += "\n".join(typed.debug_info.render_footer()) + "\n"
+    for name, line in externs.items():  # the runtime may know the same C function: malloc, getenv, ...
+        if len(re.findall(rf"^(?:declare|define)\b[^\n]*?@{re.escape(name)}\(", text, re.M)) > 1:
+            text = text.replace(line + "\n", "", 1)
+    return text, []
+
+
+def _kept(typed) -> list[str]:
+    """A file without an entry is built to be looked at: its functions stay, but nobody outside sees them."""
+    if not typed.functions or "main" in typed.functions or typed.emit_test_runner or any(
+            a.name in ("export_c", "test") for tf in typed.functions.values() for a in tf.ast.attributes):
+        return []
+    names = [f"ptr @kaelo_{name}" for name in typed.function_order]
+    return [f'@llvm.compiler.used = appending global [{len(names)} x ptr] [{", ".join(names)}], section "llvm.metadata"']
+
+
+def _types(typed) -> list[str]:
+    structs, enums = typed.structs, typed.enums
+    parts = {ll_type(name, structs): ["ptr"] if in_box(name, structs) else [ll_type(t, structs, enums) for _, t in fields] for name, fields in structs.items()}
+    for name in enums:
+        parts[ll_type(name, (), enums)] = ["ptr"] if is_pointer(name, structs, enums) else ["i32", *["i64"] * enum_slot_count(name, enums, structs)]
+    return [f"{name} = type {{ {', '.join(fields)} }}" for name, fields in parts.items()]
+
+
+def _main(lines, parallel) -> str:
+    return "\n".join(["define i32 @main(i32 %argc, ptr %argv) #0 {", *("  " + x for x in lines), *["  call void @kaelort_pool_shutdown()"] * parallel,
+                      "  ret i32 %code", "}"])
+
+
+def _program_entry(typed, parallel, runtime) -> str:
+    gives = typed.functions["main"].ast.return_type
+    ends = ["call void @kaelo_main()", "%code = add i32 0, 0"] if gives is None else ["%code = call i32 @kaelo_main()"] if gives == "i32" else \
+        ["%long = call i64 @kaelo_main()", "%code = trunc i64 %long to i32"]
+    return _main([*["call void @store_args(i32 %argc, ptr %argv)"] * runtime, *ends], parallel)
+
+
+def _test_entry(typed, parallel) -> str:
+    root, tests = typed.namespace.root_unit.unit_id, []
+    for name, tf in typed.functions.items():
+        mark = next((a for a in tf.ast.attributes if a.name == "test"), None)
+        if mark and tf.module_id == root and (mark.args or not tf.ast.params):  # tools/autotest.py calls one with arguments
+            data, label = (tf.ast.name + "\0").encode(), f"@.test{len(tests)}"
+            typed.literals.append(f'{label} = private constant [{len(data)} x i8] c"{"".join(f"\\{b:02X}" for b in data)}"')
+            tests.append(f"{{ ptr, i64, ptr }} {{ ptr {label}, i64 {dict(mark.args).get('fuzz', 0)}, ptr @kaelo_{name} }}")
+    typed.literals.append(f"@.tests = private constant [{len(tests)} x {{ ptr, i64, ptr }}] [ {', '.join(tests)} ]")
+    return _main([f"%code = call i32 @kaelort_test_worker_main(i32 %argc, ptr %argv, ptr @.tests, i64 {len(tests)})"], parallel)
+
+
+def _with_runtime(typed, text, attributes) -> tuple[str, str]:
+    found = cached_runtime(typed)
+    if typed.lto:  # the linker has no -mavx2: every function carries its CPU features
+        attributes += " " + found.split("\n", 1)[0].removeprefix("; cpu ")
+    return text + "\n\n" + found, attributes

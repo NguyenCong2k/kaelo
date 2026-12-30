@@ -1,0 +1,32 @@
+// 1 -> 0
+// 2 -> 5
+// 3 -> 2
+// 4 -> 6
+
+fn dijkstra(graph: Map[int, [(int, int)]], start: int) -> Map[int, int] {
+  var dist = {start: 0}
+  var heap = MinHeap {}
+  heap.push(0, start)
+  while let (d, u) = heap.pop() {
+    if d > (dist.get(u) ?? 999999) { continue }
+    if u in graph {
+      for (v, w) in graph[u] {
+        let nd = d + w
+        if nd < (dist.get(v) ?? 999999) {
+          dist[v] = nd
+          heap.push(nd, v)
+        }
+      }
+    }
+  }
+  dist
+}
+fn main() {
+  var g: Map[int, [(int, int)]] = {}
+  g[1].push((2, 7))
+  g[1].push((3, 2))
+  g[3].push((2, 3))
+  g[2].push((4, 1))
+  let d = dijkstra(g, 1)
+  for k in d.keys().sorted() { print(f"{k} -> {d[k]}") }
+}

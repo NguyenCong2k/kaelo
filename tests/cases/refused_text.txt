@@ -1,0 +1,196 @@
+#uses_bad refused E101
+fn f() uses disk { }
+fn t0() -> int { 1 }
+#or_block refused E101
+fn t0() -> int { let a: int? = None
+ let x = a ?? { let y = 1
+  y }
+ x }
+#tern refused E101
+fn t0() -> int { true ? 1 : 2 }
+#com refused E103
+/* x */
+fn t0() -> int { 1 }
+#lock_replace refused E101
+fn f(mut m: Mutex[int]) { lock (mut g = m) { m = Mutex[int].new(99)
+  g = 42 } }
+fn t0() -> int { 0 }
+#lock_replace_field refused E101
+struct H { m: Mutex[int], n: int }
+fn f(mut s: H) { lock (mut g = s.m) { s.m = Mutex[int].new(99)
+  g = 42 } }
+fn t0() -> int { 0 }
+#lock_replace_whole refused E101
+struct H { m: Mutex[int], n: int }
+fn f(mut s: H) { lock (mut g = s.m) { s = H { m: Mutex[int].new(9), n: 1 }
+  g = 42 } }
+fn t0() -> int { 0 }
+#lock_inout_call refused E101
+fn swap_it(mut m: Mutex[int]) { m = Mutex[int].new(1) }
+fn f(mut m: Mutex[int]) { lock (mut g = m) { swap_it(mut m)
+  g = 42 } }
+fn t0() -> int { 0 }
+#cast refused E103
+fn t0() -> int { 300 as u8 as int }
+#fuzz_3 refused E102
+fn
+#fuzz_4 refused E101
+fn (
+#fuzz_5 refused E102
+fn f(
+#fuzz_6 refused E102
+fn f(x: i32
+#fuzz_9 refused E103
+fn f() { let x = "unterminated }
+#fuzz_10 refused E103
+fn f() { let x = 9999999999999999999999999999999999999 }
+#fuzz_11 refused E103
+fn f() { let x: i32 = 9999999999999 }
+#fuzz_12 refused E103
+fn f() { let x: u8 = 256 }
+#fuzz_18 refused E102
+fn f[
+#fuzz_19 refused E102
+fn f[T
+#fuzz_20 refused E101
+fn f[T:](x: T) {}
+#fuzz_21 refused E101
+fn f[T: Ord](x: T) {} fn g() { f[i32, int](1) }
+#fuzz_23 refused E102
+interface
+#fuzz_24 refused E102
+interface Foo {
+#fuzz_25 refused E101
+interface Foo { fn }
+#fuzz_27 refused E104
+impl Ord for {}
+#fuzz_33 refused E101
+fn f() -> i32 or i32 { let v = (?)
+ return 1 }
+#fuzz_34 refused E101
+fn f() { ((((((((((((((((((((((((((((1)))))))))))))))))))))))))) }
+#fuzz_35 refused E104
+fn f() { ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) }
+#fuzz_41 refused E101
+fn f() { parallel for }
+#fuzz_43 refused E101
+fn f() { parallel { not_spawn {} } }
+#fuzz_50 refused E101
+fn f[T](x: T) { f[Option[T]](None) } fn g() { f[i32](1) }
+#scientific_if_expr_and_compact_attrs refused E101
+fn bad(c: bool) -> i32 { let x = if c { 1 }
+ return x }
+#rejects_3 refused E104
+class A { n: i64 }
+class B extends A { m: i64 }
+fn f() { let a: A = B(1, 2) }
+#rejects_4 refused E104
+class B extends A { m: i64 }
+#rejects_9 refused E101
+fn f() { let role = "user‮" }
+#rejects_10 refused E101
+fn f() { let a​ = 1 }
+#borrow_boundaries_5 refused E101
+fn fail(v: i128) {}
+#borrow_boundaries_6 refused E101
+fn fail(v: u128) {}
+#fixes refused E104
+def f() { }
+#fixes_2 refused E101
+fn f() { var i = 0
+ i++
+ }
+#fixes_3 refused E101
+fn f(a: int) { if a = 1 { } }
+#fixes_11 refused E101
+fn f(a: int) -> bool { return 0 < a < 9 }
+#fixes_16 refused E101
+import std
+fn f() { }
+#rejects_8_b refused E103
+fn f() -> u8 { return 300 }
+#rejects_9_b refused E103
+fn f() -> float { return 9007199254740993 }
+#rejects_b refused E101
+fn f() -> int { let s: Slice[int] = { let v = [1, 2]
+ v }
+ s[1] }
+#rejects_3_b_b refused E101
+fn f() -> int { let x = while true { break }
+ x }
+#rejects_12 refused E104
+fn f(x: int) { x + 1 }
+#rejects_19 refused E101
+fn f(x: int) { if x > 0: return }
+#rejects_20 refused E101
+fn f() { for (var i = 0
+ i < 3
+ i++) { } }
+#rejects_21 refused E101
+fn f() { if true { }
+fn g() { }
+#rejects_22 refused E101
+fn f() { [1].map(lambda x: x) }
+#owning_struct_self_move_2 refused E101
+struct Bag { label: String, lock: Mutex[i64] }
+impl Bag { fn consume(self) -> int { let kept = self return kept.label.len as i64 } }
+fn f() -> int {
+    let b = Bag { label: String::from_str("hi"), lock: Mutex[i64]::new(0) }
+    let a = b.consume()
+    return a + b.consume()
+}
+
+#owning_struct_self_move_4 refused E101
+struct Bag { label: String, lock: Mutex[i64] }
+impl Bag { fn consume(self) -> int { let kept = self return kept.label.len as i64 } }
+fn f() -> int {
+    var xs = Vec[Bag]::new()
+    xs.push(Bag { label: String::from_str("a"), lock: Mutex[i64]::new(0) })
+    return xs[0].consume()
+}
+
+#rejects_23_b refused E101
+fn f(n: int) -> int { let r = match n { 1 => { let k = 2 }, _ => 1 }
+ return r }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_38 refused E103
+fn f() -> i8 { return (-129 as i8) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#rejects_39 refused E103
+fn f() -> i8 { return (128 as i8) }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+#empty_brackets_of_a_type refused E101
+fn f(m: Map[]) { }
+#empty_brackets_before_new refused E101
+fn f() { let c = Set[].new() }
+#a_comment_is_no_division refused E103
+fn f(n: int) -> int { let half = n // 2
+ half }
+#a_comment_is_no_division_in_a_call refused E103
+fn f(n: int) { print(n // 2)
+}
+#sum_of_texts refused E206
+fn f(v: [int]) -> int { v.map(|x| "a").sum() }
+#lock_of_an_item refused E206
+fn f(s: [Mutex[int]]) { lock p = s[0] { p += 1 } }
+#self_outside_a_type refused E101
+fn main() {
+    let x = Self { a: 1 }
+}
+#self_type_outside_a_type refused E101
+enum K { A, B }
+fn f() -> int { let x = Self.A
+ 1 }
+fn main() { f() }

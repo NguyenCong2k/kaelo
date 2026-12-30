@@ -1,0 +1,42 @@
+// total 17.50
+// cheapest pen 5
+// add pen x3
+// add book x1
+// add pen x2
+// PEN, BOOK
+// mean=2.50 sd=1.000
+
+struct Item { name: str, qty: int, price: float }
+struct Store {
+  items: [Item], log: [str]
+
+  fn find(name: str) -> usize? { self.items.position(|i| i.name == name) }
+  mut fn add(name: str, qty: int, price: float = 1.0) {
+    match self.find(name) {
+      i => self.items[i].qty += qty,
+      None => self.items.push(Item { name, qty, price }),
+    }
+    self.log.push(f"add {name} x{qty}")
+  }
+  fn total() -> float { self.items.map(|i| i.price * i.qty).sum() }
+  fn cheapest() -> Item? {
+    if self.items.is_empty() { return None }
+    var best = 0
+    for i in 1..self.items.len { if self.items[i].price < self.items[best].price { best = i } }
+    self.items[best]
+  }
+}
+fn main() {
+  var s = Store {}
+  s.add("pen", 3, 1.5)
+  s.add("book", 1, 10.0)
+  s.add("pen", 2)
+  print(f"total {s.total():.2}")
+  if let c = s.cheapest() { print(f"cheapest {c.name} {c.qty}") }
+  for line in s.log { print(line) }
+  print(s.items.map(|i| i.name.upper()).join(", "))
+  let xs = [1.5, 2.5, 3.5]
+  let mean = xs.sum() / xs.len
+  let spread = xs.map(|x| (x - mean).pow(2)).sum() / (xs.len - 1)
+  print(f"mean={mean:.2} sd={spread.sqrt():.3}")
+}

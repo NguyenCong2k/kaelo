@@ -1,0 +1,27 @@
+// 150000 11249925000 150000
+// 600000 true
+// 50000 49999 0
+// 5 [0, 1, 2]
+
+// Lists and texts that grow far past a megabyte, side by side.
+struct Row { id: int, half: float }
+
+fn main() {
+  var a = []
+  var b = []
+  var text = ""
+  for i in 0..150000 {
+    a.push(i)
+    if i % 3 == 0 { b.push(Row { id: i / 3, half: i as float / 2 }) }
+    text += "abcd"
+  }
+  var wrong = 0
+  for (i, r) in b.enumerate() { if r.id != i as int { wrong += 1 } }
+  print(a.len, a.sum(), text.len / 4)
+  print(text.len, text.ends_with("abcdabcd"))
+  print(b.len, b[b.len - 1].id, wrong)
+  var parts: [[int]] = [a.clone(), a, [0, 1], [], []]
+  parts[2].push(2)
+  parts[1].clear()
+  print(parts.len, parts[2])
+}

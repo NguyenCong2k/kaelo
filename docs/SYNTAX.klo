@@ -1,0 +1,162 @@
+// Everything there is in Kaelo, in one program: a coffee shop.
+// python -B kaelo.py run docs/SYNTAX.klo
+
+const TAX = 0.08
+
+// ---- who holds the data ----
+// name: str, items: [T]    only looks at it, no copy
+// mut items: [T]           may change it, and the call has to say mut too
+// return x, or x in a struct: moves if this is the last use, and is copied otherwise
+//                          (kaelo check --copies shows each copy)
+
+// ---- types ----
+enum Size { Small, Medium, Large }
+
+enum OrderError {
+  NoSuchDrink(str)
+  OutOfStock { need: int, have: int }
+}
+
+interface Priced {
+  fn price() -> int
+}
+
+struct Drink: Priced {
+  name: str
+  cost: int
+  stock: int = 10
+  note: str?
+
+  fn price() -> int { self.cost * 2 }
+}
+
+struct Shop {
+  drinks: [Drink]
+  sold: Map[str, int]
+
+  // It may not be there: Drink?
+  fn find(name: str) -> Drink? {
+    for d in self.drinks {
+      if d.name == name { return d }  // a copy: the shop keeps its own
+    }
+    None
+  }
+
+  // It may fail: int or OrderError. It changes the shop: mut fn
+  mut fn sell(name: str, count: int) -> int or OrderError
+    require count > 0
+  {
+    for mut d in self.drinks {
+      if d.name != name { continue }
+      if d.stock < count { fail OutOfStock { need: count, have: d.stock } }
+      d.stock -= count
+      self.sold[name] = (self.sold.get(name) ?? 0) + count
+      return d.price() * count
+    }
+    fail NoSuchDrink(name)
+  }
+}
+
+// Something that must be given back: drop runs by itself, exactly once, when the value is no longer needed
+struct Table {
+  number: int
+
+  mut fn drop() { print(f"clear table {self.number}") }
+}
+
+// ---- one way or another ----
+fn rank(total: int) -> str {
+  if total >= 100 {
+    "a very good guest"
+  } else if total >= 50 {
+    "a good guest"
+  } else {
+    "a new guest"
+  }
+}
+
+fn extra(size: Size) -> int {
+  match size {
+    Small => 0
+    Medium => 5
+    Large => 10
+  }
+}
+
+// ---- loops ----
+fn count_digits(n: int) -> int {
+  var left = n
+  var count = 1
+  while left >= 10 {
+    left /= 10
+    count += 1
+  }
+  count
+}
+
+fn add_tax(mut prices: [float]) {
+  for mut p in prices { p *= 1.0 + TAX }
+}
+
+// ---- a function that calls itself: first the case where it stops ----
+fn factorial(n: int) -> int
+  require n >= 0
+  ensure result >= 1
+{
+  if n <= 1 { return 1 }
+  n * factorial(n - 1)
+}
+
+struct Folder {
+  size: int
+  children: [Folder]
+
+  fn total() -> int { self.size + self.children.map(|c| c.total()).sum() }
+}
+
+// ---- for every type ----
+fn largest[T: Ord](items: [T]) -> T? {
+  var best = items.first()?
+  for x in items {
+    if x > best { best = x }
+  }
+  best
+}
+
+fn main() {
+  let table = Table { number: 4 }
+  var shop = Shop {
+    drinks: [
+      Drink { name: "Coffee", cost: 10 },
+      Drink { name: "Tea", cost: 7, stock: 2, note: "less ice" },
+    ]
+  }
+
+  for (name, count) in [("Coffee", 2), ("Tea", 5), ("Milk", 1)] {
+    match shop.sell(name, count) {
+      money => print(f"{name}: {money}, {rank(money)}")
+      fail OutOfStock { need, have } => print(f"{name}: {need} wanted, {have} left")
+      fail NoSuchDrink(n) => print(f"there is no {n}")
+    }
+  }
+
+  if let d = shop.find("Tea") { print(d.note ?? "no note") }
+  let coffee = shop.find("Coffee") else { return }
+  print(f"a large {coffee.name}: {coffee.price() + extra(Large)}")
+
+  var prices = [10.0, 20.0]
+  add_tax(mut prices)
+  print(prices)
+
+  var queue = [3, 2, 1]
+  while let x = queue.pop() { print(f"order {x} is done") }
+
+  let even = (1..=10).filter(|n| n % 2 == 0)
+  print(even.sum(), count_digits(2026), factorial(5), largest([3, 9, 2]) ?? 0)
+  print(Folder { size: 1, children: [Folder { size: 2 }, Folder { size: 3 }] }.total())
+
+  var squares = [0; 5]
+  parallel for i in 0..5 { squares[i] = i * i }
+  print(squares)
+  print(f"table {table.number} is done")
+}

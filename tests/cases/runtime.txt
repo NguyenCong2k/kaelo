@@ -1,0 +1,799 @@
+#labeled_for_slice_and_defer_move_soundness = 18
+fn t0() -> int {
+    var v: [int] = []
+    v.push(2)
+    v.push(5)
+    v.push(9)
+    var acc = 0
+    outer: for x in v {
+        for j in 0..4 {
+            if x == 5 and j == 2 {
+                break outer
+            }
+            acc += x
+        }
+    }
+    return acc
+}
+
+
+#guide_compiles_2 = 3
+const LIMIT = 100
+
+fn grade(score: int) -> str {
+  if score >= 80 { "excellent" } else if score >= 50 { "passed" } else { "failed" }
+}
+
+fn count_even(items: [int], limit = 100) -> int {
+  var n = 0
+  for x in items {
+    if x % 2 == 0 and x < limit { n += 1 }
+  }
+  n
+}
+
+fn t0() -> int { count_even([2, 4, 200]) + count_even([2, 4], limit: 3) }
+
+#guide_compiles_3 = 19
+fn t0() -> int {
+  var i = 0
+  var sum = 0
+  while true {
+    i += 1
+    if i % 2 == 0 { continue }
+    if i > 7 { break }
+    sum += i
+  }
+  for k in 0..3 { sum += k }
+  sum
+}
+
+#guide_compiles_4 = 43
+fn describe(name: str, price: float, count: int) -> str {
+  var text = f"{name}: {price:.2} x {count}"
+  text += f" = {price * count:.1}"
+  if "rice" in name { text += " (the main thing)" }
+  text
+}
+
+fn t0() -> int {
+  var n = 0
+  for w in "one two three".split(" ") { if w.starts_with("tw") { n += 1 } }
+  n + ("42".to_int() ?? 0)
+}
+
+
+#guide_compiles_6 = 145
+fn t0() -> int {
+  var a = [3, 1, 2]
+  a.push(5)
+  a.sort()
+  let big = a.filter(|x| x > 1).map(|x| x * 10)
+  let squares = a.filter(|x| x != 2).map(|x| x * x)
+  var sum = big.sum() + squares.len
+  for (i, x) in a.enumerate() { sum += i * x }
+  for i in 1..=3 { sum += i }
+  for mut x in a { x += 1 }
+  var grid = [[0; 5]; 3]
+  grid[2][4] = a[a.len - 1]
+  sum + grid[2][4] + a[1..3].sum()
+}
+
+#guide_compiles_7 = 23
+fn t0() -> int {
+  var age = {"Ann": 20, "Lea": 31}
+  age["Ann"] += 1
+  age["Ann"] + age.len
+}
+
+fn count_words(text: str) {
+  var count = {}
+  var by_length = {}
+  for w in text.split(" ") {
+    count[w] += 1
+    by_length[w.len].push(w)
+  }
+  for (w, n) in count { print(f"{w}: {n}") }
+  print(by_length)
+  if "cat" in count { print(count["cat"]) }
+  print(count.get("dog") ?? 0)
+}
+
+#guide_compiles_8 = 61
+fn min_max(v: [int]) -> (int, int) { (v.min() ?? panic("none"), v.max() ?? panic("none")) }
+
+fn t0() -> int {
+  let (low, high) = min_max([4, 9, 2])
+  var scores = [("Lea", 8), ("Ann", 9)]
+  scores.sort()
+  scores[0].1 += 1
+  var sum = 0
+  for (name, score) in scores { sum += name.len * score }
+  sum + high - low
+}
+
+#guide_compiles_12 = 15
+struct Node { key: int, left: Node?, right: Node? }
+
+fn insert(mut at: Node?, key: int) {
+  match mut at {
+    None => { at = Node { key: key, left: None, right: None } },
+    n => if key < n.key { insert(mut n.left, key) } else { insert(mut n.right, key) },
+  }
+}
+
+fn total(at: Node?) -> int {
+  match at { None => 0, n => n.key + total(n.left) + total(n.right) }
+}
+
+fn t0() -> int {
+  var root: Node? = None
+  for k in [5, 2, 8] { insert(mut root, k) }
+  total(root)
+}
+
+#guide_compiles_13 = 11
+fn add_all(mut items: [int], extra: int) { for mut x in items { x += extra } }
+
+fn t0() -> int {
+  var v = [1, 2]
+  add_all(mut v, 10)
+  v[0]
+}
+
+#guide_compiles_14 = 29
+fn apply(items: [int], f: fn(int) -> int) -> [int] { items.map(|x| f(x)) }
+
+fn twice(x: int) -> int { x * 2 }
+
+fn t0() -> int {
+  let extra = 10
+  apply([1, 2], twice).sum() + apply([1, 2], |x| x + extra).sum()
+}
+
+#guide_compiles_16 = 23
+fn t0() -> int {
+  let a = [1, 2]
+  var b = a
+  b.push(3)
+  a.len * 10 + b.len
+}
+
+#disjoint fine
+        struct S { a: [int], b: [int] }
+        fn both(mut a: [int], mut b: [int]) { a.push(5) b.push(8) }
+        @export_c pub fn t0() -> int {
+            var s = S {a: [], b: []}
+
+            both(mut s.a, mut s.b)
+            let b = s.b.as_slice()
+            s.a.push(1)
+            return b[0] + s.a[0]
+        }
+
+#replace_inout fine
+        struct State { name: str, items: [i32] }
+        fn set(mut s: str) { s = "new" }
+        fn reset(mut s: State) {
+            s = State { name: "", items: [] }
+            set(mut s.name)
+        }
+        @export_c pub fn t0() -> int {
+            var s = State { name: "old", items: [] }
+            s.items.push(9)
+            reset(mut s)
+            return (s.name.len as int) + (s.items.len as int)
+        }
+
+
+#foundation fine
+        @export_c pub fn t0() -> int {
+            if (200 as u8) < (10 as u8) { return 0 }
+            let t = ("", 9)
+            var v: [str] = []
+            v.push("")
+            v[0] = "x"
+            var s = ""
+            for i in 0..50000 { s.push_byte(65) }
+            return (s.len as int) + t.1
+        }
+
+
+#nested_owners fine
+        struct Inner { name: str, wide: i128 }
+        struct Outer { name: str, items: [Inner], map: Map[str, Inner] }
+        fn wrap(s: Outer) -> Outer? { return s }
+        @export_c pub fn t0() -> int {
+            var s = Outer {name: "", items: [], map: {}}
+            let x = Inner { name: "foo", wide: 123 }
+            s.items.push(x.clone())
+            s.map.insert("k", x)
+            s.name = "ok"
+            var v: [Outer] = []
+            v.push(s.clone())
+            let w = v.clone()
+            v.clear()
+            let t = wrap(s)
+            let z = t ?? (w[0].clone())
+            let q = z.map.get("k")
+            let y = q ?? (z.items[0].clone())
+            return (y.wide as int) + (y.name.len as int) + (z.name.len as int)
+        }
+
+
+#if_expr_returning_slice fine
+        @export_c pub fn t0() -> int {
+            var a: [int] = []
+            a.push(10)
+            a.push(20)
+            a.push(30)
+            var b: [int] = []
+            b.push(100)
+            b.push(200)
+            let s1 = if true { a.as_slice() } else { b.as_slice() }
+            let s2 = if false {
+                let tmp = "drop_me"
+                a.as_slice()
+            } else {
+                let tmp2 = "drop_me_2"
+                b.as_slice()
+            }
+            let ms = if true { a.as_mut_slice() } else { b.as_mut_slice() }
+            ms[1] = 25
+            return s1[0] + ms[1] + s2[0] + s2[1]
+        }
+
+
+#old_snapshots_are_deep = 4
+struct In { x: int }
+struct Mid { i: In }
+struct Out { m: Mid }
+fn inc(mut o: Out)
+  ensure o.m.i.x == old(o.m.i.x) + 1
+{ o.m.i.x += 1 }
+fn bump(mut d: Slice[int])
+  require d.len > 0
+  ensure d[0] == old(d[0]) + 1
+{ d[0] += 1 }
+fn t0() -> int { var o = Out { m: Mid { i: In { x: 1 } } }
+  inc(mut o)
+  var v: [int] = []
+  v.push(1)
+  var s = v.as_mut_slice()
+  bump(mut s)
+  return o.m.i.x + v[0] }
+fn eat(s: str) { let kept = s }
+fn eatv(v: [int]) -> int { let kept = v
+ return 1 }
+fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
+ return 1 }
+
+#text_b fine
+        const LINE: str = "  98 21  "
+        @export_c pub fn t0() -> int {
+            let data = LINE.trim().split(" ")
+            let a = f"{222}"
+            let b = f"{1.5}"
+            return (data[0].to_int() ?? 0) + (a.len as int) + (b.len as int)
+        }
+
+#bit_ops_all_widths fine
+        @export_c pub fn t0() -> int {
+            let a8: u8 = (0 as u8)
+            let b8: u8 = (12 as u8)       // 0000_1100 -> pop=2, ctz=2, clz=4
+            let s8: i8 = (-1 as i8)       // 1111_1111 -> pop=8, ctz=0, clz=0
+            let a16: u16 = (0 as u16)
+            let b16: u16 = (24 as u16)    // 0000_0000_0001_1000 -> pop=2, ctz=3, clz=11
+            let a32: u32 = (0 as u32)
+            let b32: u32 = (1 as u32) << 31 // pop=1, ctz=31, clz=0
+            let a64: u64 = (0 as u64)
+            let b64: u64 = (1 as u64) << 60 // pop=1, ctz=60, clz=3
+            let z128: u128 = (0 as u128)
+            let lo128: u128 = (6 as u128)   // pop=2, ctz=1, clz=125
+            let hi128: u128 = (1 as u128) << 64 // pop=1, ctz=64, clz=63
+            let neg128: i128 = (-1 as i128) // pop=128, ctz=0, clz=0
+            let s16: i16 = (-2 as i16)
+            let s32: i32 = (-2 as i32)
+            let s64: int = -2
+            let ss: isize = (-2 as isize)
+            let us: usize = 0
+            var ok: int = 0
+            if s16.popcnt() == 15 and s16.ctz() == 1 and s16.clz() == 0 { ok += 1 }
+            if s32.popcnt() == 31 and s32.ctz() == 1 and s32.clz() == 0 { ok += 1 }
+            if s64.popcnt() == 63 and s64.ctz() == 1 and s64.clz() == 0 { ok += 1 }
+            if ss.popcnt() == 63 and ss.ctz() == 1 and ss.clz() == 0 { ok += 1 }
+            if us.popcnt() == 0 and us.ctz() == 64 and us.clz() == 64 { ok += 1 }
+            if a8.popcnt() == 0 and a8.ctz() == 8 and a8.clz() == 8 { ok += 1 }
+            if b8.popcnt() == 2 and b8.ctz() == 2 and b8.clz() == 4 { ok += 1 }
+            if s8.popcnt() == 8 and s8.ctz() == 0 and s8.clz() == 0 { ok += 1 }
+            if a16.popcnt() == 0 and a16.ctz() == 16 and a16.clz() == 16 { ok += 1 }
+            if b16.popcnt() == 2 and b16.ctz() == 3 and b16.clz() == 11 { ok += 1 }
+            if a32.popcnt() == 0 and a32.ctz() == 32 and a32.clz() == 32 { ok += 1 }
+            if b32.popcnt() == 1 and b32.ctz() == 31 and b32.clz() == 0 { ok += 1 }
+            if a64.popcnt() == 0 and a64.ctz() == 64 and a64.clz() == 64 { ok += 1 }
+            if b64.popcnt() == 1 and b64.ctz() == 60 and b64.clz() == 3 { ok += 1 }
+            if z128.popcnt() == 0 and z128.ctz() == 128 and z128.clz() == 128 { ok += 1 }
+            if lo128.popcnt() == 2 and lo128.ctz() == 1 and lo128.clz() == 125 { ok += 1 }
+            if hi128.popcnt() == 1 and hi128.ctz() == 64 and hi128.clz() == 63 { ok += 1 }
+            if neg128.popcnt() == 128 and neg128.ctz() == 0 and neg128.clz() == 0 { ok += 1 }
+            return ok
+        }
+
+
+#b3_b4_syntax_gaps fine
+        fn early_void(mut x: int, stop: bool) {
+            if stop {
+                return
+                x += 99
+            }
+            x += 10
+            if x > 5 { x += 1 }
+            if x > 10 { x += 2 }
+            return
+        }
+
+        @export_c pub fn t0() -> int {
+            var old: int = 5
+            early_void(mut old, true)
+            early_void(mut old, false)
+            let cr_s = "a\rb"
+            let cr_b = cr_s.as_bytes()
+            let nul_s = "x\0y"
+            let nul_b = nul_s.as_bytes()
+            var ok: int = 0
+            if cr_b.len == 3 and cr_b[1] == (13 as u8) { ok += 100 }
+            if nul_b.len == 3 and nul_b[1] == (0 as u8) { ok += 1000 }
+            return old + ok
+        }
+
+
+#c4_arena_and_ir_opts fine
+        pub fn helper_sum(a: Slice[f32]) -> f32 {
+            var s: f32 = 0.0
+            for i in 0..a.len {
+                s += a[i] + a[i >> 1]
+            }
+            return s
+        }
+        @export_c pub fn t0() -> int {
+            var ar = Arena.with_capacity(4096)
+            let s = ar.alloc[f32](64)
+            for i in 0..s.len {
+                s[i] = (i as f32)
+            }
+            let tot = helper_sum(s)
+            return tot as int
+        }
+
+
+#hashmap_vec_get_deep_clone_zero_leak = 113
+fn t0() -> int {
+    var m: Map[str, [i32]] = {}
+    var v: [i32] = []
+    v.push(10)
+    v.push(25)
+    v.push(65)
+    m.insert("nums", v)
+    let g1 = m.get("nums")
+    var sum: int = 0
+    match g1 {
+        a => {
+            sum += (a[0] + a[1] + a[2]) as int
+        }
+        None => { sum = -1 }
+    }
+    // Second get must also succeed without use-after-free / double-free
+    let g2 = m.get("nums")
+    match g2 {
+        b => {
+            sum += b.len as int
+        }
+        None => { sum = -2 }
+    }
+    var ms: Map[str, [str]] = {}
+    var vs: [str] = []
+    vs.push("hello")
+    vs.push("world")
+    ms.insert("words", vs)
+    let gs = ms.get("words")
+    match gs {
+        w => {
+            sum += (w[0].len + w[1].len) as int
+        }
+        None => { sum = -3 }
+    }
+    return sum
+}
+
+#recursive_sequence_drop fine
+        struct Entry { label: str, nested: [i32] }
+        fn make() -> Entry {
+            var v: [i32] = []
+            v.push(7)
+            return Entry {label: "ok", nested: v}
+        }
+        fn take(opt: int?, mut count: int) -> Entry? {
+            var data: [Entry] = []
+            defer { count += 1 }
+            data.resize(4, make())
+            data.resize(3, make())
+            let n = opt?
+            var copy: [Entry] = []
+            copy.extend_from_slice(data.as_slice())
+            let x = copy.swap_remove(0)
+            let y = copy.pop() ?? make()
+            copy.truncate(0)
+            data[1] = make()
+            return data.as_slice().first()
+        }
+        @export_c pub fn t0() -> int {
+            var count = 0
+            let a = take(None, mut count)
+            let b = take(2, mut count) ?? make()
+            return count + (b.nested[0] as int) + (b.label.len as int)
+        }
+
+
+#mutex_borrow_rejected_and_unsigned_contract_5 fine
+        @export_c pub fn t0() -> int
+  require forall i in (0 as u8)..(4 as u8): i < (10 as u8)
+{ return 1 }
+
+
+#block_vec_owned_index_move_allow_borrow_and_clone_2 = 15
+fn t0() -> int {
+    var v: [str] = []
+    v.push("hello")
+    let n1 = v[0].len as int
+    let view = v[0]
+    let n2 = view.len as int
+    let c = v[0].clone()
+    return n1 + n2 + (c.len as int)
+}
+
+#sort_by_and_vec_sort_4096 fine
+        @export_c pub fn t0() -> int {
+            let n: usize = 4096
+            var v1: [int] = []
+            var v2: [int] = []
+            var rng = Rng.from_seed(1234567 as u64)
+            for i in 0..n {
+                let x = rng.range_i64(-100000, 100000)
+                v1.push(x)
+                v2.push(x)
+            }
+            v1.sort_by(|a, b| if a < b { -1 } else if a > b { 1 } else { 0 })
+            v2.sort()
+            var ok: int = 1
+            for i in 0..n {
+                if v1[i] != v2[i] { ok = 0 }
+                if i > 0 and v1[i - 1] > v1[i] { ok = 0 }
+            }
+            return ok * 1000000 + v1[0] + v1[n - 1]
+        }
+
+
+#integers fine
+        const N: i128 = (1000000000000000000000000000000 as i128)
+        const SHIFT: u32 = 12 + 12
+        fn bump(mut x: int, mut s: str, mut m: Map[str, int]) {
+            x += 5
+            s.push_byte(65)
+            m.insert("key", x)
+        }
+        fn divide(a: i128, b: i128) -> i128 { return a / b + a % b }
+        @export_c pub fn t0() -> int {
+            var x: int = 3
+            var s = ""
+            var m: Map[str, int] = {}
+            bump(mut x, mut s, mut m)
+            let z = divide(-N, 1000000000000 as i128).abs()
+            if z != (1000000000000000000 as i128) { return 0 }
+            let y = ((1 as u128) << 127) + 7
+            if y / 2 != ((1 as u128) << 126) + 3 or y % 2 != 1 { return 1 }
+            if ((4294967295 as u32) as int) < 0 or ((-2 as i8) as i16) > 0 { return 2 }
+            let scale = (1 as i128) << (SHIFT as i128)
+            if scale * 1000000000000000 < 9223372036854775807 { return 3 }
+            return x + (s.len as int) + (((65535 as u16) as isize) as int)
+        }
+
+
+#owning_struct_self_move fine
+        struct Bag {
+  label: str, nums: [i32]
+  fn consume() -> int {
+                return (self.label.len as int) + (self.nums.len as int)
+            }
+}
+        @export_c pub fn t0() -> int {
+            var v: [i32] = []
+            v.push(10)
+            v.push(20)
+            let b = Bag { label: "hello", nums: v }
+            return b.consume()
+        }
+
+
+#full_stdlib_interp_native_parity = 1350
+fn try_opt_add(a: Slice[int], b: Slice[int]) -> int? {
+    let x = a.first()?
+    let y = b.last()?
+    return x + y
+}
+
+fn t0() -> int {
+    var score: int = 0
+    // Vec: resize, swap, reverse, extend_from_slice, clone
+    var v: [int] = []
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    v.reverse()          // [3, 2, 1]
+    v.swap(0, 2)         // [1, 2, 3]
+    v.resize(5, 9)       // [1, 2, 3, 9, 9]
+    var v2 = v.clone()
+    v2.resize(2, 0)      // [1, 2]
+    let s2 = v2.as_slice()
+    v.extend_from_slice(s2) // [1, 2, 3, 9, 9, 1, 2] -> len 7
+    score += v.len as int
+    score += v[3] + v[6] // 7 + 9 + 2 = 18
+
+    // Slice: is_empty, first, last, swap, fill, copy_from_slice
+    var buf: [int] = []
+    buf.resize(4, 0)
+    var sl = buf.as_mut_slice()
+    sl.fill(5)
+    sl[0] = 10
+    sl[3] = 20
+    sl.swap(0, 3)        // [20, 5, 5, 10]
+    var dst_v: [int] = []
+    dst_v.resize(4, 0)
+    var dsl = dst_v.as_mut_slice()
+    dsl.copy_from_slice(sl)
+    if not dsl.is_empty() {
+        let opt = try_opt_add(dsl, dsl)
+        if opt.is_some() {
+            score += opt ?? 0 // 20 + 10 = 30 -> score = 48
+        }
+    }
+    var empty_v: [int] = []
+    let esl = empty_v.as_slice()
+    let none_opt = try_opt_add(esl, dsl)
+    if none_opt.is_none() {
+        score += none_opt ?? 2 // +2 -> 50
+    }
+
+    // String/Str: is_empty, clone, push_byte, as_bytes, contains, starts_with, ends_with, find, parse_i64, parse_f64, from_i64
+    var st = ""
+    if st.is_empty() { score += 1 } // 51
+    st.push_str("kaelo")
+    st.push_byte(45) // '-'
+    st.push_str("v08")
+    let stc = st.clone()
+    let bytes = stc.as_bytes()
+    score += bytes.len as int // +9 -> 60
+    if stc.contains("elo-") and stc.starts_with("kae") and stc.ends_with("v08") {
+        score += 5 // case 65
+    }
+    let fidx = stc.find("v08")
+    score += (fidx ?? 99) as int // +6 -> 71
+    let pi = "-1234".to_int()
+    if pi.is_some() {
+        score += (pi ?? 0).abs() // +1234 -> 1305
+    }
+    let pf = "2.5".to_float()
+    if pf.is_some() {
+        score += (pf ?? 0.0).round() as int // +3 -> 1308
+    }
+    let back = f"{-42}"
+    if back.starts_with("-42") {
+        score += 2 // case 1310
+    }
+
+    // HashMap: is_empty, clear, keys
+    var hm: Map[int, int] = {}
+    if hm.is_empty() { score += 1 } // 1311
+    hm.insert(10, 100)
+    hm.insert(20, 200)
+    let ks = hm.keys()
+    score += ks.len as int // +2 -> 1313
+    hm.clear()
+    if hm.is_empty() { score += 1 } // 1314
+
+    // Math: int + f32 + f64
+    score += 50.clamp(0, 10) as int // +10 -> 1324
+    score += (-6).abs() as int          // +6 -> 1330
+    score += 4.min(9)               // +4 -> 1334
+    score += 4.max(9)               // +9 -> 1343
+    if not 1.0.is_nan() and not 1.0.is_inf() and not (1.0 as f32).is_nan() and not (1.0 as f32).is_inf() {
+        score += 7 // case 1350
+    }
+    return score
+}
+
+#try_large_err_vec_and_i128 fine
+        struct BigErr { code: i128, tag: str, items: [i32] }
+
+        fn make_vec_res(bad: bool) -> int or [i32] {
+            if bad {
+                var e: [i32] = []
+                e.push(11)
+                e.push(22)
+                e.push(33)
+                fail e
+            }
+            return 100
+        }
+
+        fn pass_vec_res(bad: bool) -> int or [i32] {
+            let local_s = "cleanup"
+            let v = make_vec_res(bad)?
+            return v + (local_s.len as int)
+        }
+
+        fn make_i128_res(bad: bool) -> int or i128 {
+            if bad { fail 123456789012345678901234567890 as i128 }
+            return 50
+        }
+
+        fn pass_i128_res(bad: bool) -> int or i128 {
+            let v = make_i128_res(bad)?
+            return v + 5
+        }
+
+        fn make_struct_res(bad: bool) -> int or BigErr {
+            if bad {
+                var v: [i32] = []
+                v.push(7)
+                v.push(8)
+                fail BigErr { code: 999999999999999999999999 as i128, tag: "boom", items: v }
+            }
+            return 9
+        }
+
+        fn pass_struct_res(bad: bool) -> int or BigErr {
+            let tmp: [int] = []
+            let v = make_struct_res(bad)?
+            return v + (tmp.len as int)
+        }
+
+        @export_c pub fn t0() -> int {
+            var acc: int = 0
+            match pass_vec_res(false) {
+                x => { acc += x }
+                fail ev => { acc -= ev.len as int }
+            }
+            match pass_vec_res(true) {
+                x => { acc -= x }
+                fail ev => { acc += (ev[0] as int) + (ev[1] as int) + (ev[2] as int) }
+            }
+            match pass_i128_res(true) {
+                x => { acc -= x }
+                fail e128 => {
+                    if e128 == (123456789012345678901234567890 as i128) { acc += 1000 }
+                }
+            }
+            match pass_struct_res(true) {
+                x => { acc -= x }
+                fail be => {
+                    if be.code == (999999999999999999999999 as i128) {
+                        acc += (be.tag.len as int) + (be.items[0] as int) + (be.items[1] as int)
+                    }
+                }
+            }
+            return acc
+        }
+
+
+#sorts_and_strings_match_native = -2711528560159299642
+struct P { k: int, id: int, w: f32 }
+struct N { name: str, k: int }
+fn next(s: u64) -> u64 { return s *% (6364136223846793005 as u64) +% (1442695040888963407 as u64) }
+fn key(kind: int, i: usize, n: usize, r: u64) -> int {
+  return match kind { 0 => (r >> (40 as u64)) as int, 1 => i as int, 2 => (n - i) as int, 3 => (r >> (61 as u64)) as int, 4 => 7,
+    5 => if i % (2 as usize) == 0 { i as int } else { (n - i) as int }, _ => ((i * i) % (97 as usize)) as int }
+}
+fn ties(kind: int, n: usize) -> int {
+  var v: [P] = []
+  var s = (11 as u64)
+  for i in 0..n { s = next(s)
+    v.push(P { k: key(kind, i, n, s), id: i as int, w: 0.5 as f32 }) }
+  var sum = 0
+  for p in v { sum += p.k }
+  var bias: [int] = []
+  bias.push(1)
+  bias.push(0)
+  let name = "zz"
+  let sl = bias.as_slice()
+  var calls = 0
+  v.sort_by(|a, b| if a.k * sl[0] < b.k + bias[1] { calls += 1
+    -(1 as i32) } else { if a.k > b.k { name.len as i32 } else { (0 as i32) } })
+  var h = calls
+  for i in 0..v.len { sum -= v[i].k
+    if i > 0 and v[i - 1].k > v[i].k { return -1 }
+    h = h *% 31 +% v[i].id }
+  if sum != 0 { return -2 }
+  return h
+}
+fn prim(kind: int, n: usize) -> int {
+  var v: [i32] = []
+  var s = (5 as u64)
+  for i in 0..n { s = next(s)
+    v.push((key(kind, i, n, s) % 1000000) as i32) }
+  v.sort()
+  var h = 0
+  for i in 0..v.len { if i > 0 and v[i - 1] > v[i] { return -1 }
+    h = h *% 31 +% (v[i] as int) }
+  return h
+}
+fn owned(n: usize) -> int {
+  var v: [N] = []
+  var s = (3 as u64)
+  for i in 0..n { s = next(s)
+    var t = "k"
+    t.push_byte(((97 as u64) + (s >> (40 as u64)) % (26 as u64)) as u8)
+    v.push(N { name: t, k: i as int }) }
+  v.sort_by(|a, b| (a.name.as_bytes()[1] as i32) - (b.name.as_bytes()[1] as i32))
+  var h = 0
+  for i in 0..v.len { h = h *% 31 +% v[i].k +% (v[i].name.as_bytes()[1] as int) }
+  return h
+}
+fn part(n: usize) -> int {
+  var v: [float] = []
+  for i in 0..n { v.push(((i * (7919 as usize)) % (1009 as usize)) as float) }
+  var w = v.as_mut_slice()
+  w.sort_by(|a, b| if a > b { (-1 as i32) } else { if a < b { (1 as i32) } else { (0 as i32) } })
+  var h = 0
+  for x in w { h = h *% 31 +% (x as int) }
+  return h
+}
+fn bad(n: usize) -> int {
+  var v: [int] = []
+  for i in 0..n { v.push(((i * (7919 as usize)) % (1009 as usize)) as int) }
+  v.sort_by(|a, b| -(1 as i32))
+  v.sort_by(|a, b| ((a ^ b) & 3) as i32 - (1 as i32))
+  var h = 0
+  for x in v { h += x }
+  return h
+}
+fn all(n: usize) -> int {
+  var h = 0
+  for k in 0..7 { h = h *% 1000003 +% ties(k, n)
+    h = h *% 1000003 +% prim(k, n) }
+  return h *% 31 +% owned(n) *% 7 +% part(n) *% 13 +% bad(n)
+}
+fn t0() -> int {
+  var h = 0
+  for n in 0..(25 as usize) { h = h *% 31 +% all(n) }
+  return h *% 31 +% all(150 as usize)
+}
+
+#sorts_and_strings_match_native_2 = 631342637351799050
+fn t0() -> int {
+  var h = 0
+  var m: Map[str, int] = {}
+  var k: Map[int, int] = {}
+  for n in 0..60 {
+    var s = ""
+    for i in 0..n { s.push_byte((97 + i % 26) as u8) }
+    var t = s.clone()
+    t.push_str("0123456789")
+    h = h *% 31 +% (t.len as int) +% ((t.find(s) ?? (99 as usize)) as int)
+    if t.starts_with(s) and t.ends_with("789") { h += 7 }
+    if (m.get(s) ?? -1) != -1 { return -1 }
+    m.insert(s, n)
+    m.insert(t, n)
+    k.insert(n * 4294967296, n)
+    if n % 3 == 0 { k.remove(n * 4294967296) }
+  }
+  for n in 0..60 { h = h *% 31 +% (k.get(n * 4294967296) ?? -5) }
+  return h *% 31 +% (m.len as int) *% 1000 +% (k.len as int)
+}
+
+#a_very_long_chain_ends = 60000
+struct M { v: int, next: M? }
+fn t0() -> int { var head: M? = None
+ for i in 0..60000 { head = M { v: i + 1, next: head } }
+ let top = if let m = head { m.v } else { 0 }
+ head = None
+ top }

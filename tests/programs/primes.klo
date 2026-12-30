@@ -1,0 +1,18 @@
+// [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]
+// 15 primes, last 47
+
+fn primes(n: int) -> [int] {
+  var sieve = [true; n + 1]
+  var out = []
+  for i in 2..=n {
+    if not sieve[i] { continue }
+    out.push(i)
+    for j in (i * i..=n).step_by(i) { sieve[j] = false }
+  }
+  out
+}
+fn main() {
+  let p = primes(50)
+  print(p)
+  print(f"{p.len} primes, last {p.last() ?? panic("none")}")
+}

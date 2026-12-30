@@ -1,0 +1,91 @@
+// m 3
+// took 4
+// close cond
+// after 1
+// after 2
+// close cond
+// close give
+// close outer
+// -1
+// close give
+// close outer
+// 9
+// close ma
+// close mb
+// handle 1
+// handle 2
+// 2 2
+// end
+// close t2
+// close t1
+// handle 9
+// handle 8
+// handle 7
+// handle 3
+// close mc
+// close ma2
+// log ends 1
+// close log
+// close run
+// close pb
+// close pa
+struct File {
+  name: str, fd: int
+  mut fn drop() { print("close", self.name) }
+  fn read() -> int { self.fd * 2 }
+}
+fn open(name: str) -> File { File { name, fd: name.len as int } }
+struct Pair { a: File, b: File }
+enum Job { Wait, Run(File), Two(File, int) }
+struct Log {
+  out: File, lines: [str]
+  mut fn drop() { print("log ends", self.lines.len) }
+}
+struct Handle {
+  fd: int
+  mut fn drop() { print("handle", self.fd) }
+}
+fn cond(n: int) {
+  let f = open("cond")
+  if n == 1 { take(f) }
+  print("after", n)
+}
+fn take(f: File) {
+  let g = f
+  print("took", g.fd)
+}
+fn give(n: int) -> File or str {
+  let f = open("give")
+  if n == 0 { fail "no" }
+  f
+}
+fn risky(n: int) -> int or str {
+  let f = open("outer")
+  let g = give(n)?
+  f.fd + g.fd
+}
+fn main() {
+  let p = Pair { a: open("pa"), b: open("pb") }
+  let j = Run(open("run"))
+  match j { Run(f) => print("m", f.fd), Two(f, n) => print(f.fd, n), Wait => print("w") }
+  let l = Log { out: open("log"), lines: ["x"] }
+  cond(1)
+  cond(2)
+  print(risky(0) ?? -1)
+  print(risky(1) ?? -1)
+  var m: Map[str, File] = {}
+  m["a"] = open("ma")
+  m["b"] = open("mb")
+  m["a"] = open("ma2")
+  m["c"] = open("mc")
+  m.remove("b")
+  var hs = [Handle { fd: 1 }, Handle { fd: 2 }, Handle { fd: 3 }]
+  hs.swap_remove(0)
+  hs.truncate(1)
+  let arr: [Handle; 1] = [Handle { fd: 7 }; 1]
+  let two: [Handle; 2] = [Handle { fd: 8 }, Handle { fd: 9 }]
+  let t = (open("t1"), 5, open("t2"))
+  let (x, _, y) = t
+  print(x.fd, y.fd)
+  print("end")
+}

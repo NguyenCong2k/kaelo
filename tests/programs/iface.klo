@@ -1,0 +1,16 @@
+// 4
+// 3
+
+interface Shape { fn area() -> float }
+struct Sq: Shape {
+  a: float
+  fn area() -> float { self.a * self.a }
+}
+struct Ci: Shape {
+  r: float
+  fn area() -> float { 3.0 * self.r.pow(2) }
+}
+fn main() {
+  let all: [Shape] = [Sq { a: 2 }, Ci { r: 1 }]
+  for s in all { print(s.area()) }
+}

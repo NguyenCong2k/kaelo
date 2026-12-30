@@ -1,0 +1,140 @@
+#f = 1025
+fn t0() -> int { 50.clamp(0, 10) * 100 + (2.7).clamp(0.0, 2.5) as int + 23 }
+#branch_gives_away_what_it_named = 16
+fn r(n: int) -> str or str { if n > 0 { " good " } else { fail "bad" } }
+fn all(n: int) -> [int] or str { if n > 0 { [1, 2] } else { fail "bad" } }
+fn look(s: str) -> int { s.len as int }
+fn size(s: [int]) -> int { s.len as int }
+fn t0() -> int {
+  let a = match r(1) { fail _ => "none", v => v.trim() }
+  look(match r(1) { v => v, fail e => e }) + look(match r(1) { fail _ => "x", v => v.trim() }) + a.len as int + size(match all(1) { v => v, fail _ => [] }) }
+#safe_path_joins_once = 1
+fn t0() -> int { let all = [fs.safe_path("a/", "b") ?? "", fs.safe_path("/", "b") ?? "", fs.safe_path("a\\", "b") ?? ""]
+ (all == ["a/b", "/b", "a\\b"]) as int }
+#runs_no_batch_file = 1
+fn t0() -> int { fs.write_file("x.bat", "@echo hi")
+ let refused = proc.run("./x.bat", []).is_err()
+ fs.remove("x.bat")
+ refused as int }
+#runs_nothing_beside_it = 1
+fn t0() -> int { fs.write_file("beside.exe", "MZ")
+ let found = match proc.run("beside", []) { _ => 0, fail why => why.ends_with("no such file or folder") as int }
+ fs.remove("beside.exe")
+ found }
+#bytes_as_text = 11
+fn t0() -> int { var good = 0
+ for text in ["", "f", "fo", "foo", "foob", "é😀"] {
+  let coded = text.as_bytes().to_base64()
+  if (coded.from_base64() ?? [0]) == text.as_bytes().to_vec() and (text.as_bytes().to_hex().from_hex() ?? [0]) == text.as_bytes().to_vec() { good += 1 } }
+ for wrong in ["A", "AB=C", "Zh==", "a b="] { if wrong.from_base64() == None { good += 1 } }
+ if "0g".from_hex() == None { good + 1 } else { 0 } }
+#json_deep = 1
+fn t0() -> int { let one: Json or str = json.read("[".repeat(100000))
+ if one.is_err() { 1 } else { 0 } }
+#json_stops stops
+fn t0() -> int { let n: [i8] = json.read("[1, 128]")
+ n.len as int }
+#json_fixed_length = 24
+struct Grid { cells: [[int; 2]; 2], name: str }
+fn t0() -> int { let grid = Grid { cells: [[1, 2], [3, 4]], name: "g" }
+ var good = 0
+ let back: Grid or str = json.read(json.write(grid))
+ if let g = back { good += g.cells[1][1] + g.cells[0][0] + 15 }
+ for text in ["[[1, 2], [3]]", "[[1, 2]]", "[[1, 2], [3, 4], [5, 6]]", "[]"] { let r: [[int; 2]; 2] or str = json.read(text)
+  if r.is_err() { good += 1 } }
+ good }
+#json_what_does_not_fit = 9
+fn t0() -> int { var good = 0
+ for text in ["1e999", "-1e999", "1e39"] { let r: f32 or str = json.read(text)
+  if r.is_err() { good += 1 } }
+ for text in ["1e999", "[-1e400]"] { let r: Json or str = json.read(text)
+  if r.is_err() { good += 1 } }
+ let big: f32 = json.read("3.4028235e38")
+ if big.is_finite() { good += 1 }
+ for text in ["{\" 123\": 1}", "{\"123 \": 1}"] { let r: Map[int, int] or str = json.read(text)
+  if r.is_err() { good += 1 } }
+ let twice: Json or str = json.read("{\"a\": 1, \"a\": 2}")
+ if twice.is_err() { good + 1 } else { good } }
+#as_the_type_of_the_caller = 30
+fn sum[T](n: usize, start: T) -> T { var s = start
+ for i in 0..n { s += (i as int) as T }
+ s }
+fn t0() -> int { sum(5, 10) + sum(4, 0.5).round() as int + sum(3, 0 as u8) as int }
+#date_that_is_none stops
+fn t0() -> int { Date { year: 2026, month: 2, day: 30 }.weekday() }
+#date_too_late stops
+fn t0() -> int { Date { year: 9999, month: 12, day: 31 }.add_months(1).year }
+#own_date_comes_first = 4
+struct Date { x: int }
+fn t0() -> int { let d = Date { x: 3 }
+ d.x + (clock.today().year > 2000) as int }
+#copy_never_writes_over = 3
+fn t0() -> int { fs.write_file("cp_a", "abc")
+ fs.write_file("cp_b", "x")
+ let good = [fs.copy("cp_a", "cp_b").is_err(), fs.copy("no such", "cp_c").is_err(), fs.read_file("cp_b") == "x"]
+ fs.remove("cp_a")
+ fs.remove("cp_b")
+ good.count(true) as int }
+#json_read_or_something_else = 5
+struct P { x: int }
+fn or_nothing(text: str) -> int { let p: P = json.read(text) else { return 1 }
+ p.x }
+fn t0() -> int { let n: int = json.read("5") ?? 0
+ let word = json.read("what") ?? "none"
+ let p: P = json.read("what") ?? P { x: 3 }
+ let v: [int] = json.read("[1, 2]") ?? []
+ assert_eq(word, "none")
+ assert_eq((p.x, v.len as int), (3, 2))
+ assert_eq((or_nothing("{}"), or_nothing("{\"x\": 7}")), (1, 7))
+ n }
+#json_is_as_deep_as_it_has_brackets = 1111
+struct N { v: int, next: N? }
+fn t0() -> int { var out = 0
+ for depth in [150, 200] { let text = "{\"v\": 1, \"next\": ".repeat(depth as usize) + "null" + "}".repeat(depth as usize)
+  let n: N = json.read(text) ?? N { v: 0, next: None }
+  let j: Json = json.read(text) ?? Json.Null
+  out = out * 100 + n.v * 10 + if j == Json.Null { 0 } else { 1 } }
+ out }
+#list_get = 20
+struct P { name: str }
+fn t0() -> int { let v = [10, 20, 30]
+ let far: usize = 7
+ assert(v.get(-1) == None and v.get(3) == None and v.get(far) == None)
+ assert_eq([P { name: "x" }].get(0) ?? P { name: "y" }, P { name: "x" })
+ assert_eq(["a"].get(1) ?? "none", "none")
+ assert_eq(v[1..].get(1) ?? 0, 30)
+ v.get(1) ?? 0 }
+#long_paths_and_marks = 25
+fn t0() -> int { let base = fs.temp_folder("long")
+ var deep = base.clone()
+ for _ in 0..12 { deep += "/" + "abcdefghij".repeat(3) }
+ fs.make_folder(deep)
+ let file = deep + "/note.txt"
+ fs.write_file(file, chr(0xFEFF) + "hello")
+ fs.copy(file, deep + "/b.txt")
+ fs.move(deep + "/b.txt", deep + "/c.txt")
+ assert_eq(fs.list(deep), ["c.txt", "note.txt"])
+ assert_eq(fs.read_file(file), "hello")
+ match fs.list(file) { fail why => assert(why.ends_with("it is no folder"))
+  _ => panic("a file has no list") }
+ let count = fs.walk(base).len as int
+ fs.remove(file)
+ fs.remove(deep + "/c.txt")
+ count * 10 + fs.list(deep).len as int + 5 }
+#key_that_stops_is_asked_of_one_item_too stops
+fn div10(x: int) -> int { return 10 / x }
+fn t0() -> int {
+    var a = [0]
+    a.sort_by_key(|x| 10 / x)
+    
+    a.sort_by_key(|x| div10(x))
+    a[0]
+}
+#place_in_a_list_not_known_yet = 1
+fn t0() -> int {
+    var v = []
+    let at = v.index_of(3)
+    let many = v.count(3)
+    v.push(3)
+    if at == None and many == 0 { v.len as int } else { 0 }
+}

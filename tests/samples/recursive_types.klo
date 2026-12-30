@@ -1,0 +1,48 @@
+enum Expr { Num(int), Add(Expr, Expr), Neg(Expr), Many([Expr]) }
+fn eval(e: Expr) -> int { match e { Num(n) => n, Add(a, b) => eval(a) + eval(b), Neg(x) => -eval(x), Many(xs) => xs.map(|x| eval(x)).sum() } }
+struct Node {
+  key: int, left: Node?, right: Node?
+  mut fn insert(k: int) {
+    if k < self.key { match mut self.left { n => n.insert(k), None => { self.left = Node { key: k, left: None, right: None } } } }
+    else { match mut self.right { n => n.insert(k), None => { self.right = Node { key: k, left: None, right: None } } } }
+  }
+  fn total() -> int {
+    var s = self.key
+    if let l = self.left { s += l.total() }
+    if let r = self.right { s += r.total() }
+    s
+  }
+}
+struct L[T] { v: T, next: L[T]? }
+fn add(a: int, b: int) -> int { a + b }
+fn mul(a: int, b: int) -> int { a * b }
+// = -3
+fn t1() -> int { eval(Add(Num(2), Neg(Many([Num(3), Add(Num(1), Num(1))])))) }
+// = 121021
+fn t2() -> int {
+  var t = Node { key: 5, left: None, right: None }
+  for k in [3, 8, 1, 4] { t.insert(k) }
+  let u = t
+  t.insert(100)
+  t.total() * 1000 + u.total()
+}
+// = 2
+fn t3() -> int {
+  let l = L { v: 1, next: L { v: 2 } }
+  (l.next ?? panic("none")).v
+}
+// = 520
+fn t4() -> int {
+  let ops = {"+": add, "*": mul}
+  let f = ops["*"]
+  ops["+"](2, 3) * 100 + f(4, 5)
+}
+// = 13
+fn t5() -> int { (1..=4).sum() + (0..3).to_list().len as int }
+// = 34
+fn t6() -> int {
+  let k = 3
+  let s = match k { 1 => "a", 2 => "bb", _ => f"{k}{k}{k}" }
+  let r = if k > 5 { "x" } else { s + "!" }
+  s.len as int * 10 + r.len as int
+}

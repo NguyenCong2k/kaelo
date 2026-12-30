@@ -1,0 +1,32 @@
+// a/b/c.tar.gz  | c.tar.gz | c.tar | gz | a/b | a/b/c.tar.gz/n.txt
+// a/b/          | b | b |  | a | a/b/n.txt
+// x             | x | x |  |  | x/n.txt
+// /x            | x | x |  | / | /x/n.txt
+// /             |  |  |  |  | /n.txt
+// C:/x          | x | x |  | C:/ | C:/x/n.txt
+// C:\a\b.txt    | b.txt | b | txt | C:\a | C:\a\b.txt/n.txt
+// .gitignore    | .gitignore | .gitignore |  |  | .gitignore/n.txt
+// a.            | a. | a |  |  | a./n.txt
+//               |  |  |  |  | /n.txt
+// C:x.y         | x.y | x | y | C: | C:x.y/n.txt
+// //s/a         | a | a |  | //s | //s/a/n.txt
+// ["/b.txt", "/in/c.txt", "/in/deep/a.txt"] 9 xin chào
+// true true
+// true
+// true ["-"]
+
+fn main() {
+  for p in ["a/b/c.tar.gz", "a/b/", "x", "/x", "/", "C:/x", "C:\\a\\b.txt", ".gitignore", "a.", "", "C:x.y", "//s/a"] {
+    print(f"{p:<14}| {fs.file_name(p)} | {fs.stem(p)} | {fs.extension(p)} | {fs.parent(p)} | {fs.join(p, "/n.txt")}")
+  }
+  let top = fs.temp_folder("walk")
+  fs.make_folder(fs.join(top, "in/deep"))
+  fs.write_file(fs.join(top, "b.txt"), "xin chào")
+  fs.write_file(fs.join(top, "in/deep/a.txt"), "1")
+  fs.copy(fs.join(top, "b.txt"), fs.join(top, "in/c.txt"))
+  print(fs.walk(top).map(|p| p[top.len..].to_string()), fs.size(fs.join(top, "in/c.txt")), fs.read_file(fs.join(top, "in/c.txt")))
+  print(fs.modified(fs.join(top, "b.txt")).date == clock.today(), abs(fs.modified(fs.join(top, "b.txt")).seconds_until(clock.date_time())) < 5)
+  print(fs.copy(fs.join(top, "b.txt"), fs.join(top, "in/c.txt")).is_err())
+  let size: int or str = fs.size(top)
+  print(size.is_err(), (fs.walk("no such") ?? ["-"]))
+}

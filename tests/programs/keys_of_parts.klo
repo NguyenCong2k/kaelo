@@ -1,0 +1,45 @@
+// hi 128 1
+// 130
+// 1 2
+// 2 4
+// 3 6
+// 1 2
+// 2 3
+// 3 1
+
+struct Big {
+  k: i128
+  a: i128
+  b: i128
+  c: i128
+  d: i128
+  e: i128
+  f: i128
+  g: i128
+  h: i128
+}
+struct Odd {
+  k: int
+  b: [u8; 201]
+}
+fn big(k: i128) -> Big { Big { k, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: k * 2 } }
+fn keys() {
+  var m: Map[(str, int), int] = {}
+  m[("hi", 128)] = 1
+  for (k, v) in m { print(k.0, k.1, v) }
+  var n: Map[(str, str), int] = {}
+  n[("hello", "b".repeat(130))] = 42
+  print(n.keys()[0].1.len)
+}
+fn large_items() {
+  var v = [big(3), big(1), big(2)]
+  v.sort_by(|x, y| if x.k < y.k { -1 } else if x.k > y.k { 1 } else { 0 })
+  for x in v { print(x.k as int, x.h as int) }
+  var o = [Odd { k: 3, b: [1; 201] }, Odd { k: 1, b: [2; 201] }, Odd { k: 2, b: [3; 201] }]
+  o.sort_by_key(|x| x.k)
+  for x in o { print(x.k, x.b[200]) }
+}
+fn main() {
+  keys()
+  large_items()
+}

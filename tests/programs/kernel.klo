@@ -1,0 +1,35 @@
+// 1
+
+@repr_c
+pub struct Box3D {
+  l: f32
+  w: f32
+  h: f32
+  weight: f32
+}
+@export_c
+pub fn score_batch(boxes: Slice[Box3D], max_girth: f32, mut out_scores: Slice[f32]) -> i32
+  require boxes.len == out_scores.len
+  require max_girth > 0.0
+{
+  var scratch = Arena.with_capacity(64 * 1024)
+  defer scratch.reset()
+  parallel for i in 0..boxes.len {
+    let b = boxes[i]
+    let girth = b.l + 2.0 * (b.w + b.h)
+    out_scores[i] = if girth <= max_girth {
+      b.l * b.w * b.h / (b.weight + 1.0e-6)
+    } else {
+      -1.0
+    }
+  }
+  var valid: i32 = 0
+  for s in out_scores {
+    if s >= 0.0 { valid += 1 }
+  }
+  valid
+}
+fn main() {
+  var out: [f32] = [0.0, 0.0]
+  print(score_batch([Box3D { l: 1, w: 1, h: 1, weight: 1 }, Box3D { l: 90, w: 9, h: 9, weight: 1 }], 50.0, mut out))
+}

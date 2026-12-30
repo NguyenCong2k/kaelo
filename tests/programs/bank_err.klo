@@ -1,0 +1,31 @@
+// still 70
+// low 300 70
+// no zed
+// {"an": 70, "binh": 30}
+
+enum BankError { NotFound(str), Low(float, float) }
+struct Bank {
+  accounts: Map[str, float]
+  mut fn deposit(who: str, x: float) { self.accounts[who] += x }
+  mut fn transfer(a: str, b: str, x: float) or BankError {
+    let have = self.accounts.get(a) ?? fail NotFound(a)
+    if have < x { fail Low(x, have) }
+    self.accounts[a] -= x
+    self.accounts[b] += x
+  }
+  mut fn tell(a: str, b: str, x: float) {
+    match self.transfer(a, b, x) {
+      _ => print("still", self.accounts[a]),
+      fail NotFound(who) => print("no", who),
+      fail Low(need, have) => print("low", need, have),
+    }
+  }
+}
+fn main() {
+  var b = Bank {}
+  b.deposit("an", 100)
+  b.tell("an", "binh", 30)
+  b.tell("an", "binh", 300)
+  b.tell("zed", "an", 1)
+  print(b.accounts)
+}

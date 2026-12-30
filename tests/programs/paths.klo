@@ -1,0 +1,47 @@
+// 0 -> 0: 0
+// 0 -> 1: 5
+// 0 -> 2: 2
+// 0 -> 3: 6
+// 0 -> 4: no way
+
+struct Edge { to: usize, cost: int }
+
+fn shortest(graph: Slice[[Edge]], start: usize) -> [int?]
+  require start < graph.len
+{
+  var dist: [int?] = [None; graph.len]
+  var queue = MinHeap {}
+  dist[start] = 0
+  queue.push(0, start)
+  while let (d, at) = queue.pop() {
+    if d > dist[at] ?? continue { continue }
+    for e in graph[at] {
+      let next = d + e.cost
+      let better = match dist[e.to] {
+        old => next < old
+        None => true
+      }
+      if better {
+        dist[e.to] = next
+        queue.push(next, e.to)
+      }
+    }
+  }
+  dist
+}
+
+fn main() uses io {
+  let graph = [
+    [Edge { to: 1, cost: 7 }, Edge { to: 2, cost: 2 }],
+    [Edge { to: 3, cost: 1 }],
+    [Edge { to: 1, cost: 3 }, Edge { to: 3, cost: 8 }],
+    [],
+    [],
+  ]
+  for i, d in shortest(graph, 0) {
+    match d {
+      x => print(f"0 -> {i}: {x}")
+      None => print(f"0 -> {i}: no way")
+    }
+  }
+}

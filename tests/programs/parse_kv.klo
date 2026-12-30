@@ -1,0 +1,19 @@
+// 23
+// line 1: bad number
+
+fn parse(text: str) -> Map[str, int] or str {
+  var out: Map[str, int] = {}
+  for (n, line) in text.lines().enumerate() {
+    let line = line.trim()
+    if line.is_empty() or line.starts_with("#") { continue }
+    let parts = line.split("=")
+    if parts.len != 2 { fail f"line {n + 1}: expected key=value" }
+    out[parts[0].trim()] = parts[1].trim().to_int() ?? fail f"line {n + 1}: bad number"
+  }
+  out
+}
+fn main() or str {
+  let c = parse("a = 1\n# note\n\nb=22")?
+  print(c["a"] + c["b"])
+  match parse("x=y") { _ => print("?"), fail why => print(why) }
+}

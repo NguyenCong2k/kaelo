@@ -1,0 +1,81 @@
+// A queue where the smallest, or the greatest, key comes first.
+
+pub struct MinHeap[K: Ord, V] {
+  len: usize = 0
+  items: [(K, V)]  // a tree: the children of number i start at 4i + 1, and none of the four comes before it
+
+  pub mut fn push(key: K, value: V) {
+    self.items.push((key, value))
+    self.len += 1
+    heap_up(mut self.items, self.len - 1, false)
+  }
+  pub mut fn pop() -> (K, V)? {
+    let first = heap_take(mut self.items, false)?
+    self.len -= 1
+    first
+  }
+  pub fn peek_key() -> K? { if self.len == 0 { None } else { self.items[0].0 } }
+  pub fn is_empty() -> bool { self.len == 0 }
+  pub mut fn clear() {
+    self.items.clear()
+    self.len = 0
+  }
+}
+
+pub struct MaxHeap[K: Ord, V] {
+  len: usize = 0
+  items: [(K, V)]
+
+  pub mut fn push(key: K, value: V) {
+    self.items.push((key, value))
+    self.len += 1
+    heap_up(mut self.items, self.len - 1, true)
+  }
+  pub mut fn pop() -> (K, V)? {
+    let first = heap_take(mut self.items, true)?
+    self.len -= 1
+    first
+  }
+  pub fn peek_key() -> K? { if self.len == 0 { None } else { self.items[0].0 } }
+  pub fn is_empty() -> bool { self.len == 0 }
+  pub mut fn clear() {
+    self.items.clear()
+    self.len = 0
+  }
+}
+
+// Which of two items comes first.
+fn heap_first[K: Ord, V](items: [(K, V)], a: usize, b: usize, down: bool) -> usize {
+  let found = items[a].0.cmp(items[b].0)
+  if if down { found > 0 } else { found < 0 } { a } else { b }
+}
+
+fn heap_up[K: Ord, V](mut items: [(K, V)], from: usize, down: bool) {
+  var i = from
+  while i > 0 {
+    let above = (i - 1) / 4
+    if heap_first(items, i, above, down) == above { break }
+    items.swap(i, above)
+    i = above
+  }
+}
+
+fn heap_take[K: Ord, V](mut items: [(K, V)], down: bool) -> (K, V)? {
+  if items.is_empty() { return None }
+  let taken = items.swap_remove(0)
+  // The item from the end mostly belongs near the end: it goes all the way there, and then up.
+  var i: usize = 0
+  while 4 * i + 1 < items.len {
+    let a = 4 * i + 1
+    var next = a
+    if a + 3 < items.len {
+      next = heap_first(items, heap_first(items, a + 1, a, down), heap_first(items, a + 3, a + 2, down), down)
+    } else {
+      for child in a + 1..items.len { next = heap_first(items, child, next, down) }
+    }
+    items.swap(i, next)
+    i = next
+  }
+  heap_up(mut items, i, down)
+  taken
+}

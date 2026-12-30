@@ -1,0 +1,66 @@
+fn next(mut n: int) -> int {
+  n += 1
+  n - 1
+}
+// = 2052
+fn t0() -> int {
+  var a = [10, 20, 30]
+  var n = 0
+  a[next(mut n)] += 5
+  a[next(mut n)] = 7
+  n * 1000 + a[0] + a[1] + a[2]
+}
+// = 31
+fn t1() -> int {
+  var c: Map[str, int] = {}
+  for w in "a b a c a".split(" ") { c[w] += 1 }
+  c["zz"] -= 4
+  c["a"] * 10 + c["b"] + c["zz"] + c.len
+}
+// = 41100
+fn t2() -> int {
+  var g: Map[int, [int]] = {}
+  for i in 0..200 { g[i % 7].push(i) }
+  var s = 0
+  for (k, v) in g { s += k * 1000 + v.len + v.sum() }
+  s
+}
+// = 264
+fn t3() -> int {
+  var g: Map[str, [str]] = {}
+  for w in ["ab", "ac", "b"] { g[w[0..1]].push(w) }
+  var t: Map[int, str] = {}
+  for i in 0..5 { t[i % 2] += f"{i}," }
+  g["a"].len * 100 + t[0].len * 10 + t[1].len
+}
+fn u4() -> float {
+  var m: Map[int, float] = {}
+  m[3] += 1.5
+  m[3] += 2
+  m[3]
+}
+// = 22
+fn t5() -> int {
+  var g = {}
+  for w in ["ab", "ac", "b"] { g[w.len].push(w) }
+  var c = {}
+  for w in ["ab", "ac", "b"] { c[w.len] += 1 }
+  g[2].len * 10 + c[2]
+}
+// = 22
+fn t6() -> int {
+  var m = {1: 5, 2: 6}
+  for (k, v) in m { m[k] += v }
+  m[1] + m[2]
+}
+struct S { by: Map[int, [int]], n: Map[int, int] }
+// = 12
+fn t7() -> int {
+  var s = S { by: {}, n: {} }
+  s.by[4].push(9)
+  s.by[4].extend([1, 2])
+  s.n[1] += s.by[4].sum()
+  s.n[1]
+}
+// = 35
+fn t4() -> int { (u4() * 10.0) as int }

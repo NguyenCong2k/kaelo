@@ -1,0 +1,9 @@
+// true false
+
+fn balanced(s: str) -> bool {
+  let close = {")": "(", "]": "[", "}": "{"}
+  var stack = []
+  for ch in s.chars() { if ch in ["(", "[", "{"] { stack.push(ch) } else if ch in close { if stack.is_empty() or stack.pop() != close[ch] { return false } } }
+  stack.is_empty()
+}
+fn main() { print(balanced("{[()]}"), balanced("(]")) }

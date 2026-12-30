@@ -1,0 +1,345 @@
+"""kaelo fmt: one way to lay out a program, with nothing to choose. kaelo replace-fn: one function in place of another.
+
+The author decides where a line ends; the rest follows: two blanks for each open bracket, one blank or none between two
+words, at most one empty line. What comes out is read again: it has to be the same program.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import dataclasses
+from dataclasses import dataclass
+from pathlib import Path
+
+from core.diagnostics import ErrorCode, ParseError
+from core.tree import canonical_json
+from syntax.base import KEYWORDS
+from syntax.lexer import pieces
+from syntax.modules import instead, read_source
+from syntax.parser import parse_source
+from tools.front import Front
+from tools.report import print_json, refuse
+
+STEP = 2
+LIBRARY = Path(__file__).resolve().parents[1] / "std"
+OPEN, CLOSE = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
+VALUES = {"self", "true", "false", "None"}
+ASKING = (KEYWORDS - VALUES - {"fn"}) | {"elif", "match", "implies", "require", "ensure", "uses", "step", "threads", "with"}  # a value follows
+MAYBE_UNARY = {"-", "*", "&", "!", "~"}
+SIGNS = {"=", "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", "+%", "-%", "*%", "??", "->", "=>",
+         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "+%=", "-%=", "*%="}
+CLAUSES = ("require", "ensure", "uses")
+GOES_ON = SIGNS | {".", "and", "or", "as", "implies", *CLAUSES} - {"~"}  # a line that begins so belongs to the one before
+ASKS_ON = SIGNS | {"and", "or", "as", "in", "implies"}  # a line that ends so goes on in the next one
+HEADS = {"if", "elif", "else", "while", "for", "match", "fn", "pub", "mut", "lock", "parallel", "unsafe", "struct", "enum", "interface",
+         "extern", "}", "import", "spawn", "test", "bench"}
+
+
+@dataclass
+class Piece:
+    text: str
+    start: int
+    end: int
+    unary: bool = False    # a sign in front of a value
+    bar: str = ""          # "open" and "close" of |x|
+    holds: bool = False    # the { of a map or a set, or its }
+
+    @property
+    def is_word(self):
+        return self.text[0].isalnum() or self.text[0] in "_\"'"
+
+    @property
+    def is_comment(self):
+        return self.text.startswith("//")
+
+    @property
+    def ends_value(self):
+        return self.text in (")", "]", "}", "?", "???") or self.is_word and self.text not in ASKING and self.bar == ""
+
+
+@dataclass
+class Row:
+    pieces: list
+    empty_before: bool = False
+
+
+def rows_of(source: str) -> list[Row]:
+    rows, last = [], 0
+    for start, end in pieces(source):
+        lines = source.count("\n", last, start)
+        if not rows or lines:
+            rows.append(Row([], lines > 1 and bool(rows)))
+        rows[-1].pieces.append(Piece(source[start:end].rstrip("\r"), start, end))
+        last = end
+    return rows
+
+
+def marked(rows):
+    """Says of each sign whether it stands in front of a value, and which bars belong to a closure."""
+    before, bars, depth, open_ = None, [], 0, []
+    for row in rows:
+        for i, p in enumerate(row.pieces):
+            if p.is_comment:
+                continue
+            new = before is None or not before.ends_value
+            depth += (p.text in OPEN) - (p.text in CLOSE)
+            if p.text == "{":
+                p.holds = before is not None and (before.text in SIGNS - {"=>"} or before.text in ("(", "[", ",", ":", "return", "in", "fail", "and", "or"))
+            if p.text in OPEN:
+                open_.append(p)
+            elif p.text in CLOSE:
+                p.holds = open_.pop().holds
+            if p.text == "|":
+                if bars and bars[-1] == depth:
+                    p.bar = "close"
+                    bars.pop()
+                elif new:
+                    p.bar = "open"
+                    bars.append(depth)
+            elif p.text in MAYBE_UNARY:
+                after = row.pieces[i + 1] if i + 1 < len(row.pieces) else None
+                p.unary = new or i == 0 and after is not None and after.start == p.end
+            before = p
+
+
+def brackets(rows) -> dict:
+    """Each opening bracket -> (its row, the closing piece, the row of that)."""
+    found, open_ = {}, []
+    for row in rows:
+        for p in row.pieces:
+            if p.text in OPEN:
+                open_.append((p, row))
+            elif p.text in CLOSE:
+                start, at = open_.pop()
+                found[id(start)] = (at, p, row)
+    return found
+
+
+def cut(rows) -> list[Row]:
+    """A `{` whose `}` is on another line ends its line, and that `}` begins one. `{` stands behind what it belongs to, and
+    on a line of its own below `require` and `ensure`; `else` stands behind the `}` before it."""
+    pairs, out = brackets(rows), []
+    ends = {id(close) for start, (at, close, row) in pairs.items() if at is not row and close.text == "}"}
+    for row in rows:
+        out.append(Row([], row.empty_before))
+        for i, p in enumerate(row.pieces):
+            here = out[-1].pieces
+            opens = p.text == "{" and pairs[id(p)][0] is not pairs[id(p)][2]
+            if here and (id(p) in ends or opens and here[0].text in CLAUSES):
+                out.append(Row([]))
+            out[-1].pieces.append(p)
+            if opens and i + 1 < len(row.pieces) and not row.pieces[i + 1].is_comment:
+                out.append(Row([]))
+    joined = []
+    for row in out:
+        first, above = row.pieces[0].text, joined[-1].pieces if joined else [Piece("//", 0, 0)]
+        if not above[-1].is_comment and (first in ("else", "elif") and above[0].text == "}" or first == "{" and len(row.pieces) == 1
+                                         and above[0].text not in CLAUSES and above[-1].text not in SIGNS | {",", "(", "[", "{", "}"}
+                                         and above[0].text in HEADS):
+            above += row.pieces
+        else:
+            joined.append(row)
+    return joined
+
+
+def gap(before: Piece, p: Piece) -> str:
+    a, b = before.text, p.text
+    if p.is_comment:
+        return "  "
+    if b in (",", ";", ")", "]", ":", "?") or a in ("(", "[", "@", ".") or a + b == "{}" \
+            or a == "{" and before.holds or b == "}" and p.holds:
+        return ""
+    if a in (",", ";", ":", "{") or b in ("}", "{"):
+        return " " if not before.unary else ""
+    if b == ".":
+        return "" if before.ends_value else " "
+    if b in ("..", "..="):
+        return "" if before.ends_value else " "
+    if a in ("..", "..="):
+        return ""
+    if before.unary or before.bar == "open" or p.bar == "close":
+        return ""
+    if b in ("(", "["):
+        return "" if before.ends_value and a != "}" or a == "fn" else " "
+    if before.is_word and p.is_word and before.end == p.start:
+        return ""
+    return " "
+
+
+def laid_out(source: str) -> str:
+    rows = rows_of(source)
+    marked(rows)
+    rows = cut(rows)
+    out, open_, base, before = [], [], 0, None  # open_: the indent of what each open bracket holds, less one step
+    beside = []  # (indent, number of the line, length without its comment) of lines in a row that end with a comment
+    for n, row in enumerate(rows):
+        first = row.pieces[0]
+        inside = open_[-1] + STEP if open_ else 0
+        if first.text in CLOSE:
+            indent = open_[-1]
+        elif first.is_comment:
+            indent = inside
+        else:
+            goes_on = before is not None and (first.text in GOES_ON and not first.unary or before.text in ASKS_ON and not before.bar)
+            if first.text == "{" and before is not None and before.text not in SIGNS | {",", "{", "(", "["}:
+                goes_on = False
+            indent = inside + STEP * goes_on
+            if not goes_on:
+                base = indent
+        if first.text in CLOSE:
+            base = indent
+        if row.empty_before and out and not (before is not None and before.text == "{" and before is rows[n - 1].pieces[-1]) and first.text not in CLOSE:
+            out.append("")
+        line = " " * indent + first.text
+        for a, b in zip(row.pieces, row.pieces[1:]):
+            if b.is_comment:
+                if not beside or beside[-1][:2] != (indent, len(out) - 1):
+                    beside = []
+                beside.append((indent, len(out), len(line)))
+            line += gap(a, b) + b.text
+        out.append(line)
+        if len(row.pieces) > 1 and row.pieces[-1].is_comment:
+            margin = max(length for _, _, length in beside)
+            for _, at, length in beside:
+                out[at] = out[at][:length] + " " * (margin - length) + "  " + out[at][length:].lstrip()
+        for i, p in enumerate(row.pieces):
+            if p.text in OPEN:
+                ends_head = p.text == "{" and all(x.is_comment for x in row.pieces[i + 1:]) and _head(rows, n, indent, base)
+                open_.append(base if ends_head else indent)
+            elif p.text in CLOSE:
+                open_.pop()
+        before = next((p for p in reversed(row.pieces) if not p.is_comment), before)
+    return "\n".join(out) + "\n" if out else ""
+
+
+def _head(rows, n, indent, base) -> bool:
+    """Does the `{` at the end of this row belong to an `if`, a `for`, .. that began some rows above?"""
+    if indent == base:
+        return False
+    while n and rows[n].pieces[0].text in GOES_ON or n and rows[n - 1].pieces[-1].text in ASKS_ON:
+        n -= 1
+    return rows[n].pieces[0].text in HEADS
+
+
+def same(a: str, b: str, path, library=False) -> bool:
+    """Are these two texts the same program? Names that the parser makes up tell where they were made."""
+    def read(text):
+        program = parse_source(text, str(path), library=library)
+        kinds = program.generics
+        return re.sub(r"__\w+", "__", canonical_json((dataclasses.replace(program, generics=None), *kinds.declared.values(), *kinds.methods.values())))
+    return read(a) == read(b)
+
+
+def formatted(source: str, path) -> str:
+    try:
+        return _formatted(source, path)
+    except RecursionError:
+        refuse(f"'{path}' is nested too deeply")
+
+
+def _formatted(source: str, path) -> str:
+    library = Path(path).resolve().parent == LIBRARY
+    parse_source(source, str(path), library=library)  # a mistake in it is told as always
+    out = laid_out(source.removeprefix("\ufeff"))
+    if not same(source, out, path, library):
+        refuse(f"'{path}' is left as it was: laid out it would be another program", "this is a mistake of 'kaelo fmt'", code=ErrorCode.E104_INVALID_SYNTAX)
+    return out
+
+
+def files_of(target: str) -> list[Path]:
+    path = Path(target)
+    found = sorted(p for p in path.rglob("*.klo") if not any(part.startswith(".") for part in p.relative_to(path).parts)) if path.is_dir() else [path]
+    if not found or not found[0].is_file():
+        refuse(f"there is no .klo file '{target}'" if not path.is_dir() else f"there is no .klo file in '{target}'")
+    return found
+
+
+def place_of(source: str, name: str) -> tuple[int, int] | None:
+    """Where the function `name`, or `Type.name`, begins, with its attributes, and where it ends."""
+    found = [Piece(source[a:b], a, b) for a, b in pieces(source) if not source.startswith("//", a)]
+    owner, depth, begin = None, 0, None
+    for i, p in enumerate(found):
+        if begin is None:
+            if depth == 0 and p.text in ("struct", "enum", "interface"):
+                owner = found[i + 1].text
+            here = found[i + 1].text if p.text == "fn" and i + 1 < len(found) else None
+            if here and name in ((here,) if depth == 0 else (f"{owner}.{here}",) if depth == 1 else ()):
+                while i and found[i - 1].text in ("pub", "mut"):
+                    i -= 1
+                begin, outside = found[_attributes(found, i)].start, depth
+        depth += (p.text in OPEN) - (p.text in CLOSE)
+        if begin is not None and p.text == "}" and depth == outside and _one_function(source[begin:p.end], name):
+            return begin, p.end
+    return None
+
+
+def _attributes(found, i) -> int:
+    """Where the attributes begin that stand in front of piece `i`."""
+    while True:
+        k = i - 1
+        if k > 0 and found[k].text == ")":
+            while k > 0 and found[k].text != "(":
+                k -= 1
+            k -= 1
+        if k < 1 or found[k - 1].text != "@":
+            return i
+        i = k - 1
+
+
+def _one_function(text: str, name: str) -> bool:
+    """Is this the whole of one function of that name, and nothing else?"""
+    owner, _, last = name.rpartition(".")
+    try:
+        program = parse_source(f"struct {owner} {{\n{text}\n}}" if owner else text, "<function>")
+    except ParseError:
+        return False
+    functions = [m for i in program.impls for m in i.methods] if owner else [
+        *program.functions, *(d for d in program.generics.declared.values() if type(d).__name__ == "Function")]
+    return [f.name for f in functions] == [last]
+
+
+def replace_fn(ns) -> int:
+    """Nothing is written unless the program is right with the new function."""
+    path = Path(ns.file)
+    source, new = read_source(path), (read_source(Path(ns.new)) if ns.new else sys.stdin.read()).strip()
+    parse_source(source, str(path))
+    place = place_of(source, ns.name)
+    if place is None:
+        refuse(f"'{path}' has no function '{ns.name}'", "a function of a type is called 'Type.name'; 'kaelo outline' lists them", code=ErrorCode.E205_UNDEFINED_NAME)
+    if not _one_function(new, ns.name):
+        parse_source(new, "<new function>")
+        refuse(f"the new text is not one function '{ns.name}'", f"give 'fn {ns.name.rpartition('.')[2]}(...) {{ ... }}' and nothing else")
+    old = source[place[0]:place[1]]
+    if not new.startswith("@") and old.startswith("@"):  # who says nothing about them wants to keep them
+        found = [Piece(old[a:b], a, b) for a, b in pieces(old)]
+        begin = next(p.start for i, p in enumerate(found) if p.text in ("pub", "mut", "fn") and _attributes(found, i) == 0)
+        new = old[:begin] + new
+    out = formatted(source[:place[0]] + new + source[place[1]:], path)
+    instead[path.resolve()] = out  # the file changes only once all is well
+    Front(ns.file, ns.project_path, ns.include_dirs).read()
+    own = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        own.write_text(out, encoding="utf-8", newline="\n")
+        os.replace(own, path)
+    finally:
+        own.unlink(missing_ok=True)
+    print_json({"ok": True, "file": str(path), "function": ns.name, "diagnostics": []}) if ns.json_mode else print(f"{path}: '{ns.name}' is new")
+    return 0
+
+
+def fmt(ns) -> int:
+    changed = []
+    for path in files_of(ns.target):
+        source = read_source(path)
+        out = formatted(source, path)
+        if out != source:
+            changed.append(str(path))
+            if not ns.check:
+                path.write_text(out, encoding="utf-8", newline="\n")
+    if ns.json_mode:
+        print_json({"ok": not (ns.check and changed), "changed": changed, "diagnostics": []})
+    else:
+        for path in changed:
+            print(f"{path}: " + ("is laid out differently" if ns.check else "laid out"))
+    return int(ns.check and bool(changed))

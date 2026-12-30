@@ -1,0 +1,73 @@
+// = 10471
+fn t1() -> int {
+  var m = {}
+  m[(1, 2)] = 5
+  m[(3, 4)] = 7
+  m[(1, 2)] += 1
+  var s = 0
+  for (k, v) in m { s = s * 10 + k.0 + k.1 + v }
+  s * 100 + (m.get((3, 4)) ?? 0) * 10 + ((1, 2) in m) as int + ((2, 1) in m) as int
+}
+// = 2120
+fn t2() -> int {
+  var seen: Set[(int, int)] = {}
+  var n = 0
+  for i in 0..100 {
+    if not seen.contains((i % 7, i % 3)) { n += 1 }
+    seen.insert((i % 7, i % 3))
+  }
+  seen.remove((0, 0))
+  n * 100 + seen.len as int
+}
+// = 1962
+fn t3() -> int {
+  var m: Map[(str, int), [int]] = {}
+  m[("a", 1)].push(3)
+  m[("a", 1)].push(4)
+  m[("b", -5)].push(9)
+  var s = 0
+  for k in m.keys() { s += k.0.len as int * 100 + k.1 }
+  s * 10 + m[("a", 1)].len as int
+}
+// = 22
+fn t4() -> int {
+  let m = {(1, true): "x", (2, false): "yy"}
+
+  let v = m.items()
+  v[1].1.len as int * 10 + v[1].0.0
+}
+// = 21
+fn t5() -> int {
+  let v = [(1, 2), (1, 2), (3, 4)]
+  let s = v.to_set()
+  let p = (3, 4)
+  s.len as int * 10 + (p in s) as int
+}
+struct P { a: str, b: (int, [int]) }
+// = 3245
+fn t6() -> int {
+  var m: Map[str, P] = {}
+  let i = 1
+  m[f"a{i}"] = P { a: "xy", b: (3, [4, 5]) }
+  let s = m[f"a{i}"].a
+  m[f"a{i}"].b.0 += 1
+  m[f"a{i}"].b.1.push(6)
+  m[f"a{i}"].b.1[1] + m[f"a{i}"].b.0 * 10 + s.len as int * 100 + m[f"a{i}"].b.1.len as int * 1000
+}
+// = 23
+fn t7() -> int {
+  var m: Map[str, [int]] = {}
+  let i = 1
+  m[f"a{i}"].push(3)
+  m[f"a{i}"].push(4)
+  m[f"a{i}"].len as int * 10 + m[f"a{i}"][0]
+}
+// = 1052
+fn t8() -> int {
+  var g: Map[(int, int), [(int, int)]] = {}
+  for i in 0..3 { for j in 0..3 { g[(i, j)].push((j, i)) } }
+  var s = 0
+  for (k, v) in g { for p in v { s += k.0 * p.1 + 10 * p.0 } }
+  let p = (1, 2)
+  s * 10 + g[p][0].0
+}

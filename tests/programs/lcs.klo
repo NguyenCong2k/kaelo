@@ -1,0 +1,12 @@
+// 4
+
+fn lcs(a: str, b: str) -> int {
+  var dp = [[0; b.len + 1]; a.len + 1]
+  for i in 1..=a.len {
+    for j in 1..=b.len {
+      dp[i][j] = if a[i - 1] == b[j - 1] { dp[i - 1][j - 1] + 1 } else { max(dp[i - 1][j], dp[i][j - 1]) }
+    }
+  }
+  dp[a.len][b.len]
+}
+fn main() { print(lcs("AGGTAB", "GXTXAYB")) }

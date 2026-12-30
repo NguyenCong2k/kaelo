@@ -1,0 +1,14 @@
+pub interface Priced { fn price(count: int) -> int }
+
+pub struct Pair[T] { low: T, high: T }
+
+pub fn total[T: Priced](items: Slice[T], count: int) -> int {
+  var sum = 0
+  for item in items { sum += item.price(count) }
+  sum
+}
+
+/// Both ends of a list, if it is not empty.
+pub fn ends[T](list: Slice[T]) -> Pair[T]? {
+  Pair { low: list.first()?, high: list.last()? }
+}

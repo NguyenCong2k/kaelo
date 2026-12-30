@@ -1,0 +1,13 @@
+[project]
+name = "gpu"
+entry = "src/kernels.klo"
+emit = "dll"
+src_dir = "src"
+tests_dir = "tests"
+
+[build]
+cpu = "avx2"
+test_before_release = true
+
+[extensions.gpu]
+enabled = true

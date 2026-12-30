@@ -1,0 +1,17 @@
+import "items.klo"
+import "engine.klo"
+
+fn show(round: int, best: float) -> bool {
+  print(f"round {round + 1}: {best:.3}")
+  round < 2
+}
+
+fn main() or str {
+  let all = [
+    items.Item { w: 4.5, h: 2.25, weight: 1.5, priority: 0 },
+    items.Item { w: 6.0, h: 3.5, weight: 2.0, priority: 2 },
+    items.Item { w: 8.0, h: 4.0, weight: 3.0, priority: 10 },
+  ]
+  let found = engine.search(all, 10, 8, 4, 1337, show)?
+  print(f"{found.rounds} rounds, stopped early: {found.stopped}, checksum {found.sum}")
+}
