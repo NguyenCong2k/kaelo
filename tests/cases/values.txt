@@ -2504,3 +2504,109 @@ fn inner[T](v: T) -> int { 1 }
 fn outer[T](v: T) -> int { inner(v) }
 fn t0() -> int { let d = D { id: 7 }
  outer(d) + d.id }
+#a_push_of_its_own_and_that_of_a_list = 728
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+struct Log { n: int
+ mut fn push(x: D) { self.n += x.id }
+ mut fn insert(k: int, x: D) { self.n += x.id * k } }
+struct Stack[T] { items: [T]
+ mut fn push(x: T) { self.items.push(x) } }
+struct Shelf { items: [D]
+ mut fn push(x: D) { self.items.push(x) } }
+struct Room { all: [D], log: Log }
+fn mk(id: int) -> D { D { id: id } }
+fn new_log() -> Log { Log { n: 0 } }
+fn put(mut l: [D], x: D) { l.push(x) }
+fn store(mut m: Map[int, D], x: D) { m.insert(1, x) }
+fn give(c: Channel[D], x: D) { c.send(x) }
+fn keep(m: Mutex[[D]], x: D) { lock l = m { l.push(x) } }
+fn note(mut g: Log, x: D) { g.push(x) }
+fn enter(mut r: Room, x: D) { r.log.push(x)
+ r.all.push(x) }
+fn see(mut r: Room, x: D) { r.log.push(x) }
+fn all(mut logs: [Log], x: D) { for mut l in logs { l.push(x) }
+ logs[0].insert(2, x) }
+fn local(x: D) -> int { var g = new_log()
+ g.push(x)
+ g.n }
+fn alone(x: D) -> [D] { var l: [D] = []
+ l.push(x)
+ l }
+fn stacked[T](mut s: Stack[T], x: T) { s.push(x) }
+fn t0() -> int { let d = mk(3)
+ var l: [D] = []
+ put(mut l, mk(1))
+ var m: Map[int, D] = {}
+ store(mut m, mk(1))
+ let c: Channel[D] = Channel.new(2)
+ give(c, mk(1))
+ let x: Mutex[[D]] = Mutex.new([])
+ keep(x, mk(1))
+ var r = Room { all: [], log: new_log() }
+ enter(mut r, mk(4))
+ see(mut r, d)
+ var g = new_log()
+ note(mut g, d)
+ var logs = [new_log(), new_log()]
+ all(mut logs, d)
+ var s: Stack[D] = Stack { items: [] }
+ stacked(mut s, mk(5))
+ s.push(mk(6))
+ var f = Shelf { items: [] }
+ f.push(mk(7))
+ let kept = l.len + m.len + r.all.len + s.items.len + f.items.len + alone(mk(8)).len
+ kept as int * 100 + (r.log.n + g.n + logs[0].n + logs[1].n + local(d) + d.id) }
+#a_method_of_one_type_keeps_and_that_of_another_reads = 22
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+interface Sink { mut fn eat(d: D) }
+struct Bin: Sink { all: [D]
+ mut fn eat(d: D) { self.all.push(d) } }
+struct Eye: Sink { n: int
+ mut fn eat(d: D) { self.n += d.id } }
+fn feed(mut s: Sink, d: D) { s.eat(d) }
+fn t0() -> int { let d = D { id: 7 }
+ var e = Eye { n: 0 }
+ e.eat(d)
+ e.eat(d)
+ let seen = d.id
+ var b = Bin { all: [] }
+ b.eat(d)
+ var s: Sink = Eye { n: 0 }
+ feed(mut s, D { id: 1 })
+ e.n + seen + b.all.len as int }
+#what_says_whose_method_it_is = 49
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+struct Log { n: int
+ mut fn push(x: D) { self.n += x.id }
+ fn copy() -> Log { Log { n: self.n } } }
+struct Gen[T] { l: T?
+ fn inner() -> Log { Log { n: 0 } } }
+enum E { Many([D]), One(Log, int) }
+struct Has { m: Log? }
+fn blocks(d: D, e: D) -> int { var n = 0
+ if d.id > 0 { var p = Log { n: 0 }
+  p.push(d)
+  n += p.n }
+ if d.id > 0 { var p: [D] = []
+  p.push(e)
+  n += p.len as int }
+ n }
+fn a(d: D, g: Log) -> int { var x = g.copy()
+ x.push(d)
+ x.n }
+fn b(d: D, h: Has) -> int { if let l = h.m { var x = l.clone()
+  x.push(d)
+  x.n } else { 0 } }
+fn c(d: D, e: E) -> int { match e { One(g, k) => { var h = g.clone()
+   h.push(d)
+   h.n + k }
+  _ => 0 } }
+fn f(d: D, g: Gen[int]) -> int { var x = g.inner()
+ x.push(d)
+ x.n }
+fn t0() -> int { let d = D { id: 7 }
+ let seen = blocks(d, D { id: 1 }) + a(d, Log { n: 1 }) + b(d, Has { m: Log { n: 2 } }) + c(d, E.One(Log { n: 3 }, 1)) + f(d, Gen { l: 1 })
+ seen + d.id - 1 }
