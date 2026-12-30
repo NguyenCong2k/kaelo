@@ -643,7 +643,8 @@ class _Walk(LoopProofs):
         if typ in FLOAT_TYPES and isinstance(a, FVal) and isinstance(b, FVal):
             fa, fb = self._narrow_f(a, state), self._narrow_f(b, state)
             res = fl.binary(op, fa, fb)
-            if op == "-" and (eps := self.f_diff.get((fa.expr, fb.expr))) is not None:
+            # Equal extrema can be infinite. Subtracting them then gives NaN.
+            if op == "-" and fa.is_finite and fb.is_finite and (eps := self.f_diff.get((fa.expr, fb.expr))) is not None:
                 res = fl.meet(res, FVal(typ, res.expr, -eps, eps, False))
             return [(state, res)]
         if not (typ in INT_TYPES and _is_number(a) and _is_number(b)):

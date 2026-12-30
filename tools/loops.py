@@ -8,16 +8,11 @@ from core.tree import (
     ParallelScopeStmt, RangeExpr, ReturnStmt, TupleLetStmt, UnsafeStmt, Var, WhileStmt, walk,
 )
 from core.types import list_elem, slice_elem
-from sema.common import int_range
+from sema.common import MUTATING_KINDS, int_range
 from tools import floats as fl
 from tools.floats import FVal
 from tools.linear import FALSE, TRUE, both, either, eq, le, lt, negated, number, plus, times
 
-MUTATES_LIST = {
-    "vec_pop", "vec_try_pop", "vec_swap_remove", "vec_remove",
-    "vec_swap", "vec_sort", "vec_reverse",
-    "vec_push", "vec_clear", "vec_resize", "vec_extend_from_slice",
-}
 UNFOLLOWED_LOOP_NODES = (
     ForStmt, ParallelForStmt, WhileStmt, BreakStmt, ContinueStmt, ReturnStmt,
     LockStmt, DeferStmt, UnsafeStmt, ClosureExpr, ParallelScopeStmt, InOutArg,
@@ -73,7 +68,7 @@ class LoopProofs:
 
     def _mutates_via_method(self, n) -> bool:
         return isinstance(n, MethodCall) and (
-            self.tf.builtin_calls.get(n.node_id, {}).get("kind") in MUTATES_LIST
+            self.tf.builtin_calls.get(n.node_id, {}).get("kind") in MUTATING_KINDS
             or n.receiver_inout
             or self.tf.method_calls.get(n.node_id, {}).get("self_mode") == "inout"
         )

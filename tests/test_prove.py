@@ -1481,6 +1481,52 @@ fn par_sum_nan_possible(a: [float]) -> float
                 self.assertLessEqual(abs(par), val_b)
                 self.assertLessEqual(diff, eps, (typ, n, m, seq, par, diff, eps))
 
+    def test_pointwise_loop_cannot_ignore_a_mutation(self):
+        checks = self.promises("""
+fn trunc(mut a: [int], mut out: [int])
+  require a.len == 2 and out.len == 2
+  ensure forall x in out: x == 2
+{
+  for i in 0..out.len {
+    out[i] = a.len as int
+    a.truncate(0)
+  }
+}
+""")
+        self.assertEqual([False], [p.proven for p in checks["trunc"][0]])
+
+    def test_rounding_facts_do_not_cross_precisions(self):
+        checks = self.promises("""
+fn mixed() -> float
+  ensure result <= 16777216.0
+{
+  let a: f32 = 16777216.0
+  let b: float = 16777216.0
+  if a + 1.0 == 16777216.0 { b + 1.0 } else { 0.0 }
+}
+""")
+        self.assertEqual([False], [p.proven for p in checks["mixed"][0]])
+
+    def test_equal_infinite_reductions_can_subtract_to_nan(self):
+        for op in ("max", "min"):
+            checks = self.promises("""
+fn seq(a: [float]) -> float {
+  var m = 0.0
+  for i in 0..a.len { m = m.max(a[i]) }
+  m
+}
+fn par(a: [float]) -> float
+  ensure result == seq(a)
+  ensure (result - seq(a)).is_finite()
+  ensure (result - seq(a)).abs() <= 0.0
+{
+  var m = 0.0
+  parallel for i in 0..a.len { m = m.max(a[i]) }
+  m
+}
+""".replace(".max(", "." + op + "("))
+            self.assertEqual([True, False, False], [p.proven for p in checks["par"][0]], op)
+
     def test_float_arithmetic_soundness(self):
         """tools/floats.py bounds every IEEE 754 f32/f64 corner case (NaN, -0.0, +/-inf, subnormals, max)."""
         import math

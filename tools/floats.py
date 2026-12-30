@@ -121,9 +121,9 @@ def const(v: float, typ: str) -> FVal:
     if typ == "f32":
         v = _to_f32(v)
     if math.isnan(v):
-        return FVal(typ, ("nan",), _INF, -_INF, True)
-    # Keep sign bit of zero in `expr` so `1.0 / (-0.0)` and `1.0 / (+0.0)` never alias structurally.
-    return FVal(typ, ("lit", 0.0 if v == 0.0 else v, math.copysign(1.0, v) < 0), v, v, False)
+        return FVal(typ, ("nan", typ), _INF, -_INF, True)
+    # Both the precision of later operations and the sign of zero affect the result.
+    return FVal(typ, ("lit", typ, v, math.copysign(1.0, v) < 0), v, v, False)
 
 
 def from_int_range(lo: int | None, hi: int | None, typ: str, atom_id: int) -> FVal:
@@ -224,7 +224,7 @@ def binary(op: str, a: FVal, b: FVal) -> FVal:
         return FVal(typ, expr, lo, hi, may_nan)
     if op == "-":
         if a.expr == b.expr and a.is_finite:
-            return FVal(typ, ("lit", 0.0, False), 0.0, 0.0, False)
+            return const(0.0, typ)
         return _sub(expr, a, b, may_nan)
     if op == "*":
         if a.expr == b.expr:
