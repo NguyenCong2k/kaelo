@@ -1348,9 +1348,20 @@ fn loop_2d_i64_ok(a: [int], mut out: [int], rows: int, cols: int)
     for c in 0..cols { out[r * cols + c] = a[r * cols + c] + 1 }
   }
 }
+fn ref_zero_f(a: [float]) -> [float] {
+  var out = [0.0; a.len]
+  for i in 0..a.len { out[i] = a[i] - a[i] }
+  out
+}
+fn float_sub_self_finite_ok(a: [float], mut out: [float])
+  require a.len == out.len and forall x in a: x.is_finite()
+  ensure out == ref_zero_f(a)
+{
+  parallel for i in 0..out.len { out[i] = 0.0 }
+}
 """)
         for name in ("fbounds_across_assign_and_call", "par_sum_f64_ok", "par_dot_f64_ok",
-                     "par_sum_f32_ok", "par_max_f64_ok", "loop_2d_i64_ok"):
+                     "par_sum_f32_ok", "par_max_f64_ok", "loop_2d_i64_ok", "float_sub_self_finite_ok"):
             self.assertEqual([True], [p.proven for p in good[name][0]], name)
 
         bad = self.promises("""
