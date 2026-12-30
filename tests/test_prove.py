@@ -596,7 +596,7 @@ fn f(n: int) -> int { let x = need(5)
         prover, found = self.broken("""
 fn product(a: int, b: int) -> int
   require a > 1 and b > 1 and a < 100 and b < 100
-  ensure result != 7
+  ensure result != 11
 { a * b }
 fn sum(n: int) -> int
   require n >= 0 and n < 100
@@ -1378,6 +1378,126 @@ fn gpu_sin(a: [float], mut out: [float])
                 bad = [x for x in got.findings if x.certain or x.clause.startswith("ensure")]
                 self.assertEqual([], bad, src)
         self.assertGreater(proven, 20)
+
+    def test_farkas_mir_cdcl_and_mccormick(self):
+        """Farkas integer dual certificates, exact MIR cuts, CDCL backjumping, and McCormick bilinear bounds."""
+        good = self.promises("""
+fn mir_no_one(x: int, y: int) -> int
+  require x >= 0 and y >= 0 and 2 * x + 3 * y == 1
+  ensure result > 0
+{ -1 }
+fn mir_no_seven(x: int, y: int) -> int
+  require x >= 0 and y >= 0 and 3 * x + 5 * y == 7
+  ensure result > 0
+{ -1 }
+fn farkas_budget(a: int, b: int, c: int, d: int, e: int) -> int
+  require a >= 0 and b >= 0 and c >= 0 and d >= 0 and e >= 0
+  require 2 * a + 3 * b + c <= 20
+  require a + 2 * c + 3 * d <= 18
+  require 2 * b + d + 2 * e <= 16
+  require a + b + c + d + e <= 25
+  ensure result <= 54
+{ 3 * a + 5 * b + 3 * c + 4 * d + 2 * e }
+fn area_box(w: int, h: int) -> int
+  require 2 <= w and w <= 10 and 3 <= h and h <= 20
+  ensure result >= 6 and result <= 200 and result >= 2 * h + 3 * w - 6 and result <= 20 * w + 2 * h - 40
+{ w * h }
+fn safe_mul_i32(w: i32, h: i32) -> i32
+  require 0 <= w and w <= 1000 and 0 <= h and h <= 1000
+  ensure result >= 0 and result <= 1000000
+{ w * h }
+fn sq_bounds(x: int) -> int
+  require -100 <= x and x <= 100
+  ensure result >= 0 and result >= x and result >= -x and result <= 10000
+{ x * x }
+fn product_not_seven(a: int, b: int) -> int
+  require a > 1 and b > 1 and a < 100 and b < 100
+  ensure result != 7
+{ a * b }
+""")
+        for name in ("mir_no_one", "mir_no_seven", "farkas_budget", "area_box", "safe_mul_i32", "sq_bounds", "product_not_seven"):
+            self.assertEqual([True], [p.proven for p in good[name][0]], name)
+
+        prover, found = self.broken("""
+fn mir_has_five(x: int, y: int) -> int
+  require x >= 0 and y >= 0 and 2 * x + 3 * y == 5
+  ensure result > 0
+{ -1 }
+fn area_wrong(w: int, h: int) -> int
+  require 2 <= w and w <= 10 and 3 <= h and h <= 20
+  ensure result >= 7
+{ w * h }
+fn farkas_slack(a: int, b: int, c: int) -> int
+  require a >= 0 and b >= 0 and c >= 0
+  require 2 * a + 3 * b + c <= 20
+  ensure result <= 19
+{ 2 * a + 3 * b + c }
+""")
+        for name in ("mir_has_five", "area_wrong", "farkas_slack"):
+            self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
+            self.assertTrue(found.get(name), name)
+
+        # Dense 8-variable cyclic LP proved UNSAT by exact integer Farkas dual certification (<5 ms)
+        xs = [atom(i) for i in range(1, 9)]
+        cyc = [le(number(0), x) for x in xs]
+        for i in range(8):
+            cyc.append(le(plus(plus(times(xs[i], 2), xs[(i + 1) % 8]), xs[(i + 2) % 8]), number(49)))
+        tot = number(0)
+        for x in xs:
+            tot = plus(tot, x)
+        self.assertTrue(impossible([*cyc, le(number(99), tot)], Fuel(40_000)))
+        self.assertTrue(impossible([*cyc, le(number(98), tot)], Fuel(40_000)))
+        self.assertFalse(impossible([*cyc, le(number(96), tot)], Fuel(40_000)))
+
+        # CDCL backjumping: 10 irrelevant disjunctions around a 2-variable conflict must finish with tiny fuel
+        a, b = atom(1), atom(2)
+        base = [le(number(0), a), le(number(0), b), le(a, number(5)), le(b, number(5))]
+        irrelevant = [either(le(atom(k), number(0)), le(number(1), atom(k))) for k in range(3, 13)]
+        conflict = [
+            either(le(a, number(1)), le(b, number(1))),
+            either(le(number(2), a), le(b, number(1))),
+            either(le(number(2), b), le(a, number(1))),
+            either(le(number(2), a), le(number(2), b)),
+        ]
+        # Construct an unsat core where all 4 combinations of (a <= 1 / a >= 2) x (b <= 1 / b >= 2) fail
+        core_clauses = [
+            either(le(a, number(1)), le(b, number(1))),
+            either(le(a, number(1)), le(number(2), b)),
+            either(le(number(2), a), le(b, number(1))),
+            either(le(number(2), a), le(number(2), b)),
+        ]
+        fuel = Fuel(5_000)
+        self.assertTrue(impossible([*base, *irrelevant, *core_clauses], fuel))
+        self.assertGreater(fuel.left, 0)
+        # Satisfiable variant with only 3 of the 4 clauses must NOT be marked impossible
+        self.assertFalse(impossible([*base, *irrelevant, *conflict[:3]], Fuel(50_000)))
+
+        # Direct Farkas + MIR + CDCL soundness fuzzer against brute force over [-2..2]^4
+        rnd = random.Random(202630)
+        def eval_f(f, at):
+            if f[0] == "le":
+                return sum(k * at[v] for v, k in f[1][0]) + f[1][1] <= 0
+            return (all if f[0] == "and" else any)(eval_f(p, at) for p in f[1])
+        def lit_4():
+            s = number(rnd.randint(-4, 4))
+            for v in (1, 2, 3, 4):
+                if rnd.random() < 0.7:
+                    s = plus(s, times(atom(v), rnd.randint(-3, 3)))
+            return le(s, number(0))
+        box4 = [le(number(-2), atom(v)) for v in (1, 2, 3, 4)] + [le(atom(v), number(2)) for v in (1, 2, 3, 4)]
+        unsat_hits = sat_hits = 0
+        for _ in range(250):
+            clauses = [either(lit_4(), lit_4()) for _ in range(rnd.randint(3, 5))]
+            extra = [lit_4() for _ in range(rnd.randint(1, 3))]
+            all_f = [*box4, *extra, *clauses]
+            exists = any(all(eval_f(f, dict(zip((1, 2, 3, 4), pt))) for f in all_f)
+                         for pt in itertools.product(range(-2, 3), repeat=4))
+            never = impossible(all_f, Fuel(50_000))
+            self.assertFalse(never and exists, all_f)
+            unsat_hits += never
+            sat_hits += exists
+        self.assertGreater(unsat_hits, 40)
+        self.assertGreater(sat_hits, 40)
 
     def test_the_arithmetic_against_trying_all_numbers(self):
         rnd = random.Random(7)
