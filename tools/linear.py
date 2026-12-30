@@ -150,16 +150,22 @@ def _take(formulas, sums, choices) -> bool:
 
 def _add(sums, s) -> bool:
     """Of two statements about the same atoms only the stronger one is kept."""
+    return _insert(sums, s)[0]
+
+
+def _insert(sums, s) -> tuple[bool, bool]:
+    """Return (consistent, strengthened) for the normalized integer row."""
     terms, constant = s
     if not terms:
-        return constant <= 0
+        return constant <= 0, False
     d = gcd(*(k for _, k in terms))
     if d > 1:  # 2x + 1 <= 0 says x + 1 <= 0: the atoms are whole numbers
         terms, constant = tuple((a, k // d) for a, k in terms), -(-constant // d)
-    if constant > sums.get(terms, constant - 1):
+    strengthened = constant > sums.get(terms, constant - 1)
+    if strengthened:
         sums[terms] = constant
     against = sums.get(tuple((a, -k) for a, k in terms))
-    return against is None or against + constant <= 0
+    return (against is None or against + constant <= 0), strengthened
 
 
 def _search(sums, choices, fuel):
@@ -511,12 +517,10 @@ def _mir_cuts(sums: dict, lo: dict[int, int], hi: dict[int, int], fuel) -> tuple
                     return added, True
                 continue
             fuel.burn()
-            before = len(sums)
-            key_t = tuple(new_terms)
-            prev_c = sums.get(key_t)
-            if not _add(sums, (key_t, new_c)):
+            consistent, strengthened = _insert(sums, (tuple(new_terms), new_c))
+            if not consistent:
                 return True, True
-            if len(sums) != before or sums.get(key_t) != prev_c:
+            if strengthened:
                 added = True
                 budget -= 1
     return added, False

@@ -1652,6 +1652,17 @@ fn par(a: [float]) -> float
                 self.assertEqual([], bad, src)
         self.assertGreater(proven, 20)
 
+    def test_mir_reports_strengthened_normalized_row(self):
+        from tools.linear import _mir_cuts
+
+        # 3x + 3y + z <= 4 with x,y,z >= 0 cuts x + y <= 2 down to x + y <= 1.
+        xy = ((1, 1), (2, 1))
+        rows = {((1, 3), (2, 3), (3, 1)): -4, xy: -2}
+        lo = {1: 0, 2: 0, 3: 0}
+        self.assertEqual(_mir_cuts(rows, lo, {}, Fuel(100)), (True, False))
+        self.assertEqual(rows[xy], -1)
+        self.assertEqual(_mir_cuts(rows, lo, {}, Fuel(100)), (False, False))
+
     def test_farkas_mir_cdcl_and_mccormick(self):
         """Farkas integer dual certificates, exact MIR cuts, CDCL backjumping, and McCormick bilinear bounds."""
         good = self.promises("""
