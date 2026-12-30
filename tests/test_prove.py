@@ -980,6 +980,171 @@ fn reduce_bad_call(a: [int]) -> int {
 """)
         self.assertEqual([(False, "pos: require x > 0")], [(p.proven, p.text) for p in par_req["reduce_bad_call"][1]])
 
+    def test_dbm_loop_invariants_and_advanced_maps(self):
+        """R2 DBM/parity, R4 stronger while invariants, and R5 fused/interleaved/2D map equivalences prove soundly."""
+        good = self.promises("""
+fn dbm_chain(a: int, b: int, c: int, d: int, e: int) -> int
+  require a < b and b < c and c < d and d < e and e <= a
+  ensure result == 999
+{ 0 }
+fn dbm_eq_parity(a: int, b: int, c: int) -> int
+  require a <= b and b <= a
+  require a + b - 4 * c == 1
+  ensure result == 999
+{ 0 }
+fn meet_in_middle(v: [int], target: int) -> usize
+  ensure result <= v.len
+{
+  var lo: usize = 0
+  var hi = v.len
+  while lo < hi {
+    if v[lo] < target { lo = lo + 1 } else { hi = hi - 1 }
+  }
+  lo
+}
+fn transfer(mut a: int, mut b: int) -> int
+  require a >= 0 and b >= 0 and a < 1000 and b < 1000
+  ensure result == old(a) + old(b)
+{
+  while b > 0 {
+    let step = if b >= 3 { 3 } else { 1 }
+    a = a + step
+    b = b - step
+  }
+  a
+}
+fn zero_backwards(mut v: [int])
+  ensure forall x in v: x == 0
+  ensure v.len == old(v.len)
+{
+  var i = v.len
+  while i > 0 {
+    i = i - 1
+    v[i] = 0
+  }
+}
+fn plain_pipe(a: [int]) -> [int] {
+  var tmp = [0; a.len]
+  for i in 0..a.len { tmp[i] = a[i] / 2 + 1 }
+  var out = [0; a.len]
+  for i in 0..a.len { out[i] = tmp[i] * 2 }
+  out
+}
+@gpu
+fn fused_pipe(a: [int], mut out: [int])
+  require a.len == out.len
+  require forall x in a: x >= -1000 and x <= 1000
+  ensure out == plain_pipe(a)
+{
+  parallel for i in 0..out.len { out[i] = (a[i] / 2 + 1) * 2 }
+}
+fn plain_interleave(a: [int], b: [int]) -> [int]
+  require a.len == b.len
+{
+  var out = [0; a.len * 2]
+  for i in 0..a.len {
+    out[2 * i] = a[i]
+    out[2 * i + 1] = b[i]
+  }
+  out
+}
+fn par_interleave(a: [int], b: [int], mut out: [int])
+  require a.len == b.len and out.len == a.len * 2
+  ensure out == plain_interleave(a, b)
+{
+  parallel for i in 0..a.len {
+    out[2 * i] = a[i]
+    out[2 * i + 1] = b[i]
+  }
+}
+fn plain_mat(a: [int], rows: usize, cols: usize) -> [int]
+  require rows > 0 and cols > 0 and a.len == rows * cols
+{
+  var out = [0; rows * cols]
+  for i in 0..rows {
+    for j in 0..cols {
+      let left = if j > 0 { a[i * cols + j - 1] } else { 0 }
+      out[i * cols + j] = left / 2 + a[i * cols + j] / 2
+    }
+  }
+  out
+}
+fn par_mat(a: [int], mut out: [int], rows: usize, cols: usize)
+  require rows > 0 and cols > 0 and a.len == rows * cols and out.len == rows * cols
+  ensure out == plain_mat(a, rows, cols)
+{
+  parallel for i in 0..rows {
+    for j in 0..cols {
+      let left = if j > 0 { a[i * cols + j - 1] } else { 0 }
+      out[i * cols + j] = left / 2 + a[i * cols + j] / 2
+    }
+  }
+}
+""")
+        for name in ("dbm_chain", "dbm_eq_parity", "meet_in_middle", "transfer", "fused_pipe", "par_interleave", "par_mat"):
+            self.assertEqual([True], [p.proven for p in good[name][0]], name)
+        self.assertEqual([True, True], [p.proven for p in good["zero_backwards"][0]])
+
+        prover, found = self.broken("""
+fn plain_interleave(a: [int], b: [int]) -> [int]
+  require a.len == b.len
+{
+  var out = [0; a.len * 2]
+  for i in 0..a.len {
+    out[2 * i] = a[i]
+    out[2 * i + 1] = b[i]
+  }
+  out
+}
+fn par_interleave_bug(a: [int], b: [int], mut out: [int])
+  require a.len == b.len and out.len == a.len * 2
+  ensure out == plain_interleave(a, b)
+{
+  parallel for i in 0..a.len {
+    out[2 * i] = b[i]
+    out[2 * i + 1] = a[i]
+  }
+}
+fn plain_mat(a: [int], rows: usize, cols: usize) -> [int]
+  require rows > 0 and cols > 0 and a.len == rows * cols
+{
+  var out = [0; rows * cols]
+  for i in 0..rows {
+    for j in 0..cols {
+      let left = if j > 0 { a[i * cols + j - 1] } else { 0 }
+      out[i * cols + j] = left / 2 + a[i * cols + j] / 2
+    }
+  }
+  out
+}
+fn par_mat_bug(a: [int], mut out: [int], rows: usize, cols: usize)
+  require rows > 0 and cols > 0 and a.len == rows * cols and out.len == rows * cols
+  ensure out == plain_mat(a, rows, cols)
+{
+  parallel for i in 0..rows {
+    for j in 0..cols {
+      let left = if j > 1 { a[i * cols + j - 1] } else { 0 }
+      out[i * cols + j] = left / 2 + a[i * cols + j] / 2
+    }
+  }
+}
+""")
+        for name in ("par_interleave_bug", "par_mat_bug"):
+            self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
+            self.assertTrue(found.get(name), name)
+
+        # Transitive equal_lengths from `if` marks bounds_proven in sema for c[i] when a.len == b.len and b.len == c.len.
+        typed, wrong = check("""
+fn copy3(a: Slice[int], b: Slice[int], mut c: Slice[int]) {
+  if a.len == b.len and b.len == c.len {
+    for i in 0..a.len { c[i] = b[i] }
+  }
+}
+fn main() {}
+""")
+        self.assertEqual([], wrong)
+        self.assertGreaterEqual(len(typed.functions["copy3"].bounds_proven), 2)
+
     def test_prover_soundness_fuzzer(self):
         """Nothing marked proven by the prover may fail an ensure in the interpreter across seeded random programs."""
         rnd = random.Random(202612)

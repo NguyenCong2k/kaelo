@@ -412,12 +412,12 @@ class _Walk:
         they are kept as a "wide" fact, which the others do not look at."""
         (lo, hi), narrow = int_range(typ), int_bits(typ) < 40
         limits = both(le(number(lo), r), le(r, number(hi)))
-        if self.contract:
-            return self.goes_on(state, limits) if self.contract == "shown" else state
+        if self.contract == "shown":
+            return self.goes_on(state, limits)
         if limits == FALSE:
             return None
         state = State(state.env, (*state.facts, ("wide", limits, r)), state.age)
-        return state.add(*[le(number(lo), r)] * (narrow or lo == 0), *[le(r, number(hi))] * narrow)
+        return state if self.contract else state.add(*[le(number(lo), r)] * (narrow or lo == 0), *[le(r, number(hi))] * narrow)
 
     def may_stop(self, state):
         """After a step that is not followed and that may stop the program."""
@@ -734,7 +734,8 @@ class _Walk:
 
     def _guard_of(self, end, state):
         """The path condition added on top of `state` to reach `end`."""
-        extra = end.facts[len(state.facts):] if end.facts[:len(state.facts)] == state.facts else end.facts
+        raw = end.facts[len(state.facts):] if end.facts[:len(state.facts)] == state.facts else end.facts
+        extra = [f for f in raw if f[0] != "wide"]
         return both(*extra) if extra else TRUE
 
     def _only_certain(self, ways, state):
@@ -854,7 +855,7 @@ class _Walk:
         self.at_one = kept
         if len(ways) != 1:
             return [(state, self.some_bool())]
-        extra = ways[0][0].facts[len(inner.facts):]  # what a division in it says about its result
+        extra = [f for f in ways[0][0].facts[len(inner.facts):] if f[0] != "wide"]  # what a division in it says about its result
         return [(state.add(*(either(negated(there), f) for f in extra)) or state, either(negated(there), ways[0][1]))]
 
     def _old(self, e, state):
@@ -1184,17 +1185,16 @@ class _Walk:
                 out.append(st)
             return out
         if isinstance(s, ParallelForStmt):
-            res = self.pointwise_map(s, state)
-            if res is None:
-                res = self.pointwise_reduce(s, state)
-            if res is None:
-                raise GiveUp("ParallelForStmt")
-            return res
+            for handler in (self.pointwise_map, self.pointwise_map_strided, self.pointwise_map_2d, self.pointwise_reduce):
+                if (res := handler(s, state)) is not None:
+                    return res
+            raise GiveUp("ParallelForStmt")
         if isinstance(s, (WhileStmt, ForStmt)):
             if isinstance(s, ForStmt):
                 if self._in_computed or any(self.of_each(n) for c in self.tf.ast.ensures for n in walk(c)):
-                    if (res := self.pointwise_map(s, state)) is not None:
-                        return res
+                    for handler in (self.pointwise_map, self.pointwise_map_strided, self.pointwise_map_2d):
+                        if (res := handler(s, state)) is not None:
+                            return res
                 if self._in_computed or any(isinstance(n, Call) and self.tf.call_targets.get(n.node_id) in self.typed.functions
                                             for c in self.tf.ast.ensures for n in walk(c)):
                     if (res := self.pointwise_reduce(s, state)) is not None:
@@ -1288,7 +1288,7 @@ class _Walk:
         if inside is not None:
             pw_key = ("_pw", s.node_id)
             kept_pw, kept_calls = self._pw_target, dict(self.calls)
-            self._pw_target = (dst_decl, s.node_id, pw_key)
+            self._pw_target = ("1d", dst_decl, s.node_id, pw_key)
             try:
                 ran = self.block(s.body, inside.put(s.node_id, self.at).put(dst_decl, new_dst))
             finally:
@@ -1302,6 +1302,251 @@ class _Walk:
                 bound = State(clean_env, st.facts, st.age).add(self.compared("==", self.element(new_dst, elem, st.age), val))
                 if bound is not None:
                     out.append(bound)
+        return self.few(out)
+
+    def _affine_index(self, expr, loop_decl: int) -> tuple[int, int] | None:
+        """(stride, offset) when `expr` is `stride * i + offset` with integer constants, 1 <= stride <= 4, 0 <= offset < stride."""
+        def lin(e):
+            if isinstance(e, Cast) and e.type in ("i64", "usize"):
+                return lin(e.expr)
+            if isinstance(e, Var) and self.tf.resolved.get(e.node_id) == loop_decl:
+                return 1, 0
+            if isinstance(e, Lit) and type(e.value) is int:
+                return 0, e.value
+            if isinstance(e, Binary) and e.op in ("+", "-", "*"):
+                l, r = lin(e.left), lin(e.right)
+                if l is None or r is None:
+                    return None
+                if e.op == "+":
+                    return l[0] + r[0], l[1] + r[1]
+                if e.op == "-":
+                    return l[0] - r[0], l[1] - r[1]
+                if l[0] == 0:
+                    return l[1] * r[0], l[1] * r[1]
+                if r[0] == 0:
+                    return r[1] * l[0], r[1] * l[1]
+            return None
+        got = lin(expr)
+        return got if got is not None and 2 <= got[0] <= 4 and 0 <= got[1] < got[0] else None
+
+    def pointwise_map_strided(self, s, state):
+        """Summarize a pure `0..b` loop that writes all `K` interleaved lanes `dst[K * i + r]` (`K in 2..4`, `dst.len == K * b`)."""
+        if (pure := self._pure_loop_locals(s)) is None:
+            return None
+        if isinstance(s, ParallelForStmt) and self.tf.parallel_info.get(s.node_id, {}).get("gathers"):
+            return None
+        body_nodes, locals_in = pure
+        dst_decl, stride = None, None
+        write_obj_ids: set[int] = set()
+        offsets_seen: set[int] = set()
+        for n in body_nodes:
+            if isinstance(n, MethodCall) and (
+                    self.tf.builtin_calls.get(n.node_id, {}).get("kind") in (SHORTER | REORDER | {"vec_push", "vec_clear", "vec_resize", "vec_extend_from_slice"})
+                    or n.receiver_inout or self.tf.method_calls.get(n.node_id, {}).get("self_mode") == "inout"):
+                return None
+            if isinstance(n, CompoundAssignStmt):
+                d, _, _, _ = self.place(n.target)
+                if d not in locals_in:
+                    return None
+            elif isinstance(n, AssignStmt):
+                if isinstance(n.target, Var) and self.tf.resolved.get(n.target.node_id) in locals_in:
+                    continue
+                if isinstance(n.target, Index) and isinstance(n.target.obj, Var):
+                    d = self.tf.resolved.get(n.target.obj.node_id)
+                    aff = self._affine_index(n.target.index, s.node_id)
+                    if d is not None and d not in locals_in and aff is not None:
+                        k, r = aff
+                        if dst_decl is None:
+                            dst_decl, stride = d, k
+                        elif dst_decl != d or stride != k:
+                            return None
+                        offsets_seen.add(r)
+                        write_obj_ids.add(n.target.obj.node_id)
+                        continue
+                return None
+        if dst_decl is None or stride is None or offsets_seen != set(range(stride)):
+            return None
+        if any(isinstance(n, Var) and self.tf.resolved.get(n.node_id) == dst_decl and n.node_id not in write_obj_ids for n in body_nodes):
+            return None
+        dst_obj = state.env.get(dst_decl)
+        elem = list_elem(dst_obj.typ) if isinstance(dst_obj, Obj) else None
+        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, "bool"):
+            return None
+        ends = self.eval_all((s.iterable.start, s.iterable.end), state)
+        if (ab := self._only_certain(ends, state)) is None:
+            return None
+        a, b = ab
+        if a != number(0) or not _is_number(b) or not self.proven(state, eq(times(b, stride), self.length(dst_obj))):
+            return None
+        new_dst = Obj(dst_obj.typ)
+        base = ends[0][0].add(eq(self.length(new_dst), self.length(dst_obj)))
+        if base is None:
+            return []
+        inside, outside = self.split(base, both(le(number(0), self.at), lt(self.at, self.length(new_dst))))
+        out: list[State] = []
+        if outside is not None:
+            out.append(outside.put(dst_decl, new_dst))
+        if inside is not None:
+            q = self.the("/", self.at, number(stride), "usize")
+            pw_prefix = ("_pws", s.node_id)
+            kept_pw, kept_calls = self._pw_target, dict(self.calls)
+            self._pw_target = ("strided", dst_decl, s.node_id, stride, pw_prefix)
+            try:
+                for r in range(stride):
+                    lane = inside.add(eq(self.at, plus(times(q, stride), number(r))), le(number(0), q), lt(q, b))
+                    if lane is None or not self.possible(lane):
+                        continue
+                    ran = self.block(s.body, lane.put(s.node_id, q).put(dst_decl, new_dst))
+                    target_key = (pw_prefix, r)
+                    if any(target_key not in st.env for st in ran):
+                        self.calls = kept_calls
+                        return None
+                    for st in ran:
+                        val = st.env[target_key]
+                        clean_env = {k: v for k, v in st.env.items() if not (isinstance(k, tuple) and len(k) == 2 and k[0] == pw_prefix) and k != s.node_id}
+                        bound = State(clean_env, st.facts, st.age).add(self.compared("==", self.element(new_dst, elem, st.age), val))
+                        if bound is not None:
+                            out.append(bound)
+            finally:
+                self._pw_target = kept_pw
+        return self.few(out)
+
+    def _same_cols(self, e, cols_expr, locals_in: set[int]) -> bool:
+        if isinstance(e, Cast) and e.type in ("i64", "usize"):
+            e = e.expr
+        if isinstance(cols_expr, Cast) and cols_expr.type in ("i64", "usize"):
+            cols_expr = cols_expr.expr
+        if isinstance(e, Lit) and isinstance(cols_expr, Lit):
+            return type(e.value) is int and e.value == cols_expr.value
+        if isinstance(e, Var) and isinstance(cols_expr, Var):
+            d = self.tf.resolved.get(e.node_id)
+            return d is not None and d not in locals_in and d == self.tf.resolved.get(cols_expr.node_id)
+        return False
+
+    def _is_row_major_idx(self, expr, i_decl: int, j_decl: int, cols_expr, locals_in: set[int]) -> bool:
+        if isinstance(expr, Cast) and expr.type in ("i64", "usize"):
+            expr = expr.expr
+        if not (isinstance(expr, Binary) and expr.op == "+"):
+            return False
+        for mul, j_side in ((expr.left, expr.right), (expr.right, expr.left)):
+            if isinstance(mul, Cast) and mul.type in ("i64", "usize"):
+                mul = mul.expr
+            if isinstance(j_side, Cast) and j_side.type in ("i64", "usize"):
+                j_side = j_side.expr
+            if not (isinstance(mul, Binary) and mul.op == "*" and isinstance(j_side, Var) and self.tf.resolved.get(j_side.node_id) == j_decl):
+                continue
+            for a, b in ((mul.left, mul.right), (mul.right, mul.left)):
+                if isinstance(a, Cast) and a.type in ("i64", "usize"):
+                    a = a.expr
+                if isinstance(a, Var) and self.tf.resolved.get(a.node_id) == i_decl and self._same_cols(b, cols_expr, locals_in):
+                    return True
+        return False
+
+    def pointwise_map_2d(self, s, state):
+        """Summarize a pure 2D row-major loop `for i in 0..rows { for j in 0..cols { dst[i * cols + j] = ... } }`."""
+        if self.at_one or not isinstance(s.iterable, RangeExpr) or s.iterable.inclusive or len(s.body) != 1:
+            return None
+        if isinstance(s, ForStmt) and (s.inout or s.second or s.pair or s.mutable):
+            return None
+        if isinstance(s, ParallelForStmt):
+            pinfo = self.tf.parallel_info.get(s.node_id, {})
+            if pinfo.get("gathers") or pinfo.get("together") or pinfo.get("mutexes"):
+                return None
+        inner = s.body[0]
+        if not isinstance(inner, ForStmt) or (pure := self._pure_loop_locals(inner)) is None:
+            return None
+        body_nodes, locals_in = pure
+        locals_in = locals_in | {s.node_id}
+        cols_expr = inner.iterable.end
+        dst_decl = None
+        write_obj_ids: set[int] = set()
+        for n in body_nodes:
+            if isinstance(n, MethodCall) and (
+                    self.tf.builtin_calls.get(n.node_id, {}).get("kind") in (SHORTER | REORDER | {"vec_push", "vec_clear", "vec_resize", "vec_extend_from_slice"})
+                    or n.receiver_inout or self.tf.method_calls.get(n.node_id, {}).get("self_mode") == "inout"):
+                return None
+            if isinstance(n, CompoundAssignStmt):
+                d, _, _, _ = self.place(n.target)
+                if d not in locals_in:
+                    return None
+            elif isinstance(n, AssignStmt):
+                if isinstance(n.target, Var) and self.tf.resolved.get(n.target.node_id) in locals_in:
+                    continue
+                if isinstance(n.target, Index) and isinstance(n.target.obj, Var):
+                    d = self.tf.resolved.get(n.target.obj.node_id)
+                    if d is not None and d not in locals_in and self._is_row_major_idx(n.target.index, s.node_id, inner.node_id, cols_expr, locals_in):
+                        if dst_decl is None:
+                            dst_decl = d
+                        elif dst_decl != d:
+                            return None
+                        write_obj_ids.add(n.target.obj.node_id)
+                        continue
+                return None
+        if dst_decl is None:
+            return None
+        if any(isinstance(n, Var) and self.tf.resolved.get(n.node_id) == dst_decl and n.node_id not in write_obj_ids for n in body_nodes):
+            return None
+        dst_obj = state.env.get(dst_decl)
+        elem = list_elem(dst_obj.typ) if isinstance(dst_obj, Obj) else None
+        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, "bool"):
+            return None
+        ends = self.eval_all((s.iterable.start, s.iterable.end, inner.iterable.start, inner.iterable.end), state)
+        if (quad := self._only_certain(ends, state)) is None:
+            return None
+        a1, rows, a2, cols = quad
+        if a1 != number(0) or a2 != number(0) or not _is_number(rows) or not _is_number(cols):
+            return None
+        if not cols[0]:
+            if cols[1] <= 0:
+                return None
+            prod = times(rows, cols[1])
+        elif not rows[0]:
+            if rows[1] <= 0:
+                return None
+            prod = times(cols, rows[1])
+        else:
+            prod = self.the("*", *sorted((rows, cols)), "usize")
+        base = ends[0][0]
+        if not self.proven(base, eq(self.length(dst_obj), prod)):
+            return None
+        new_dst = Obj(dst_obj.typ)
+        base = base.add(eq(self.length(new_dst), self.length(dst_obj)))
+        if base is None:
+            return []
+        inside, outside = self.split(base, both(le(number(0), self.at), lt(self.at, self.length(new_dst))))
+        out: list[State] = []
+        if outside is not None:
+            out.append(outside.put(dst_decl, new_dst))
+        if inside is not None:
+            if not cols[0]:
+                c_val = cols[1]
+                qi = self.the("/", self.at, number(c_val), "usize")
+                rj = plus(self.at, times(qi, c_val), -1)
+                seed = inside.add(le(number(0), qi), lt(qi, rows), le(number(0), rj), lt(rj, number(c_val)))
+            else:
+                if not self.proven(inside, both(lt(number(0), rows), lt(number(0), cols))):
+                    return None
+                qi = self.the("/", self.at, cols, "usize")
+                rj = self.the("%", self.at, cols, "usize")
+                qi_cols = self.the("*", *sorted((qi, cols)), "usize")
+                seed = inside.add(le(number(0), qi), lt(qi, rows), le(number(0), rj), lt(rj, cols), eq(plus(qi_cols, rj), self.at))
+            if seed is not None:
+                pw_key = ("_pw2d", s.node_id)
+                kept_pw, kept_calls = self._pw_target, dict(self.calls)
+                self._pw_target = ("2d", dst_decl, s.node_id, inner.node_id, cols_expr, locals_in, pw_key)
+                try:
+                    ran = self.block(inner.body, seed.put(s.node_id, qi).put(inner.node_id, rj).put(dst_decl, new_dst))
+                finally:
+                    self._pw_target = kept_pw
+                if any(pw_key not in st.env for st in ran):
+                    self.calls = kept_calls
+                    return None
+                for st in ran:
+                    val = st.env[pw_key]
+                    clean_env = {k: v for k, v in st.env.items() if k not in (pw_key, s.node_id, inner.node_id)}
+                    bound = State(clean_env, st.facts, st.age).add(self.compared("==", self.element(new_dst, elem, st.age), val))
+                    if bound is not None:
+                        out.append(bound)
         return self.few(out)
 
     def _pure_loop_locals(self, s):
@@ -1528,11 +1773,22 @@ class _Walk:
 
     def assign(self, s, state):
         """As the program does it: `=` takes the value first, `+=` the place; an index is computed once."""
-        if self._pw_target is not None and isinstance(s, AssignStmt) and isinstance(s.target, Index) \
-                and isinstance(s.target.obj, Var) and isinstance(s.target.index, Var):
-            dst_decl, loop_decl, pw_key = self._pw_target
-            if self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self.tf.resolved.get(s.target.index.node_id) == loop_decl:
-                return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
+        if self._pw_target is not None and isinstance(s, AssignStmt) and isinstance(s.target, Index) and isinstance(s.target.obj, Var):
+            mode = self._pw_target[0]
+            if mode == "1d":
+                _, dst_decl, loop_decl, pw_key = self._pw_target
+                if isinstance(s.target.index, Var) and self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self.tf.resolved.get(s.target.index.node_id) == loop_decl:
+                    return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
+            elif mode == "strided":
+                _, dst_decl, loop_decl, stride, pw_prefix = self._pw_target
+                if self.tf.resolved.get(s.target.obj.node_id) == dst_decl:
+                    aff = self._affine_index(s.target.index, loop_decl)
+                    if aff is not None and aff[0] == stride:
+                        return [st.put((pw_prefix, aff[1]), v) for st, v in self.eval(s.value, state)]
+            elif mode == "2d":
+                _, dst_decl, i_decl, j_decl, cols_expr, locals_in, pw_key = self._pw_target
+                if self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self._is_row_major_idx(s.target.index, i_decl, j_decl, cols_expr, locals_in):
+                    return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
         if self._red_target is not None:
             acc_decl, op, acc_typ, red_key, hit_key = self._red_target
             if op == "+" and isinstance(s, CompoundAssignStmt) and s.op in ("+", "+%") and isinstance(s.target, Var) \
@@ -1788,9 +2044,21 @@ class _Walk:
         out = []
         for x in spots:
             out += [lambda st, x=x: le(start[x], look(st, x)), lambda st, x=x: le(look(st, x), start[x]), lambda st, x=x: le(number(0), look(st, x))]
+        list_lens = [self.length(v) for v in state.env.values() if isinstance(v, Obj) and list_elem(v.typ)][:4]
+        for x in spots:
+            for bound in list_lens:
+                out.append(lambda st, x=x, b=bound: le(look(st, x), b))
         by = {x: 1 if x[0] == counter else self.step(nodes, x) for x in spots}
         for i, x in enumerate(spots):
             for y in spots[i + 1:]:
+                out += [
+                    lambda st, x=x, y=y: le(look(st, x), look(st, y)),
+                    lambda st, x=x, y=y: le(look(st, y), look(st, x)),
+                    lambda st, x=x, y=y: le(plus(look(st, x), look(st, y)), plus(start[x], start[y])),
+                    lambda st, x=x, y=y: le(plus(start[x], start[y]), plus(look(st, x), look(st, y))),
+                    lambda st, x=x, y=y: le(plus(look(st, x), look(st, y), -1), plus(start[x], start[y], -1)),
+                    lambda st, x=x, y=y: le(plus(start[x], start[y], -1), plus(look(st, x), look(st, y), -1)),
+                ]
                 if by[x] and by[y]:
                     def apart(st, x=x, y=y):
                         return plus(times(plus(look(st, x), start[x], -1), by[y]), times(plus(look(st, y), start[y], -1), by[x]), -1)
@@ -1853,11 +2121,17 @@ class _Walk:
         return [(decl, (*path, "len"))] if vec_elem(value.typ) else []
 
     def step(self, nodes, spot):
-        """By how much `x += 2` or `v.push(...)` moves it."""
+        """By how much `x += 2`, `x = x + 2`, or `v.push(...)` moves it."""
         decl, path = spot
         for n in (x for node in nodes for x in walk(node)):
             if isinstance(n, CompoundAssignStmt) and n.op in "+-" and isinstance(n.value, Lit) and type(n.value.value) is int and self.place(n.target)[:2] == spot:
                 return n.value.value if n.op == "+" else -n.value.value
+            if isinstance(n, AssignStmt) and isinstance(n.value, Binary) and n.value.op in "+-" and self.place(n.target)[:2] == spot:
+                l, r = n.value.left, n.value.right
+                if isinstance(r, Lit) and type(r.value) is int and self.place(l)[:2] == spot:
+                    return r.value if n.value.op == "+" else -r.value
+                if n.value.op == "+" and isinstance(l, Lit) and type(l.value) is int and self.place(r)[:2] == spot:
+                    return l.value
             if path[-1:] == ("len",) and isinstance(n, MethodCall) and self.place(n.obj)[:2] == (decl, path[:-1]):
                 kind = self.tf.builtin_calls.get(n.node_id, {}).get("kind")
                 if kind == "vec_push" or kind in SHORTER:

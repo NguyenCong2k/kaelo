@@ -234,8 +234,98 @@ def _numbers(removed, wish) -> dict | None:
     return found
 
 
+def _dbm_and_equalities(sums: dict, lo: dict, hi: dict, fuel) -> tuple[dict[int, tuple[int, int]], bool]:
+    """Sparse Difference Bound Matrix (DBM) over `u - v <= d` constraints:
+    - Detects negative cycles in O(V*E) via Bellman-Ford.
+    - Propagates difference bounds into unary `lo`/`hi` intervals.
+    - Extracts exact difference equalities `u == v + d` as a union-find map `a -> (root, offset)`.
+    Returns (rep_map, True if impossible)."""
+    edges: dict[tuple[int, int], int] = {}
+    nodes: set[int] = set()
+    for terms, c in sums.items():
+        if len(terms) == 2:
+            (a, ka), (b, kb) = terms
+            if ka == 1 and kb == -1:
+                u, v, d = a, b, -c  # a - b <= -c
+            elif ka == -1 and kb == 1:
+                u, v, d = b, a, -c  # b - a <= -c
+            else:
+                continue
+            nodes.add(u)
+            nodes.add(v)
+            if (u, v) not in edges or d < edges[u, v]:
+                edges[u, v] = d
+    if not edges:
+        return {}, False
+    # Check 2-cycles and collect direct equalities u - v <= d and v - u <= -d
+    rep: dict[int, tuple[int, int]] = {}
+
+    def find(a: int) -> tuple[int, int]:
+        r, off = rep.get(a, (a, 0))
+        if r != a:
+            r2, off2 = find(r)
+            rep[a] = (r2, off + off2)
+            return rep[a]
+        return r, off
+
+    for (u, v), d in edges.items():
+        rev = edges.get((v, u))
+        if rev is not None:
+            if d + rev < 0:
+                return {}, True
+            if d + rev == 0:
+                ru, ou = find(u)
+                rv, ov = find(v)
+                if ru == rv:
+                    if ou != ov + d:
+                        return {}, True
+                elif ru < rv:
+                    rep[rv] = (ru, ou - ov - d)
+                else:
+                    rep[ru] = (rv, ov + d - ou)
+    # Propagate difference bounds into unary lo/hi (u - v <= d => hi[u] <= hi[v] + d, lo[v] >= lo[u] - d)
+    if lo or hi:
+        for _ in range(3):
+            changed = False
+            fuel.burn(len(edges))
+            for (u, v), d in edges.items():
+                if v in hi:
+                    b = hi[v] + d
+                    if u not in hi or b < hi[u]:
+                        hi[u] = b
+                        changed = True
+                        if u in lo and lo[u] > b:
+                            return {}, True
+                if u in lo:
+                    b = lo[u] - d
+                    if v not in lo or b > lo[v]:
+                        lo[v] = b
+                        changed = True
+                        if v in hi and b > hi[v]:
+                            return {}, True
+            if not changed:
+                break
+    # Bellman-Ford negative cycle detection (potential function p[u] - p[v] <= d)
+    if len(edges) >= 3:
+        pot = {n: 0 for n in nodes}
+        edge_list = list(edges.items())
+        n_nodes = len(nodes)
+        for step in range(n_nodes):
+            fuel.burn(len(edge_list))
+            updated = False
+            for (u, v), d in edge_list:
+                if pot[u] > pot[v] + d:
+                    pot[u] = pot[v] + d
+                    updated = True
+            if not updated:
+                break
+            if step == n_nodes - 1:
+                return {}, True  # negative cycle => no solution
+    return {a: find(a) for a in list(rep)}, False
+
+
 def _tighten(sums: dict, fuel) -> tuple[dict, bool]:
-    """Fast integer interval propagation and pinned-atom substitution before Fourier-Motzkin.
+    """Fast integer interval propagation, sparse DBM closure, and pinned/difference-equality substitution before Fourier-Motzkin.
     Returns (possibly simplified sums, True if definitely impossible)."""
     lo: dict[int, int] = {}
     hi: dict[int, int] = {}
@@ -248,79 +338,89 @@ def _tighten(sums: dict, fuel) -> tuple[dict, bool]:
                 lo[a] = c if a not in lo else max(lo[a], c)
             if a in lo and a in hi and lo[a] > hi[a]:
                 return sums, True
-    if not lo and not hi:
-        return sums, False
-    for _ in range(3):
-        changed = False
-        fuel.burn(len(sums))
-        for terms, c in sums.items():
-            if len(terms) <= 1:
-                continue
-            missing = 0
-            miss_a = miss_k = 0
-            total = c
-            for a, k in terms:
-                b = lo.get(a) if k > 0 else hi.get(a)
-                if b is None:
-                    missing += 1
-                    if missing > 1:
-                        break
-                    miss_a, miss_k = a, k
-                else:
-                    total += k * b
-            if missing > 1:
-                continue
-            if missing == 0:
-                if total > 0:
-                    return sums, True
+    rep, bad = _dbm_and_equalities(sums, lo, hi, fuel)
+    if bad:
+        return sums, True
+    if lo or hi:
+        for _ in range(3):
+            changed = False
+            fuel.burn(len(sums))
+            for terms, c in sums.items():
+                if len(terms) <= 1:
+                    continue
+                missing = 0
+                miss_a = miss_k = 0
+                total = c
                 for a, k in terms:
-                    rest = total - k * (lo[a] if k > 0 else hi[a])
-                    if k > 0:
-                        bound = (-rest) // k
-                        if a not in hi or bound < hi[a]:
-                            hi[a] = bound
+                    b = lo.get(a) if k > 0 else hi.get(a)
+                    if b is None:
+                        missing += 1
+                        if missing > 1:
+                            break
+                        miss_a, miss_k = a, k
+                    else:
+                        total += k * b
+                if missing > 1:
+                    continue
+                if missing == 0:
+                    if total > 0:
+                        return sums, True
+                    for a, k in terms:
+                        rest = total - k * (lo[a] if k > 0 else hi[a])
+                        if k > 0:
+                            bound = (-rest) // k
+                            if a not in hi or bound < hi[a]:
+                                hi[a] = bound
+                                changed = True
+                                if a in lo and lo[a] > bound:
+                                    return sums, True
+                        else:
+                            m = -k
+                            bound = (rest + m - 1) // m
+                            if a not in lo or bound > lo[a]:
+                                lo[a] = bound
+                                changed = True
+                                if a in hi and bound > hi[a]:
+                                    return sums, True
+                else:
+                    if miss_k > 0:
+                        bound = (-total) // miss_k
+                        if miss_a not in hi or bound < hi[miss_a]:
+                            hi[miss_a] = bound
                             changed = True
-                            if a in lo and lo[a] > bound:
+                            if miss_a in lo and lo[miss_a] > bound:
                                 return sums, True
                     else:
-                        m = -k
-                        bound = (rest + m - 1) // m
-                        if a not in lo or bound > lo[a]:
-                            lo[a] = bound
+                        m = -miss_k
+                        bound = (total + m - 1) // m
+                        if miss_a not in lo or bound > lo[miss_a]:
+                            lo[miss_a] = bound
                             changed = True
-                            if a in hi and bound > hi[a]:
+                            if miss_a in hi and bound > hi[miss_a]:
                                 return sums, True
-            else:
-                if miss_k > 0:
-                    bound = (-total) // miss_k
-                    if miss_a not in hi or bound < hi[miss_a]:
-                        hi[miss_a] = bound
-                        changed = True
-                        if miss_a in lo and lo[miss_a] > bound:
-                            return sums, True
-                else:
-                    m = -miss_k
-                    bound = (total + m - 1) // m
-                    if miss_a not in lo or bound > lo[miss_a]:
-                        lo[miss_a] = bound
-                        changed = True
-                        if miss_a in hi and bound > hi[miss_a]:
-                            return sums, True
-        if not changed:
-            break
+            if not changed:
+                break
     pinned = {a: v for a, v in lo.items() if hi.get(a) == v}
-    if not pinned:
+    if not pinned and not rep:
         return sums, False
     reduced: dict = {}
     for terms, c in sums.items():
-        rest_terms = []
+        acc: dict[int, int] = {}
         const = c
         for a, k in terms:
             if a in pinned:
                 const += k * pinned[a]
+            elif a in rep:
+                r, off = rep[a]
+                if r in pinned:
+                    const += k * (pinned[r] + off)
+                else:
+                    acc[r] = acc.get(r, 0) + k
+                    const += k * off
             else:
-                rest_terms.append((a, k))
-        if not _add(reduced, (tuple(rest_terms), const)):
+                acc[a] = acc.get(a, 0) + k
+        rest_terms = tuple(sorted((a, k) for a, k in acc.items() if k))
+        if not _add(reduced, (rest_terms, const)):
             return reduced, True
     return reduced, False
 

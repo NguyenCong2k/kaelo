@@ -841,6 +841,20 @@ class _CallsMixin:
             vdecl, sdecl = fact
             if iinfo.decl_id != vdecl:
                 continue
-            if base_key == sdecl or any(base_key in pair and sdecl in pair for pair in self.now.equal_lengths):
+            if base_key == sdecl or self._same_length(base_key, sdecl):
                 self.tf.bounds_proven.add(idx_node.node_id)
                 return
+
+    def _same_length(self, a: int, b: int) -> bool:
+        """Transitive reachability over `equal_lengths` (so a.len == b.len and b.len == c.len proves a.len == c.len)."""
+        seen, todo = {a}, [a]
+        while todo:
+            cur = todo.pop()
+            for x, y in self.now.equal_lengths:
+                nxt = y if x == cur else x if y == cur else None
+                if nxt == b:
+                    return True
+                if nxt is not None and nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        return False

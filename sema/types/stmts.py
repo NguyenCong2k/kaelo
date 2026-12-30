@@ -655,17 +655,20 @@ class _StmtsMixin:
         if t != "bool":
             self.error(ErrorCode.E207_NON_BOOL_CONDITION, f"'if' needs a bool, got {t}", stmt.test,
                        suggested_fix=hints.condition(t, kind_of(t), render(stmt.test)))
-        cond = stmt.test
-        pair = None
-        if isinstance(cond, Compare) and cond.op == "==":
-            pair = (self._slice_length(cond.left), self._slice_length(cond.right))
-        if pair and None not in pair:
-            self.now.equal_lengths.append(pair)
+        def eq_pairs(c):
+            if isinstance(c, BoolOp) and c.op == "and":
+                return [*eq_pairs(c.left), *eq_pairs(c.right)]
+            if isinstance(c, Compare) and c.op == "==":
+                pair = (self._slice_length(c.left), self._slice_length(c.right))
+                return [pair] if None not in pair else []
+            return []
+        pairs = eq_pairs(stmt.test)
+        self.now.equal_lengths.extend(pairs)
         try:
             self.check_block(stmt.then_body, scopes, return_type)
         finally:
-            if pair and None not in pair:
-                self.now.equal_lengths.pop()
+            if pairs:
+                del self.now.equal_lengths[-len(pairs):]
         if stmt.else_body is not None:
             self.check_block(stmt.else_body, scopes, return_type)
 
