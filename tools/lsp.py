@@ -104,7 +104,7 @@ class Server:
             self.as_open()
             found = examined(str(text.path), copies="loops")
             for line, says, kind in remarks(found):
-                marks[uri].append({"range": text.range(line), "severity": {"wrong": ERROR, "open": INFORMATION, "proven": HINT}[kind], "source": "kaelo", "message": says})
+                marks[uri].append({"range": text.range(line), "severity": {"wrong": ERROR, "warn": WARNING, "open": INFORMATION, "proven": HINT}[kind], "source": "kaelo", "message": says})
             for d in found["diagnostics"]:
                 there, at = self.where(d.span, text)
                 marks.setdefault(there, []).append({

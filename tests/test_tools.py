@@ -340,6 +340,34 @@ fn main() { print(shelf_width(30)) }
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertEqual(ran.stdout.strip(), "8 5 6 2 8 5 0 0", how)
 
+    def test_vacuous_and_structured_proof_reasons_in_check(self):
+        """`kaelo check` flags vacuous proofs distinctly and reports structured `reason` in JSON."""
+        source = self.write("reasons.klo", """fn vac(x: int) -> int
+  require x > 0 and x < 0
+  ensure result == 999
+{ 0 }
+fn stops(x: int) -> int
+  ensure result == 999
+{ panic("boom") }
+fn unfollowed(x: int) -> int
+  ensure result == x
+{
+  defer { let _ = x }
+  x
+}
+fn bad(x: int) -> int
+  ensure result > 0
+{ x }
+""")
+        done = kaelo("check", source)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("vacuously proven (contradictory require", done.stdout)
+        self.assertIn("vacuously proven (function never returns normally)", done.stdout)
+        self.assertIn("not proven (body uses unfollowed construct)", done.stdout)
+        data = self.json("check", source, ok=False)
+        by_fn = {f["name"]: f["ensure"][0]["reason"] for f in data["functions"]}
+        self.assertEqual(by_fn, {"vac": "vacuous_require", "stops": "unreachable_return", "unfollowed": "unsupported", "bad": "counterexample"})
+
     def test_what_is_not_proven_is_said_and_can_be_kept(self):
         source = self.write("k.klo", """fn half(x: int) -> int ensure result == x / 2 { x / 2 }
 fn add[T](mut v: [int], x: T) -> int

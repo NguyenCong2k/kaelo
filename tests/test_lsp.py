@@ -181,6 +181,10 @@ fn main() { print(work([1, 2])) }
         errs = [m for m in broken if m[2] == 1]
         self.assertEqual(len(errs), 1, broken)
         self.assertIn("wrong for main()", errs[0][3])
+        vac = self.marks("fn vac(x: int) -> int\n  require x > 0 and x < 0\n  ensure result == 999\n{ 0 }\n")
+        vac_warns = [m for m in vac if m[2] == 2]
+        self.assertEqual(len(vac_warns), 1, vac)
+        self.assertIn("vacuously proven", vac_warns[0][3])
 
 
 if __name__ == "__main__":

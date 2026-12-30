@@ -22,11 +22,12 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
     except Bodiless:
         return again()
     doubts = any(not p.proven for found in promises.values() for part in found for p in part)
+    vacuous = any(p.reason in ("vacuous_require", "unreachable_return") for found in promises.values() for part in found for p in part)
     holes = holes_of(checked.typed, checked.program)
     if (doubts or holes) and any(tf.before for tf in checked.typed.functions.values()):
         return again()  # what there is to say about them needs every body
     if checked.memory:
-        checked.memory.keep(checked.typed, prover, not doubts and not holes)
+        checked.memory.keep(checked.typed, prover, not doubts and not holes and not vacuous)
     if doubts:
         from tools.refute import refuted  # brings the interpreter
         wrong = refuted(checked.typed, checked.program.span.file, prover, [n for n, _ in own])
@@ -41,7 +42,8 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
     def told(name, promise):
         """The promise, and a call that breaks it if one was found."""
         f = next((f for p, f in wrong.get(name, ()) if p is promise), None)
-        return {**promise._asdict(), "wrong_for": f and {"call": f.call, "problem": f.problem, "certain": is_certain(name, f)}}
+        reason = "counterexample" if f is not None else (promise.reason or ("proven" if promise.proven else "not_proven"))
+        return {**promise._asdict(), "reason": reason, "wrong_for": f and {"call": f.call, "problem": f.problem, "certain": is_certain(name, f)}}
     return {"ok": not broken and not holes, "broken": broken, "file": checked.path, "holes": holes, "functions": [
         {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
          "require": list(tf.requires), "ensure": [told(n, p) for p in promises[n][0]], "calls": [told(n, p) for p in promises[n][1]]} for n, tf in own],
@@ -50,16 +52,25 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
 
 
 def remarks(found):
-    """(line, what `check` says about it, "wrong" or "open" or "proven") for each promise and each `???`."""
+    """(line, what `check` says about it, "wrong" or "warn" or "open" or "proven") for each promise and each `???`."""
     for f in found["functions"]:
         for p in (*f["ensure"], *(p for p in f["calls"] if not p["proven"])):
             bad = p["wrong_for"]
+            reason = p.get("reason", "")
             if p in f["calls"] and not (bad and bad.get("certain")):  # who calls `f` may keep it from ever happening, so this is a doubt and no mistake
                 yield p["line"], f"not proven for this call: {p['text']}" + (f"; {bad['call']} {bad['problem']}" if bad else ""), "open"
             elif bad:
                 yield p["line"], f"wrong for {bad['call']}: {bad['problem']}", "wrong"
+            elif p["proven"] and reason == "vacuous_require":
+                yield p["line"], f"vacuously proven (contradictory require — no input satisfies it): ensure {p['text']}", "warn"
+            elif p["proven"] and reason == "unreachable_return":
+                yield p["line"], f"vacuously proven (function never returns normally): ensure {p['text']}", "warn"
             elif p["proven"]:
                 yield p["line"], f"proven, whenever the function ends: ensure {p['text']}", "proven"
+            elif reason == "fuel_exhausted":
+                yield p["line"], f"not proven (proof step limit reached), so 'kaelo test' tries many inputs: ensure {p['text']}", "open"
+            elif reason == "unsupported":
+                yield p["line"], f"not proven (body uses unfollowed construct), so 'kaelo test' tries many inputs: ensure {p['text']}", "open"
             else:
                 yield p["line"], f"not proven, so 'kaelo test' tries many inputs: ensure {p['text']}", "open"
     for h in found["holes"]:

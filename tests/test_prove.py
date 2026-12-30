@@ -1845,6 +1845,40 @@ fn farkas_slack(a: int, b: int, c: int) -> int
         self.assertGreater(unsat_hits, 40)
         self.assertGreater(sat_hits, 40)
 
+    def test_structured_reasons_vacuous_and_mutual_recursion(self):
+        """Prover reports structured reasons (`proven`, `vacuous_require`, `unreachable_return`, `unsupported`, `not_proven`) and rejects circular mutual recursion."""
+        found = self.promises("""
+fn normal_ok(x: int) -> int
+  require x > 0
+  ensure result > 0
+{ x }
+fn vacuous_req(x: int) -> int
+  require x > 0 and x < 0
+  ensure result == 999
+{ 0 }
+fn always_stops(x: int) -> int
+  ensure result == 999
+{ panic("boom") }
+fn unfollowed_defer(x: int) -> int
+  ensure result == x
+{
+  defer { let _ = x }
+  x
+}
+fn mut_a(n: int) -> int
+  ensure result > 0
+{ if n <= 0 { mut_b(n) } else { 1 } }
+fn mut_b(n: int) -> int
+  ensure result > 0
+{ if n < -10 { -5 } else { mut_a(n - 1) } }
+""")
+        self.assertEqual((True, "proven"), (found["normal_ok"][0][0].proven, found["normal_ok"][0][0].reason))
+        self.assertEqual((True, "vacuous_require"), (found["vacuous_req"][0][0].proven, found["vacuous_req"][0][0].reason))
+        self.assertEqual((True, "unreachable_return"), (found["always_stops"][0][0].proven, found["always_stops"][0][0].reason))
+        self.assertEqual((False, "unsupported"), (found["unfollowed_defer"][0][0].proven, found["unfollowed_defer"][0][0].reason))
+        self.assertEqual((False, "not_proven"), (found["mut_a"][0][0].proven, found["mut_a"][0][0].reason))
+        self.assertEqual((False, "not_proven"), (found["mut_b"][0][0].proven, found["mut_b"][0][0].reason))
+
     def test_the_arithmetic_against_trying_all_numbers(self):
         rnd = random.Random(7)
         def formula(depth):

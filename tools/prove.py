@@ -53,7 +53,13 @@ SHORTER = {"vec_pop", "vec_try_pop", "vec_swap_remove"}
 NEVER_STOPS = LOOKS - {"lib_cut"} | {"vec_resize", "vec_push"}  # what a contract may use without a proof that it can be computed
 REORDER = {"vec_swap", "vec_sort", "vec_reverse"}
 
-Promise = namedtuple("Promise", "line text proven")  # `text` as it is written; of a function that is called, with its name in front
+Promise = namedtuple("Promise", "line text proven reason", defaults=("",))  # `text` as it is written; of a function that is called, with its name in front
+
+
+def _giveup_reason(exc: Exception) -> str:
+    if isinstance(exc, RecursionError):
+        return "fuel_exhausted"
+    return "fuel_exhausted" if str(exc) in ("it takes too many steps", "too many ways") else "unsupported"
 
 
 class Stops(Exception):
@@ -139,7 +145,7 @@ class Prover:
         if tf.before:
             if tf.before.ensures is None:  # nobody asked for them when its body was here
                 raise Bodiless(name)
-            return tuple([Promise(tf.ast.span.line + down, text, True) for down, text in part] for part in (tf.before.ensures, tf.before.calls))
+            return tuple([Promise(tf.ast.span.line + down, text, True, "proven") for down, text in part] for part in (tf.before.ensures, tf.before.calls))
         if not self.has(name):
             return [], []
         if name not in self.done:
@@ -148,13 +154,14 @@ class Prover:
                 own, calls = self.shown(name, trust=True)
                 if not all(p.proven for p in own) and name in self.called(tf):
                     own, calls = self.shown(name, trust=False)  # it may not count on itself
-            except (GiveUp, RecursionError):
-                own, calls = [Promise(c.span.line, text, False) for c, text in zip(tf.ast.ensures, tf.ensures)], self._unproven_calls(tf)
+            except (GiveUp, RecursionError) as exc:
+                why = _giveup_reason(exc)
+                own, calls = [Promise(c.span.line, text, False, why) for c, text in zip(tf.ast.ensures, tf.ensures)], self._unproven_calls(tf, why)
             self.busy.discard(name)
             self.done[name] = own, calls
         return self.done[name]
 
-    def _unproven_calls(self, tf) -> list[Promise]:
+    def _unproven_calls(self, tf, reason: str = "unsupported") -> list[Promise]:
         """Every `require` of a function called inside `tf` when the body was not followed."""
         out = []
         for n in walk(tf.ast.body):
@@ -163,21 +170,22 @@ class Prover:
             if callee and callee.requires:
                 line = n.span.line if getattr(n, "span", None) else tf.ast.span.line
                 for req in callee.requires:
-                    out.append(Promise(line, f"{callee.ast.name}: require {req}", False))
+                    out.append(Promise(line, f"{callee.ast.name}: require {req}", False, reason))
         return out
 
     def shown(self, name, trust):
         """What one walk through the function shows. If that is not all, and it calls short functions that promise nothing, a second
         one follows these into their bodies; that takes longer and may be too much, so what the first one has shown stays."""
         first = _Walk(self, name, trust)
+        err = None
         try:
             own, calls = first.run()
-        except (GiveUp, RecursionError):
-            own = None
+        except (GiveUp, RecursionError) as exc:
+            own, err = None, exc
         self.walks[name] = first
         if own is not None and all(p.proven for p in (*own, *calls.values())) or not first.helpers:
             if own is None:
-                raise GiveUp("not followed")
+                raise err
             return own, [*calls.values()]
         second = _Walk(self, name, trust, helped=True)
         try:
@@ -189,7 +197,7 @@ class Prover:
         self.walks[name] = second
         if own is not None:
             more = [a if a.proven else b for a, b in zip(own, more)]
-            found = {key: p if p.proven else found.get(key, p._replace(proven=True)) for key, p in calls.items()}  # else it is never called there
+            found = {key: p if p.proven else found.get(key, p._replace(proven=True, reason="proven")) for key, p in calls.items()}  # else it is never called there
         return more, [*found.values()]
 
     def holds(self, name) -> bool:
@@ -225,6 +233,8 @@ class _Walk(LoopProofs):
         self._active_reds = ()  # reduction summaries executed along the current path before checking `ensure`
         self.f_preds: dict[tuple, tuple] = {}  # bool formula -> ("cmp", op, a, b) or ("pred", kind, a) for IEEE 754 float tracking
         self.f_diff: dict[tuple[tuple, tuple], float] = {}  # (expr_a, expr_b) -> certified |a - b| <= eps from Higham's theorem
+        self.fuel_hit = False
+        self.call_fuel: dict[tuple, bool] = {}
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
@@ -246,10 +256,14 @@ class _Walk(LoopProofs):
                     for end, obj in self.quietly(part.iterable, state):
                         self.each.append((self._guard_of(end, state), obj, part))
         self.own = own = [[] for _ in fn.ensures]
+        own_fuel = [False] * len(fn.ensures)
+        vacuous = "vacuous_require" if state is None else None
         if state is not None:
             self.entry = self.root_entry = self.entry.replace(facts=state.facts, age=0, fbounds=state.fbounds)
             for end in self.block(fn.body, state):
                 self.exits.append((end, "return", None))
+            if not self.exits:
+                vacuous = "unreachable_return"
             for end, how, value in self.exits:
                 if how != "return":
                     raise GiveUp("a loop was left in a way that is not followed")
@@ -257,11 +271,16 @@ class _Walk(LoopProofs):
                 self._active_reds = tuple(v for k, v in end.env.items() if isinstance(k, tuple) and k[0] == "_red")
                 try:
                     for i, clause in enumerate(fn.ensures):
-                        own[i] += self.doubts(clause, end) if len(own[i]) < DOUBTS else ()
+                        if len(own[i]) < DOUBTS:
+                            self.fuel_hit = False
+                            own[i] += self.doubts(clause, end)
+                            own_fuel[i] = own_fuel[i] or self.fuel_hit
                 finally:
                     self._active_reds = ()
-        return ([Promise(c.span.line, text, not doubts) for c, text, doubts in zip(fn.ensures, tf.ensures, own)],
-                {key: Promise(line, text, not doubts) for key, (line, text, doubts) in self.calls.items()})
+        return ([Promise(c.span.line, text, not doubts, (vacuous or "proven") if not doubts else ("fuel_exhausted" if hit else "not_proven"))
+                 for c, text, doubts, hit in zip(fn.ensures, tf.ensures, own, own_fuel)],
+                {key: Promise(line, text, not doubts, "proven" if not doubts else ("fuel_exhausted" if self.call_fuel.get(key) else "not_proven"))
+                 for key, (line, text, doubts) in self.calls.items()})
 
     def where_in_doubt(self, tries):
         """What the unknowns may be where something was not shown, a few answers for each such place. It may still hold there."""
@@ -399,6 +418,7 @@ class _Walk(LoopProofs):
         except GiveUp:
             if self.fuel.left < 0:
                 raise
+            self.fuel_hit = True
             return False  # nobody knows
 
     def proven(self, state, formula, wide=False) -> bool:
@@ -1205,7 +1225,10 @@ class _Walk(LoopProofs):
         try:
             meets = True
             for i, clause in enumerate(callee.ast.requires):
+                self.fuel_hit = False
                 doubts = self.doubts(clause, before)
+                if self.fuel_hit:
+                    self.call_fuel[(e.node_id, i)] = True
                 meets = meets and not doubts
                 self.met((e.node_id, i), (e.span.line, f"{callee.ast.name}: require {callee.requires[i]}", doubts))
         finally:
