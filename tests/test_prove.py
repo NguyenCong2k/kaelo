@@ -1259,6 +1259,204 @@ fn gpu_sin(a: [float], mut out: [float])
             self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
         self.assertTrue(found.get("blur_f_bug"))
 
+    def test_float_reduction_bounds_and_nan_assign_safety(self):
+        """Higham IEEE 754 float reduction error bounds, fbounds preservation, 2D int dims, and NaN assign safety."""
+        import struct
+        from tools import floats as fl
+
+        good = self.promises("""
+fn clamp01(x: float) -> float
+  ensure result >= 0.0 and result <= 1.0 and result.is_finite()
+{ x.max(0.0).min(1.0) }
+fn fbounds_across_assign_and_call(x: float) -> float
+  require x.is_finite()
+  ensure result >= 0.0 and result <= 2.0 and result.is_finite()
+{
+  var k = 0
+  k = 1
+  let z = x - x
+  z + clamp01(x) + clamp01(x)
+}
+fn seq_sum(a: [float]) -> float {
+  var s = 0.0
+  for i in 0..a.len { s += a[i] }
+  s
+}
+fn par_sum_f64_ok(a: [float]) -> float
+  require a.len <= 1000
+  require forall x in a: x >= -10.0 and x <= 10.0
+  ensure (result - seq_sum(a)).abs() <= 0.000001
+{
+  var s = 0.0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+fn seq_dot(a: [float], b: [float]) -> float {
+  var s = 0.0
+  for i in 0..a.len { s += a[i] * b[i] }
+  s
+}
+fn par_dot_f64_ok(a: [float], b: [float]) -> float
+  require a.len == b.len and a.len <= 1000
+  require forall x in a: x >= -10.0 and x <= 10.0
+  require forall y in b: y >= -10.0 and y <= 10.0
+  ensure (result - seq_dot(a, b)).abs() <= 0.000001
+{
+  var s = 0.0
+  parallel for i in 0..a.len { s += a[i] * b[i] }
+  s
+}
+fn seq_sum_f32(a: [f32]) -> f32 {
+  var s: f32 = 0.0
+  for i in 0..a.len { s += a[i] }
+  s
+}
+fn par_sum_f32_ok(a: [f32]) -> f32
+  require a.len <= 100
+  require forall x in a: x >= -1.0 and x <= 1.0
+  ensure (result - seq_sum_f32(a)).abs() <= 0.002
+{
+  var s: f32 = 0.0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+fn seq_max(a: [float]) -> float {
+  var m = 0.0
+  for i in 0..a.len { m = m.max(a[i]) }
+  m
+}
+fn par_max_f64_ok(a: [float]) -> float
+  ensure result == seq_max(a)
+{
+  var m = 0.0
+  parallel for i in 0..a.len { m = m.max(a[i]) }
+  m
+}
+fn ref_2d_i64(a: [int], rows: int, cols: int) -> [int] {
+  var out = [0; a.len]
+  for r in 0..rows {
+    for c in 0..cols { out[r * cols + c] = a[r * cols + c] + 1 }
+  }
+  out
+}
+fn loop_2d_i64_ok(a: [int], mut out: [int], rows: int, cols: int)
+  require rows >= 0 and cols >= 0 and rows <= 8 and cols <= 8
+  require a.len == rows * cols and out.len == rows * cols
+  ensure out == ref_2d_i64(a, rows, cols)
+{
+  parallel for r in 0..rows {
+    for c in 0..cols { out[r * cols + c] = a[r * cols + c] + 1 }
+  }
+}
+""")
+        for name in ("fbounds_across_assign_and_call", "par_sum_f64_ok", "par_dot_f64_ok",
+                     "par_sum_f32_ok", "par_max_f64_ok", "loop_2d_i64_ok"):
+            self.assertEqual([True], [p.proven for p in good[name][0]], name)
+
+        bad = self.promises("""
+fn nan_array_assign_no_false() -> bool
+  ensure false
+{
+  let nan = (-1.0).sqrt()
+  var a: [float; 2] = [nan; 2]
+  var b: [float; 2] = [nan; 2]
+  a[0] = 1.0
+  b[1] = 1.0
+  true
+}
+fn seq_sum(a: [float]) -> float {
+  var s = 0.0
+  for i in 0..a.len { s += a[i] }
+  s
+}
+fn seq_sum_f32(a: [f32]) -> f32 {
+  var s: f32 = 0.0
+  for i in 0..a.len { s += a[i] }
+  s
+}
+fn par_sum_f32_too_tight(a: [f32]) -> f32
+  require a.len <= 100
+  require forall x in a: x >= -1.0 and x <= 1.0
+  ensure (result - seq_sum_f32(a)).abs() <= 0.000001
+{
+  var s: f32 = 0.0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+fn par_sum_unbounded_len(a: [float]) -> float
+  require forall x in a: x >= -10.0 and x <= 10.0
+  ensure (result - seq_sum(a)).abs() <= 0.000001
+{
+  var s = 0.0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+fn par_sum_overflow_risk(a: [float]) -> float
+  require a.len <= 1000
+  require forall x in a: x >= -1.0e307 and x <= 1.0e307
+  ensure (result - seq_sum(a)).abs() <= 0.000001
+{
+  var s = 0.0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+fn par_sum_exact_eq_bad(a: [float]) -> float
+  require a.len <= 1000
+  require forall x in a: x >= -10.0 and x <= 10.0
+  ensure result == seq_sum(a)
+{
+  var s = 0.0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+fn par_sum_nan_possible(a: [float]) -> float
+  require a.len <= 1000
+  ensure (result - seq_sum(a)).abs() <= 0.000001
+{
+  var s = 0.0
+  parallel for i in 0..a.len { s += a[i] }
+  s
+}
+""")
+        for name in ("nan_array_assign_no_false", "par_sum_f32_too_tight", "par_sum_unbounded_len",
+                     "par_sum_overflow_risk", "par_sum_exact_eq_bad", "par_sum_nan_possible"):
+            self.assertEqual([False], [p.proven for p in bad[name][0]], name)
+
+        # Numerical verification of Higham bound across cancellation-heavy summation orders in f32 and f64
+        def f32(x):
+            return struct.unpack("<f", struct.pack("<f", x))[0]
+
+        def add_t(x, y, typ):
+            return f32(x + y) if typ == "f32" else (x + y)
+
+        rnd = random.Random(2002)
+        for typ in ("f32", "f64"):
+            for _ in range(100):
+                n = rnd.randint(1, 64)
+                m = rnd.choice((1.0, 10.0, 1000.0))
+                init = f32(rnd.uniform(-m, m)) if typ == "f32" else rnd.uniform(-m, m)
+                xs = [f32(rnd.uniform(-m, m)) if typ == "f32" else rnd.uniform(-m, m) for _ in range(n)]
+                eps, val_b = fl.sum_error_bound(typ, n, abs(init), m)
+                seq = init
+                for v in xs:
+                    seq = add_t(seq, v, typ)
+                # Chunked parallel-like order with 4 chunks
+                chunks = []
+                step = max(1, (n + 3) // 4)
+                for k in range(0, n, step):
+                    c = 0.0
+                    for v in xs[k:k + step]:
+                        c = add_t(c, v, typ)
+                    chunks.append(c)
+                tot = 0.0
+                for c in chunks:
+                    tot = add_t(tot, c, typ)
+                par = add_t(init, tot, typ)
+                diff = abs(f32(par - seq) if typ == "f32" else (par - seq))
+                self.assertLessEqual(abs(seq), val_b)
+                self.assertLessEqual(abs(par), val_b)
+                self.assertLessEqual(diff, eps, (typ, n, m, seq, par, diff, eps))
+
     def test_float_arithmetic_soundness(self):
         """tools/floats.py bounds every IEEE 754 f32/f64 corner case (NaN, -0.0, +/-inf, subnormals, max)."""
         import math

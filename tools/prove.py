@@ -210,6 +210,7 @@ class _Walk:
         self._red_target = None  # (acc_decl, op, red_key, hit_key) during pointwise reduction evaluation
         self._active_reds = ()  # reduction summaries executed along the current path before checking `ensure`
         self.f_preds: dict[tuple, tuple] = {}  # bool formula -> ("cmp", op, a, b) or ("pred", kind, a) for IEEE 754 float tracking
+        self.f_diff: dict[tuple[tuple, tuple], float] = {}  # (expr_a, expr_b) -> certified |a - b| <= eps from Higham's theorem
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
@@ -624,7 +625,11 @@ class _Walk:
 
     def compute(self, op, a, b, typ, state):
         if typ in FLOAT_TYPES and isinstance(a, FVal) and isinstance(b, FVal):
-            return [(state, fl.binary(op, self._narrow_f(a, state), self._narrow_f(b, state)))]
+            fa, fb = self._narrow_f(a, state), self._narrow_f(b, state)
+            res = fl.binary(op, fa, fb)
+            if op == "-" and (eps := self.f_diff.get((fa.expr, fb.expr))) is not None:
+                res = fl.meet(res, FVal(typ, res.expr, -eps, eps, False))
+            return [(state, res)]
         if not (typ in INT_TYPES and _is_number(a) and _is_number(b)):
             return [(state, self.fresh(typ))]
         facts, r = [], None
@@ -1038,7 +1043,7 @@ class _Walk:
                     rest += [no] if no else []
                     if yes is None:
                         continue
-                    yes = State({**yes.env, **env}, yes.facts, yes.age)
+                    yes = State({**yes.env, **env}, yes.facts, yes.age, yes.fbounds)
                     for w, guard in [(yes, TRUE)] if arm.pattern.guard is None else self.eval(arm.pattern.guard, yes):
                         run, other = self.split(w, guard)
                         rest += [other] if other else []
@@ -1127,7 +1132,7 @@ class _Walk:
         self.tf, self.entry, self.exits, self.inside, self._in_computed = callee, before, [], (*self.inside, name), True
         try:
             self.block(callee.ast.body, before)
-            return None if any(end.age != before.age for end, _, _ in self.exits) else [(end.facts, value) for end, _, value in self.exits]
+            return None if any(end.age != before.age for end, _, _ in self.exits) else [(end.facts, end.fbounds, value) for end, _, value in self.exits]
         except GiveUp:
             return None
         finally:
@@ -1169,10 +1174,10 @@ class _Walk:
             raise Stops(state.facts)
         ways = self.computed(name, callee, before) if self.contract else None
         if ways is not None:
-            return [(State(state.env, facts, state.age, state.fbounds), value) for facts, value in ways]
+            return [(State(state.env, facts, state.age, fb), value) for facts, fb, value in ways]
         ways = None if self.contract else self.helper(name, callee, before)
         if ways is not None:
-            return [(State(state.env, facts, state.age, state.fbounds), value) for facts, value in ways]
+            return [(State(state.env, facts, state.age, fb), value) for facts, fb, value in ways]
         self.may_stop(state)
         after = state
         for p, a in zip(params, args):
@@ -1190,7 +1195,7 @@ class _Walk:
                         env[p.node_id] = self.read(after, decl, path)
             if result is not None:
                 env[callee.result_decl_id] = result
-            there = State(env, after.facts, after.age)
+            there = State(env, after.facts, after.age, after.fbounds)
             self.tf, self.entry = callee, before
             try:
                 for clause in callee.ast.ensures:
@@ -1199,7 +1204,7 @@ class _Walk:
                 self.tf, self.entry = kept
             if there is None:
                 return [(after, result)] if self.contract else []
-            after = State(after.env, there.facts, after.age)
+            after = State(after.env, there.facts, after.age, there.fbounds)
         return [(after, result)]
 
     def builtin(self, e, kind, args, state):
@@ -1265,7 +1270,7 @@ class _Walk:
             now, was = self.fresh(typ), self.element(old, typ, state.age)
             parts["at", state.age] = now
             parts["seen", state.age] = {**self.seen(old, state.age), size: (values[1], ())}
-            if not isinstance(now, Obj):
+            if _alike(now, was):
                 facts = [self.if_at(size, now, values[1]), either(eq(self.at, size), self.compared("==", now, was))]
         elif kind == "vec_clear":
             n = number(0)
@@ -1656,6 +1661,9 @@ class _Walk:
         a1, rows, a2, cols = quad
         if a1 != number(0) or a2 != number(0) or not _is_number(rows) or not _is_number(cols):
             return None
+        idx_typ = self.type_of(inner.iterable.end)
+        if idx_typ not in INT_TYPES:
+            idx_typ = "usize"
         if not cols[0]:
             if cols[1] <= 0:
                 return None
@@ -1665,7 +1673,10 @@ class _Walk:
                 return None
             prod = times(cols, rows[1])
         else:
-            prod = self.the("*", *sorted((rows, cols)), "usize")
+            pair = sorted((rows, cols))
+            prod = next((v for (op_k, x_k, y_k, _), v in self.known.items() if op_k == "*" and [x_k, y_k] == pair), None)
+            if prod is None:
+                prod = self.the("*", *pair, idx_typ)
         base = ends[0][0]
         if not self.proven(base, eq(self.length(dst_obj), prod)):
             return None
@@ -1680,15 +1691,15 @@ class _Walk:
         if inside is not None:
             if not cols[0]:
                 c_val = cols[1]
-                qi = self.the("/", self.at, number(c_val), "usize")
+                qi = self.the("/", self.at, number(c_val), idx_typ)
                 rj = plus(self.at, times(qi, c_val), -1)
                 seed = inside.add(le(number(0), qi), lt(qi, rows), le(number(0), rj), lt(rj, number(c_val)))
             else:
                 if not self.proven(inside, both(lt(number(0), rows), lt(number(0), cols))):
                     return None
-                qi = self.the("/", self.at, cols, "usize")
-                rj = self.the("%", self.at, cols, "usize")
-                qi_cols = self.the("*", *sorted((qi, cols)), "usize")
+                qi = self.the("/", self.at, cols, idx_typ)
+                rj = self.the("%", self.at, cols, idx_typ)
+                qi_cols = self.the("*", *sorted((qi, cols)), idx_typ)
                 seed = inside.add(le(number(0), qi), lt(qi, rows), le(number(0), rj), lt(rj, cols), eq(plus(qi_cols, rj), self.at))
             if seed is not None:
                 pw_key = ("_pw2d", s.node_id)
@@ -1749,10 +1760,140 @@ class _Walk:
                 break
         return False
 
+    def _run_reduce_float(self, body, start_expr, end_expr, loop_decl: int, acc_decl: int, target_decl: int, op: str, red_id: int, state):
+        """Soundness-checked IEEE 754 float reduction summarizer:
+        - `max`/`min` with finite `init`: exact equivalence across sequential and parallel orders.
+        - `+` with finite `init`, bounded `0..b <= n_max`, and finite `|v_i| <= m_elem`:
+          Higham (2002, Thm 4.2) certified difference bound `|par_sum - seq_sum| <= eps`."""
+        init = self._narrow_f(state.env.get(acc_decl), state)
+        typ = self.tf.decl_types.get(acc_decl, "")
+        if not isinstance(init, FVal) or typ not in FLOAT_TYPES or not init.is_finite:
+            return None
+        ends = self.eval_all((start_expr, end_expr), state)
+        if (ab := self._only_certain(ends, state)) is None:
+            return None
+        a, b = ab
+        if a != number(0) or not _is_number(b):
+            return None
+        base = ends[0][0]
+        inside, _outside = self.split(base, both(le(number(0), self.at), lt(self.at, b)))
+        red_key, hit_key = ("_rv", red_id), ("_rh", red_id)
+        if self.contract and self._active_reds:
+            for r1 in self._active_reds:
+                if r1[0] != "float":
+                    continue
+                _, res1, op1, typ1, init1, b1, age1, ran1, n_max1, m_init1, m_elem1 = r1
+                if op1 != op or typ1 != typ or base.age != age1:
+                    continue
+                if fl.compare("==", init1, init) is not True or not self.proven(base, eq(b1, b)):
+                    continue
+                if inside is not None and not ran1:
+                    continue
+                ok = True
+                if inside is not None:
+                    kept_red = self._red_target
+                    self._red_target = (target_decl, op, typ, red_key, hit_key)
+                    try:
+                        for f1, fb1, val1, hit1 in ran1:
+                            merged_fb = {**(base.fbounds or {}), **(fb1 or {})} or None
+                            start2 = State(base.env, base.facts, base.age, merged_fb).add(*f1)
+                            if start2 is None:
+                                continue
+                            seed2 = start2.put(loop_decl, self.at).put(red_key, None).put(hit_key, FALSE)
+                            ran2 = self.block(body, seed2)
+                            if not ran2 and self.possible(start2):
+                                ok = False
+                                break
+                            for st2 in ran2:
+                                h2 = st2.env[hit_key]
+                                if h2 == "multi" or not self.proven(st2, self.compared("==", hit1, h2)):
+                                    ok = False
+                                    break
+                                if hit1 != FALSE:
+                                    v2 = st2.env.get(red_key)
+                                    if not isinstance(v2, FVal) or not isinstance(val1, FVal):
+                                        ok = False
+                                        break
+                                    v2 = self._narrow_f(v2, st2)
+                                    if op == "+":
+                                        if not (val1.is_finite and v2.is_finite and (val1.expr == v2.expr or fl.compare("==", val1, v2) is True)):
+                                            ok = False
+                                            break
+                                    else:
+                                        if not (val1.expr == v2.expr or (not val1.may_nan and not v2.may_nan and fl.compare("==", val1, v2) is True)):
+                                            ok = False
+                                            break
+                            if not ok:
+                                break
+                    finally:
+                        self._red_target = kept_red
+                if ok:
+                    if op in ("max", "min"):
+                        return [base.put(acc_decl, res1)]
+                    cert = fl.sum_error_bound(typ, n_max1, m_init1, m_elem1)
+                    if cert is not None:
+                        eps, val_bound = cert
+                        res2 = FVal(typ, ("atom", next(self.numbers)), -val_bound, val_bound, False)
+                        self.f_diff[(res1.expr, res2.expr)] = eps
+                        self.f_diff[(res2.expr, res1.expr)] = eps
+                        return [base.put(acc_decl, res2)]
+            return None
+        ran: list[State] = []
+        if inside is not None:
+            kept_red, kept_calls = self._red_target, dict(self.calls)
+            self._red_target = (target_decl, op, typ, red_key, hit_key)
+            seed = inside.put(loop_decl, self.at).put(red_key, None).put(hit_key, FALSE)
+            try:
+                ran = self.block(body, seed)
+            finally:
+                self._red_target = kept_red
+            if any(st.env.get(hit_key) == "multi" for st in ran):
+                self.calls = kept_calls
+                return None
+        if inside is not None and not ran:
+            base = base.add(le(b, number(0)))
+            if base is None:
+                return []
+        base_len = len(base.facts)
+        ran_specs = tuple((
+            tuple(f for f in st.facts[base_len:] if f[0] != "wide"),
+            st.fbounds,
+            self._narrow_f(st.env[red_key], st) if isinstance(st.env.get(red_key), FVal) else None,
+            st.env[hit_key],
+        ) for st in ran)
+        m_init = max(abs(init.lo), abs(init.hi))
+        n_max = -1
+        m_elem = 0.0
+        if op == "+":
+            _, n_max_opt = self._sum_bounds(b, base)
+            if n_max_opt is None or n_max_opt < 0:
+                return None
+            n_max = n_max_opt
+            for _, _, v, h in ran_specs:
+                if h != FALSE:
+                    if not isinstance(v, FVal) or not v.is_finite:
+                        return None
+                    m_elem = max(m_elem, abs(v.lo), abs(v.hi))
+            cert = fl.sum_error_bound(typ, n_max, m_init, m_elem)
+            if cert is None:
+                return None
+            _, val_bound = cert
+            res = FVal(typ, ("atom", next(self.numbers)), -val_bound, val_bound, False)
+        else:
+            vals = [init] + [v for _, _, v, h in ran_specs if h != FALSE and isinstance(v, FVal) and not v.must_nan]
+            lo_r = init.lo if op == "max" else min(v.lo for v in vals)
+            hi_r = init.hi if op == "min" else max(v.hi for v in vals)
+            res = FVal(typ, ("atom", next(self.numbers)), lo_r, hi_r, False)
+        after = base.put(acc_decl, res)
+        after = after.put(("_red", red_id), ("float", res, op, typ, init, b, base.age, ran_specs, n_max, m_init, m_elem))
+        return [after]
+
     def _run_reduce(self, body, start_expr, end_expr, loop_decl: int, acc_decl: int, target_decl: int, op: str, red_id: int, state):
         """Core soundness-checked reduction summarizer shared by `for` and lowered `parallel for` reductions."""
         init = state.env.get(acc_decl)
         typ = self.tf.decl_types.get(acc_decl, "")
+        if isinstance(init, FVal) and typ in FLOAT_TYPES:
+            return self._run_reduce_float(body, start_expr, end_expr, loop_decl, acc_decl, target_decl, op, red_id, state)
         if not _is_number(init) or typ not in INT_TYPES:
             return None
         ends = self.eval_all((start_expr, end_expr), state)
@@ -1786,6 +1927,8 @@ class _Walk:
         matched_res = None
         if self.contract and self._active_reds:
             for r1 in self._active_reds:
+                if r1[0] == "float":
+                    continue
                 res1, op1, typ1, init1, b1, age1, ran1 = r1
                 if op1 != op or typ1 != typ or base.age != age1:
                     continue
@@ -1799,7 +1942,7 @@ class _Walk:
                     self._red_target = (target_decl, op, typ, red_key, hit_key)
                     try:
                         for f1, val1, hit1 in ran1:
-                            start2 = State(base.env, base.facts, base.age).add(*f1)
+                            start2 = State(base.env, base.facts, base.age, base.fbounds).add(*f1)
                             if start2 is None:
                                 continue
                             seed2 = start2.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, TRUE if op == "+" else FALSE)
@@ -1953,9 +2096,19 @@ class _Walk:
             acc_decl, op, acc_typ, red_key, hit_key = self._red_target
             if op == "+" and isinstance(s, CompoundAssignStmt) and s.op in ("+", "+%") and isinstance(s.target, Var) \
                     and self.tf.resolved.get(s.target.node_id) == acc_decl:
-                val_expr = s.value.expr if s.op == "+%" and isinstance(s.value, Cast) else s.value
+                val_expr = s.value.expr if (
+                    s.op == "+%" and isinstance(s.value, Cast) and acc_typ in INT_TYPES
+                    and self.type_of(s.value.expr) == acc_typ and s.value.type in INT_TYPES
+                    and int_bits(s.value.type) > int_bits(acc_typ)
+                ) else s.value
                 out = []
                 for st, v in self.eval(val_expr, state):
+                    if acc_typ in FLOAT_TYPES:
+                        if st.env[hit_key] == TRUE:
+                            out.append(st.put(hit_key, "multi"))
+                        else:
+                            out.append(st.put(red_key, v).put(hit_key, TRUE))
+                        continue
                     cur = st.env[red_key]
                     for st2, added in self.compute("+", cur, v, acc_typ, st):
                         out.append(st2.put(red_key, added))
@@ -1980,9 +2133,9 @@ class _Walk:
         for st, values in self.eval_all((*at, s.value) if step else (s.value, *at), state):
             v = values.pop() if step else values.pop(0)
             if not inside:
-                olds = self.eval(target, State(state.env, st.facts, state.age)) if step else [(st, None)]
+                olds = self.eval(target, State(state.env, st.facts, state.age, st.fbounds)) if step else [(st, None)]
                 for known, old in olds:
-                    known = State(st.env, known.facts, st.age)
+                    known = State(st.env, known.facts, st.age, known.fbounds)
                     out += [self.write(w, decl, path, r) for w, r in (self.compute(s.op, old, v, self.type_of(target), known) if step else [(known, v)])]
                 continue
             obj, i = values
@@ -2000,11 +2153,12 @@ class _Walk:
                 now = self.read(st, decl, path)
                 new = self.changed(st, target).add(le(number(0), i), lt(i, self.length(obj)))
                 there = new and self.read(new, decl, path)
-                if new and isinstance(there, Obj) and there.typ == obj.typ and isinstance(now, Obj) and not isinstance(v, Obj):
+                if new and isinstance(there, Obj) and there.typ == obj.typ and isinstance(now, Obj):
                     was, new_one = self.element(now, typ, st.age), self.element(there, typ, new.age)
-                    new = new.add(self.if_at(i, new_one, v), either(eq(self.at, i), self.compared("==", new_one, was)))
-                    if new:
-                        new = self.still_there(new, now, there, i, v, typ, st.age)
+                    if _alike(new_one, was):
+                        new = new.add(self.if_at(i, new_one, v), either(eq(self.at, i), self.compared("==", new_one, was)))
+                        if new:
+                            new = self.still_there(new, now, there, i, v, typ, st.age)
                 if new is not None:
                     out.append(new)
         return out

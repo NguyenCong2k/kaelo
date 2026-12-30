@@ -14,6 +14,7 @@ import struct
 F32_MAX = struct.unpack("<f", struct.pack("<f", 3.4028234663852886e+38))[0]
 F64_MAX = 1.7976931348623157e+308
 _MAX = {"f32": F32_MAX, "f64": F64_MAX}
+_UNIT_ROUNDOFF = {"f32": Fraction(1, 1 << 24), "f64": Fraction(1, 1 << 53)}
 _INF = math.inf
 
 
@@ -347,6 +348,38 @@ def _sqrt_up(x: float, typ: str) -> float:
         r = _to_f32(r)
         return _next_f32(r, _INF) if Fraction(r) * Fraction(r) < Fraction(x) else r
     return math.nextafter(r, _INF) if Fraction(r) * Fraction(r) < Fraction(x) else r
+
+
+def sum_error_bound(typ: str, n_max: int, m_init: float, m_elem: float) -> tuple[float, float] | None:
+    """Exact Higham (2002, Thm 4.2) IEEE 754 error bound between ANY two summation orders
+    of `init` plus up to `n_max` finite terms bounded by `|v_i| <= m_elem`.
+
+    Because IEEE 754 addition/subtraction never suffers subnormal underflow error,
+    if `n_max * u < 1/2` and `2 * A * (1 + gamma) <= F_MAX` (no overflow in either sum
+    or their difference), then for any two parenthesizations `s1, s2`:
+        |fl(s1 - s2)| <= round_up(2 * gamma * A * (1 + u))
+    where `gamma = (n_max * u) / (1 - n_max * u)` and `A = m_init + n_max * m_elem`.
+    Returns `(eps_bound, sum_mag_bound)` rounded up in `typ`, or `None` if uncertified.
+    """
+    if n_max < 0 or not (math.isfinite(m_init) and math.isfinite(m_elem)) or m_init < 0.0 or m_elem < 0.0:
+        return None
+    if n_max == 0:
+        return 0.0, m_init
+    u = _UNIT_ROUNDOFF[typ]
+    nu = n_max * u
+    if nu >= Fraction(1, 2):
+        return None
+    gamma = nu / (1 - nu)
+    total_abs = Fraction(m_init) + n_max * Fraction(m_elem)
+    s_max = total_abs * (1 + gamma)
+    if 2 * s_max > Fraction(_MAX[typ]):
+        return None
+    delta = 2 * gamma * total_abs * (1 + u)
+    eps = _round_up(delta, typ)
+    val_bound = _round_up(s_max, typ)
+    if not (math.isfinite(eps) and math.isfinite(val_bound)):
+        return None
+    return eps, val_bound
 
 
 def test_pred(kind: str, a: FVal) -> bool | None:
