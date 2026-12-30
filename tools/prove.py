@@ -15,7 +15,7 @@ every number; so a `forall` that is counted on may stand only where `each_alike`
 """
 from __future__ import annotations
 
-from core.layout import INT_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES
 from collections import namedtuple
 from itertools import count, islice
 
@@ -28,6 +28,8 @@ from core.tree import (
 from core.types import args_of, is_a, list_elem, slice_elem, vec_elem
 from sema.common import int_bits, int_range
 from sema.owners.places import owner, steps
+from tools import floats as fl
+from tools.floats import FVal
 from tools.linear import FALSE, TRUE, Fuel, GiveUp, atom, both, either, eq, impossible, le, lt, negated, number, plus, solutions, times
 
 STEPS = 1_000_000  # for one function
@@ -81,18 +83,21 @@ class Obj:
 
 class State:
     """What the variables hold on one way through the function, and what is true on it."""
-    __slots__ = ("env", "facts", "age")
+    __slots__ = ("env", "facts", "age", "fbounds")
 
-    def __init__(self, env, facts=(), age=0):
-        self.env, self.facts, self.age = env, facts, age  # age: how often somebody wrote through a slice
+    def __init__(self, env, facts=(), age=0, fbounds=None):
+        self.env, self.facts, self.age, self.fbounds = env, facts, age, fbounds  # age: how often somebody wrote through a slice
 
     def put(self, decl, value):
-        return State({**self.env, decl: value}, self.facts, self.age)
+        return State({**self.env, decl: value}, self.facts, self.age, self.fbounds)
 
     def add(self, *formulas):
         """None when that cannot be true."""
         more = both(*formulas)
-        return None if more == FALSE else self if more == TRUE else State(self.env, (*self.facts, more), self.age)
+        return None if more == FALSE else self if more == TRUE else State(self.env, (*self.facts, more), self.age, self.fbounds)
+
+    def with_fbounds(self, updates: dict):
+        return State(self.env, self.facts, self.age, {**(self.fbounds or {}), **updates})
 
 
 class Bodiless(Exception):
@@ -204,6 +209,7 @@ class _Walk:
         self._pw_target = None  # (dst_decl, loop_decl, pw_key) during pointwise map evaluation
         self._red_target = None  # (acc_decl, op, red_key, hit_key) during pointwise reduction evaluation
         self._active_reds = ()  # reduction summaries executed along the current path before checking `ensure`
+        self.f_preds: dict[tuple, tuple] = {}  # bool formula -> ("cmp", op, a, b) or ("pred", kind, a) for IEEE 754 float tracking
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
@@ -226,7 +232,7 @@ class _Walk:
                         self.each.append((self._guard_of(end, state), obj, part))
         self.own = own = [[] for _ in fn.ensures]
         if state is not None:
-            self.entry = State(self.entry.env, state.facts)
+            self.entry = State(self.entry.env, state.facts, 0, state.fbounds)
             for end in self.block(fn.body, state):
                 self.exits.append((end, "return", None))
             for end, how, value in self.exits:
@@ -259,9 +265,61 @@ class _Walk:
     def fresh(self, typ):
         if typ in INT_TYPES:
             return self.unknown(typ)
+        if typ in FLOAT_TYPES:
+            return fl.unknown(typ, next(self.numbers))
         if typ == "bool":
             return self.some_bool()
         return Obj(typ)
+
+    def _narrow_f(self, v: FVal, state: State | None) -> FVal:
+        if state is not None and state.fbounds and v.expr in state.fbounds:
+            return fl.meet(v, state.fbounds[v.expr])
+        return v
+
+    def _apply_f(self, state: State, formula) -> State | None:
+        if formula[0] == "and":
+            for part in formula[1]:
+                state = self._apply_f(state, part)
+                if state is None:
+                    return None
+            return state
+        if (info := self.f_preds.get(formula)) is not None:
+            truth = True
+        elif (info := self.f_preds.get(negated(formula))) is not None:
+            truth = False
+        else:
+            return state
+        if info[0] == "pred":
+            _, kind, a = info
+            a2 = fl.refine_pred(kind, self._narrow_f(a, state), truth)
+            return None if a2 is None else state.with_fbounds({a2.expr: a2})
+        _, op, a, b = info
+        res = fl.refine_compare(op, self._narrow_f(a, state), self._narrow_f(b, state), truth)
+        if res is None:
+            return None
+        return state.with_fbounds({res[0].expr: res[0], res[1].expr: res[1]})
+
+    def _refine_add(self, state: State, formula) -> State | None:
+        s = state.add(formula)
+        return None if s is None else self._apply_f(s, formula)
+
+    def _f_compare(self, op: str, a: FVal, b: FVal, state: State | None):
+        a, b = self._narrow_f(a, state), self._narrow_f(b, state)
+        dec = fl.compare(op, a, b)
+        if dec is not None:
+            return TRUE if dec else FALSE
+        fb = self.some_bool()
+        self.f_preds[fb] = ("cmp", op, a, b)
+        return fb
+
+    def _f_pred(self, kind: str, a: FVal, state: State | None):
+        a = self._narrow_f(a, state)
+        dec = fl.test_pred(kind, a)
+        if dec is not None:
+            return TRUE if dec else FALSE
+        fb = self.some_bool()
+        self.f_preds[fb] = ("pred", kind, a)
+        return fb
 
     def some_bool(self):
         a = next(self.numbers)
@@ -327,7 +385,11 @@ class _Walk:
             return False  # nobody knows
 
     def proven(self, state, formula, wide=False) -> bool:
-        return formula == TRUE or self.contradiction((*state.facts, negated(formula)), wide)
+        if formula == TRUE:
+            return True
+        if self.f_preds and self._apply_f(state, negated(formula)) is None:
+            return True
+        return self.contradiction((*state.facts, negated(formula)), wide)
 
     # ---- contracts ----
     def parts(self, clause):
@@ -359,7 +421,7 @@ class _Walk:
             if each and not (self.of_each(part) and each == 1):
                 continue
             said = self.quietly(part, state)
-            ways = [end for s, f in said for end in [s.add(f)] if end is not None and self.possible(end)]
+            ways = [end for s, f in said for end in [self._refine_add(s, f)] if end is not None and self.possible(end)]
             if said and not ways:
                 return None
             if 0 < len(ways) <= FEW:
@@ -385,7 +447,8 @@ class _Walk:
         elem = list_elem(a.typ)
         x, y = self.element(a, elem, state.age), self.element(b, elem, state.age)
         size = self.length(a)
-        return both(eq(size, self.length(b)), either(lt(self.at, number(0)), le(size, self.at), self.compared("==", x, y)))
+        same = self._f_compare("==", x, y, state) if isinstance(x, FVal) and isinstance(y, FVal) else self.compared("==", x, y)
+        return both(eq(size, self.length(b)), either(lt(self.at, number(0)), le(size, self.at), same))
 
     def quietly(self, e, state, how="trusted"):
         """Contracts do nothing, so what happens in them is no obligation."""
@@ -510,7 +573,7 @@ class _Walk:
         """(the state where it is true, the state where it is not); None for a way that nobody can take"""
         out = []
         for f in (formula, negated(formula)):
-            s = state.add(f)
+            s = self._refine_add(state, f)
             if s is not None and f != TRUE:
                 self.ways += 1
                 if self.ways > WAYS * 20:
@@ -525,6 +588,8 @@ class _Walk:
             return [(state, TRUE if value else FALSE)]
         if isinstance(value, int) and self.type_of(e) in INT_TYPES:
             return [(state, number(value))]
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and self.type_of(e) in FLOAT_TYPES:
+            return [(state, fl.const(float(value), self.type_of(e)))]
         if isinstance(value, str):
             return [(state, Obj(self.type_of(e), {"len": number(len(value.encode()))}))]
         return [(state, self.fresh(self.type_of(e)))]
@@ -535,6 +600,8 @@ class _Walk:
             v = bi["value"]
             return [(state, (TRUE if v else FALSE) if isinstance(v, bool) else number(v))]
         value = state.env.get(self.tf.resolved.get(e.node_id))
+        if isinstance(value, FVal):
+            return [(state, self._narrow_f(value, state))]
         return [(state, self.fresh(self.type_of(e)) if value is None else value)]
 
     def _unary(self, e, state):
@@ -545,6 +612,8 @@ class _Walk:
             elif e.op == "-" and _is_number(v):
                 out += self.compute("-", number(0), v, self.type_of(e), s)
                 continue
+            elif e.op == "-" and isinstance(v, FVal):
+                v = fl.neg(self._narrow_f(v, s))
             else:
                 v = self.fresh(self.type_of(e))
             out.append((s, v))
@@ -554,6 +623,8 @@ class _Walk:
         return [w for s, (a, b) in self.eval_all((e.left, e.right), state) for w in self.compute(e.op, a, b, self.type_of(e), s)]
 
     def compute(self, op, a, b, typ, state):
+        if typ in FLOAT_TYPES and isinstance(a, FVal) and isinstance(b, FVal):
+            return [(state, fl.binary(op, self._narrow_f(a, state), self._narrow_f(b, state)))]
         if not (typ in INT_TYPES and _is_number(a) and _is_number(b)):
             return [(state, self.fresh(typ))]
         facts, r = [], None
@@ -611,11 +682,17 @@ class _Walk:
         return self.known[key]
 
     def _compare(self, e, state):
-        return [(s, self.compared(e.op, a, b)) for s, (a, b) in self.eval_all((e.left, e.right), state)]
+        out = []
+        for s, (a, b) in self.eval_all((e.left, e.right), state):
+            res = self._f_compare(e.op, a, b, s) if isinstance(a, FVal) and isinstance(b, FVal) else self.compared(e.op, a, b)
+            out.append((s, res))
+        return out
 
     def compared(self, op, a, b):
         if _is_number(a) and _is_number(b):
             return COMPARE[op](a, b)
+        if isinstance(a, FVal) and isinstance(b, FVal):
+            return self._f_compare(op, a, b, None)
         if isinstance(a, Obj) and isinstance(b, Obj) and a.typ in TEXT and a.itself() is b.itself() and op in ("==", "!="):
             return TRUE if op == "==" else FALSE
         if _is_bool(a) and _is_bool(b) and op in ("==", "!="):
@@ -634,13 +711,13 @@ class _Walk:
         out = []
         for s, a in self.eval(left, state):
             runs, skips = a if when else negated(a), negated(a) if when else a
-            inner = s.add(runs)
+            inner = self._refine_add(s, runs)
             ways = [] if inner is None else self.eval(right, inner)
             if inner is not None and len(ways) == 1 and ways[0][0] is inner:
                 out.append((s, join(a, ways[0][1])))
                 continue
             out += ways
-            other = s.add(skips)
+            other = self._refine_add(s, skips)
             if other is not None:
                 out.append((other, join(FALSE if when else TRUE, FALSE)))
         return out
@@ -659,6 +736,11 @@ class _Walk:
                 elif to != self.type_of(e.expr) and not self.proven(s, fits, wide=True):
                     r = self.unknown(to)
                     s, v = s.add(either(negated(fits), eq(r, v))), r
+            elif to in FLOAT_TYPES and isinstance(v, FVal):
+                v = fl.cast(self._narrow_f(v, s), to)
+            elif to in FLOAT_TYPES and _is_number(v):
+                lo, hi = self.limits(v)
+                v = fl.from_int_range(lo, hi, to, next(self.numbers))
             else:
                 if to in INT_TYPES:  # a float may be too large, or no number
                     self.may_stop(s)
@@ -783,13 +865,18 @@ class _Walk:
             value, links = seen[i]
             state = state and state.add(*(x for x in links if x not in state.facts))
         else:
+            if isinstance(value, FVal) and i == self.at and ("at", state.age) in obj.parts:
+                value = obj.parts[("at", state.age)]
             others, before = [(j, other) for j, (other, _) in list(seen.items())[-LINKED:]], len(state.facts) if state else 0
             state = self.in_order(state, obj, i, value, others)
             for j, other in others:
                 if state and _alike(value, other):
                     state = state.add(either(lt(i, j), lt(j, i), self.compared("==", value, other)))
             seen[i] = value, state.facts[before:] if state else ()
-        return state and self.is_element(state, obj, i, value, typ), value
+        state = state and self.is_element(state, obj, i, value, typ)
+        if state is not None and isinstance(value, FVal):
+            value = self._narrow_f(value, state)
+        return state, value
 
     def is_element(self, state, obj, i, value, typ):
         """What follows from `value` being the element `i` of the list `obj`."""
@@ -802,24 +889,24 @@ class _Walk:
                 kept = self.contract
                 self.contract = "trusted"
                 try:
-                    base = State(env, state.facts)
+                    base = State(env, state.facts, 0, state.fbounds)
                     bounds = self.eval_all((clause.iterable.start, clause.iterable.end), base)
                     if (of := self._only_certain(bounds, base)) is not None:
                         s = bounds[0][0]
                         there = both(le(of[0], at), (le if clause.iterable.inclusive else lt)(at, of[1]))
                         res = self.for_all(clause, s, at, there)
                         if (true := self._only_certain(res, s)) is not None:
-                            state = State(state.env, res[0][0].facts, state.age).add(true)
+                            state = self._refine_add(State(state.env, res[0][0].facts, state.age, res[0][0].fbounds), true)
                 finally:
                     self.spans, self.contract = known, kept
         for guard, about, clause in self.each:
             if state and self.tf is self.root and about.itself() is obj.itself() and state.age == 0 and (guard == TRUE or self.proven(state, guard)):
                 known, self.each = self.each, []  # the clause may read elements itself
-                then = State({**self.entry.env, clause.node_id: value}, state.facts)  # it was true when the function began
+                then = State({**self.entry.env, clause.node_id: value}, state.facts, 0, state.fbounds)  # it was true when the function began
                 ways = self.quietly(clause.body, then)
                 self.each = known
                 if (true := self._only_certain(ways, then)) is not None:
-                    state = State(state.env, ways[0][0].facts, state.age).add(true)
+                    state = self._refine_add(State(state.env, ways[0][0].facts, state.age, ways[0][0].fbounds), true)
         return state
 
     def if_at(self, i, value, known):
@@ -952,6 +1039,15 @@ class _Walk:
                     if s is None:
                         continue
                     s = s.add(either(both(le(number(0), values[0]), eq(r, values[0])), both(lt(values[0], number(0)), eq(r, times(values[0], -1)))))
+            if isinstance(e, MethodCall) and values and isinstance(values[0], FVal):
+                f0 = self._narrow_f(values[0], s)
+                if e.name in ("is_nan", "is_finite", "is_inf") and len(values) == 1:
+                    r = self._f_pred(e.name, f0, s)
+                elif e.name in ("abs", "sqrt", "sin", "cos", "exp") and len(values) == 1:
+                    on_gpu = any(a.name == "gpu" for a in self.root.ast.attributes) and e.name in ("sin", "cos", "exp")
+                    r = fl.method(e.name, f0, opaque_id=next(self.numbers) if on_gpu else None)
+                elif e.name in ("min", "max") and len(values) == 2 and isinstance(values[1], FVal):
+                    r = fl.method(e.name, f0, self._narrow_f(values[1], s))
             if r is None:
                 r = self.fresh(self.type_of(e))
                 for a in args:
@@ -997,7 +1093,7 @@ class _Walk:
     def user_call(self, e, name, callee, args, values, state):
         self.prover.relied.setdefault(self.name, set()).add(name)
         params = callee.ast.params
-        before = State({p.node_id: v for p, v in zip(params, values)}, state.facts, state.age)
+        before = State({p.node_id: v for p, v in zip(params, values)}, state.facts, state.age, state.fbounds)
         kept = self.tf, self.entry
         self.tf = callee
         try:
@@ -1008,16 +1104,16 @@ class _Walk:
                 self.met((e.node_id, i), (e.span.line, f"{callee.ast.name}: require {callee.requires[i]}", doubts))
         finally:
             self.tf, self.entry = kept
-        if self.contract and name in self.prover.same_lists and len(self.inside) == 1 and all(isinstance(v, Obj) and list_elem(v.typ) in INT_TYPES for v in values):
+        if self.contract and name in self.prover.same_lists and len(self.inside) == 1 and all(isinstance(v, Obj) and list_elem(v.typ) in (*INT_TYPES, *FLOAT_TYPES) for v in values):
             return [(state, self.same_elements(*values, state))]
         if self.contract == "shown" and not meets:
             raise Stops(state.facts)
         ways = self.computed(name, callee, before) if self.contract else None
         if ways is not None:
-            return [(State(state.env, facts, state.age), value) for facts, value in ways]
+            return [(State(state.env, facts, state.age, state.fbounds), value) for facts, value in ways]
         ways = None if self.contract else self.helper(name, callee, before)
         if ways is not None:
-            return [(State(state.env, facts, state.age), value) for facts, value in ways]
+            return [(State(state.env, facts, state.age, state.fbounds), value) for facts, value in ways]
         self.may_stop(state)
         after = state
         for p, a in zip(params, args):
@@ -1204,6 +1300,11 @@ class _Walk:
             return self.loop(s, state)
         raise GiveUp(type(s).__name__)
 
+    def _bind_pw_elem(self, st: State, clean_env: dict, dst_decl: int, dst_obj: Obj, new_dst: Obj, elem: str, val) -> State | None:
+        if isinstance(val, FVal):
+            dst_here = Obj(dst_obj.typ, {"len": self.length(dst_obj), ("at", st.age): self._narrow_f(val, st)})
+            return State({**clean_env, dst_decl: dst_here}, st.facts, st.age, st.fbounds)
+        return State(clean_env, st.facts, st.age, st.fbounds).add(self.compared("==", self.element(new_dst, elem, st.age), val))
     def _always_writes_at(self, stmts, dst_decl: int, loop_decl: int) -> bool:
         """Every path through `stmts` assigns `dst[loop_var] = ...`."""
         for s in reversed(stmts or ()):
@@ -1269,7 +1370,7 @@ class _Walk:
             return None
         dst_obj = state.env.get(dst_decl)
         elem = list_elem(dst_obj.typ) if isinstance(dst_obj, Obj) else None
-        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, "bool"):
+        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, *FLOAT_TYPES, "bool"):
             return None
         ends = self.eval_all((s.iterable.start, s.iterable.end), state)
         if (ab := self._only_certain(ends, state)) is None:
@@ -1299,7 +1400,7 @@ class _Walk:
             for st in ran:
                 val = st.env[pw_key]
                 clean_env = {k: v for k, v in st.env.items() if k not in (pw_key, s.node_id)}
-                bound = State(clean_env, st.facts, st.age).add(self.compared("==", self.element(new_dst, elem, st.age), val))
+                bound = self._bind_pw_elem(st, clean_env, dst_decl, dst_obj, new_dst, elem, val)
                 if bound is not None:
                     out.append(bound)
         return self.few(out)
@@ -1370,7 +1471,7 @@ class _Walk:
             return None
         dst_obj = state.env.get(dst_decl)
         elem = list_elem(dst_obj.typ) if isinstance(dst_obj, Obj) else None
-        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, "bool"):
+        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, *FLOAT_TYPES, "bool"):
             return None
         ends = self.eval_all((s.iterable.start, s.iterable.end), state)
         if (ab := self._only_certain(ends, state)) is None:
@@ -1404,7 +1505,7 @@ class _Walk:
                     for st in ran:
                         val = st.env[target_key]
                         clean_env = {k: v for k, v in st.env.items() if not (isinstance(k, tuple) and len(k) == 2 and k[0] == pw_prefix) and k != s.node_id}
-                        bound = State(clean_env, st.facts, st.age).add(self.compared("==", self.element(new_dst, elem, st.age), val))
+                        bound = self._bind_pw_elem(st, clean_env, dst_decl, dst_obj, new_dst, elem, val)
                         if bound is not None:
                             out.append(bound)
             finally:
@@ -1488,7 +1589,7 @@ class _Walk:
             return None
         dst_obj = state.env.get(dst_decl)
         elem = list_elem(dst_obj.typ) if isinstance(dst_obj, Obj) else None
-        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, "bool"):
+        if not elem or slice_elem(dst_obj.typ) is not None or elem not in (*INT_TYPES, *FLOAT_TYPES, "bool"):
             return None
         ends = self.eval_all((s.iterable.start, s.iterable.end, inner.iterable.start, inner.iterable.end), state)
         if (quad := self._only_certain(ends, state)) is None:
@@ -1544,7 +1645,7 @@ class _Walk:
                 for st in ran:
                     val = st.env[pw_key]
                     clean_env = {k: v for k, v in st.env.items() if k not in (pw_key, s.node_id, inner.node_id)}
-                    bound = State(clean_env, st.facts, st.age).add(self.compared("==", self.element(new_dst, elem, st.age), val))
+                    bound = self._bind_pw_elem(st, clean_env, dst_decl, dst_obj, new_dst, elem, val)
                     if bound is not None:
                         out.append(bound)
         return self.few(out)
@@ -1888,6 +1989,8 @@ class _Walk:
             made = atom(a)
         elif all(map(_is_bool, values)):
             made = self.some_bool()
+        elif all(isinstance(v, FVal) and v.typ == first.typ for v in values):
+            return fl.hull(values, next(self.numbers))
         elif all(isinstance(v, Obj) and v.typ == first.typ for v in values):
             keys = [k for k in first.parts if not (isinstance(k, tuple) and k[0] == "seen") and all(k in v.parts for v in values)]
             return Obj(first.typ, {k: self.either_of([v.parts[k] for v in values], says) for k in keys})

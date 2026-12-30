@@ -10,6 +10,7 @@ from core.layout import INT_TYPES
 from core.types import args_of, is_a, list_elem, split_tuple_types
 from sema.common import int_range
 from tools.autotest import AutoTest, Finding, Struct, Variant, on_deep_stack
+from tools.floats import FVal
 from tools.prove import Obj, Promise, Prover
 
 ANSWERS = 36     # so many inputs for each place that is in doubt
@@ -36,11 +37,11 @@ class _Input:
 
     def certain(self, x) -> bool:
         """Does the answer say something about it?"""
-        return isinstance(x, Obj) or all(a in self.numbers for a, _ in (x if isinstance(x[0], tuple) else x[1])[0])
+        return isinstance(x, (Obj, FVal)) or all(a in self.numbers for a, _ in (x if isinstance(x[0], tuple) else x[1])[0])
 
     def value(self, x, t):
         """The value of type `t` that the prover knows as `x`."""
-        if x is None:
+        if x is None or isinstance(x, FVal):
             return self.values.make(t, 0)
         if t in INT_TYPES:
             low, high = int_range(t)

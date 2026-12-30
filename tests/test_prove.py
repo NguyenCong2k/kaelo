@@ -1145,6 +1145,193 @@ fn main() {}
         self.assertEqual([], wrong)
         self.assertGreaterEqual(len(typed.functions["copy3"].bounds_proven), 2)
 
+    def test_float_interval_and_equivalence(self):
+        """IEEE 754 directed-rounding float intervals and structural float map equivalences prove soundly."""
+        good = self.promises("""
+fn relu(x: float) -> float
+  ensure result >= 0.0
+  ensure not result.is_nan()
+{ if x > 0.0 { x } else { 0.0 } }
+fn clamp01(x: float) -> float
+  ensure result >= 0.0 and result <= 1.0
+  ensure result.is_finite()
+{ x.max(0.0).min(1.0) }
+fn safe_recip(x: float) -> float
+  require x.is_finite()
+  ensure result >= 0.0 and result <= 1.0
+  ensure result.is_finite()
+{ 1.0 / (x * x + 1.0) }
+fn hypot1(x: float) -> float
+  require x >= -1000.0 and x <= 1000.0
+  ensure result >= 1.0
+  ensure result.is_finite()
+{ (x * x + 1.0).sqrt() }
+fn clamp_f32(x: f32) -> f32
+  ensure result >= 0.0 and result <= 1.0
+{ if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else if x.is_nan() { 0.0 } else { x } }
+fn ok_sub(x: float) -> float
+  require x.is_finite()
+  ensure result == 0.0
+{ x - x }
+fn plain_blur_f(a: [float]) -> [float] {
+  var out = [0.0; a.len]
+  for i in 0..a.len {
+    let left = if i > 0 { a[i - 1] } else { 0.0 }
+    out[i] = left * 0.5 + a[i] * 0.5
+  }
+  out
+}
+@gpu
+fn blur_f(a: [float], mut out: [float])
+  require a.len == out.len
+  require forall x in a: x.is_finite()
+  ensure out == plain_blur_f(a)
+{
+  parallel for i in 0..out.len {
+    let left = if i > 0 { a[i - 1] } else { 0.0 }
+    out[i] = left * 0.5 + a[i] * 0.5
+  }
+}
+fn relu_all(a: [float], mut out: [float])
+  require a.len == out.len
+  ensure forall x in out: x >= 0.0
+{
+  parallel for i in 0..out.len { out[i] = if a[i] > 0.0 { a[i] } else { 0.0 } }
+}
+""")
+        for name in ("relu", "clamp01", "safe_recip", "hypot1"):
+            self.assertEqual([True, True], [p.proven for p in good[name][0]], name)
+        for name in ("clamp_f32", "ok_sub", "blur_f", "relu_all"):
+            self.assertEqual([True], [p.proven for p in good[name][0]], name)
+
+        prover, found = self.broken("""
+fn bad_clamp(x: float) -> float
+  ensure result >= 0.0 and result <= 1.0
+{ if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+fn bad_sub(x: float) -> float
+  require not x.is_nan()
+  ensure result == 0.0
+{ x - x }
+fn plain_blur_f(a: [float]) -> [float] {
+  var out = [0.0; a.len]
+  for i in 0..a.len {
+    let left = if i > 0 { a[i - 1] } else { 0.0 }
+    out[i] = left * 0.5 + a[i] * 0.5
+  }
+  out
+}
+@gpu
+fn blur_f_nan(a: [float], mut out: [float])
+  require a.len == out.len
+  ensure out == plain_blur_f(a)
+{
+  parallel for i in 0..out.len {
+    let left = if i > 0 { a[i - 1] } else { 0.0 }
+    out[i] = left * 0.5 + a[i] * 0.5
+  }
+}
+@gpu
+fn blur_f_bug(a: [float], mut out: [float])
+  require a.len == out.len
+  require forall x in a: x.is_finite()
+  ensure out == plain_blur_f(a)
+{
+  parallel for i in 0..out.len {
+    let left = if i > 1 { a[i - 1] } else { 0.0 }
+    out[i] = left * 0.5 + a[i] * 0.5
+  }
+}
+fn plain_sin(a: [float]) -> [float] {
+  var out = [0.0; a.len]
+  for i in 0..a.len { out[i] = a[i].sin() }
+  out
+}
+@gpu
+fn gpu_sin(a: [float], mut out: [float])
+  require a.len == out.len
+  require forall x in a: x.is_finite()
+  ensure out == plain_sin(a)
+{
+  parallel for i in 0..out.len { out[i] = a[i].sin() }
+}
+""")
+        for name in ("bad_clamp", "bad_sub", "blur_f_nan", "blur_f_bug", "gpu_sin"):
+            self.assertEqual([False], [p.proven for p in prover.done[name][0]], name)
+        self.assertTrue(found.get("blur_f_bug"))
+
+    def test_float_arithmetic_soundness(self):
+        """tools/floats.py bounds every IEEE 754 f32/f64 corner case (NaN, -0.0, +/-inf, subnormals, max)."""
+        import math
+        import struct
+        from tools import floats as fl
+
+        def f32(x):
+            if math.isnan(x):
+                return math.nan
+            try:
+                return struct.unpack("<f", struct.pack("<f", x))[0]
+            except OverflowError:
+                return math.inf if x > 0 else -math.inf
+
+        def has(iv, x):
+            return iv.may_nan if math.isnan(x) else (iv.lo <= x <= iv.hi)
+
+        def real_op(op, a, b, typ):
+            if op == "+":
+                r = a + b
+            elif op == "-":
+                r = a - b
+            elif op == "*":
+                r = a * b
+            else:
+                if b == 0.0:
+                    r = math.nan if (a == 0.0 or math.isnan(a)) else math.copysign(math.inf, a) * (1.0 if math.copysign(1.0, b) > 0 else -1.0)
+                else:
+                    r = a / b
+            return f32(r) if typ == "f32" else r
+
+        corners_f64 = [math.nan, -math.inf, -1e308, -3.5, -1.0, -5e-324, -0.0, 0.0, 5e-324, 0.1, 0.2, 0.5, 1.0, 3.5, 1e308, math.inf]
+        corners_f32 = [f32(x) for x in [math.nan, -math.inf, -3.4e38, -3.5, -1.0, -1e-40, -0.0, 0.0, 1e-40, 0.1, 0.2, 0.5, 1.0, 3.5, 3.4e38, math.inf]]
+        rnd = random.Random(754)
+        for typ, pool in (("f64", corners_f64), ("f32", corners_f32)):
+            for _ in range(400):
+                xs, ys = [rnd.choice(pool) for _ in range(3)], [rnd.choice(pool) for _ in range(3)]
+                a, b = fl.hull([fl.const(x, typ) for x in xs], 1), fl.hull([fl.const(y, typ) for y in ys], 2)
+                for op in ("+", "-", "*", "/"):
+                    iv = fl.binary(op, a, b)
+                    for x in xs:
+                        for y in ys:
+                            self.assertTrue(has(iv, real_op(op, x, y, typ)), (typ, op, a, b, x, y, iv))
+                sq, diff = fl.binary("*", a, a), fl.binary("-", a, a)
+                for x in xs:
+                    self.assertTrue(has(sq, real_op("*", x, x, typ)))
+                    self.assertTrue(has(diff, real_op("-", x, x, typ)))
+                for m in ("abs", "sqrt", "sin", "cos", "exp"):
+                    iv = fl.method(m, a)
+                    for x in xs:
+                        if m == "abs":
+                            r = abs(x)
+                        elif m == "sqrt":
+                            r = math.sqrt(x) if x >= 0.0 else math.nan
+                        elif m in ("sin", "cos"):
+                            r = getattr(math, m)(x) if math.isfinite(x) else math.nan
+                        else:
+                            try:
+                                r = math.exp(x)
+                            except OverflowError:
+                                r = math.inf
+                        self.assertTrue(has(iv, f32(r) if typ == "f32" else r), (typ, m, a, x, iv))
+                for op in ("<", "<=", ">", ">=", "==", "!="):
+                    dec = fl.compare(op, a, b)
+                    for x in xs:
+                        for y in ys:
+                            actual = {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "==": x == y, "!=": x != y}[op]
+                            if dec is not None:
+                                self.assertEqual(dec, actual, (typ, op, a, b, x, y))
+                            ref = fl.refine_compare(op, a, b, actual)
+                            self.assertIsNotNone(ref)
+                            self.assertTrue(has(ref[0], x) and has(ref[1], y))
+
     def test_prover_soundness_fuzzer(self):
         """Nothing marked proven by the prover may fail an ensure in the interpreter across seeded random programs."""
         rnd = random.Random(202612)

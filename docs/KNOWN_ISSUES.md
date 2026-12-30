@@ -10,7 +10,7 @@ Read this before you rely on it. What is not here, and does not work, is a bug: 
 ## What `kaelo check` does not prove
 
 - That a function ends. `proven` means: whenever it ends, the promise holds. A loop without end, or a stop because of a mistake, is not excluded.
-- Anything about numbers with a fraction, or about what a text says. The answer is then `not proven`, and `kaelo test` tries it with many values.
+- Nonlinear float identities, parallel float sums (where floating-point rounding order differs), or what a text says. The answer is then `not proven`, and `kaelo test` tries it with many values.
 - `not proven` is not a proof that something is wrong, and `kaelo test` finding nothing is not a proof that it is right.
 - The compiler that proves, and the one that builds, are programs too. Tests compare them with the interpreter on thousands of random programs, but nobody has proven them.
 
