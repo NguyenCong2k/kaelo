@@ -29,7 +29,6 @@ from core.types import (
 from sema.names.instances import _NotYet
 from syntax.patterns import PRESENT
 from sema.forms.params import OPERATORS, READ
-from sema.forms.receivers import Receivers
 
 
 WRAPPING = ("+%", "-%", "*%", "<<")
@@ -307,9 +306,7 @@ class ExpressionsMixin:
         if not self.owns(typ) or not is_place(value.obj if in_map else value):
             return False
         probe = replace(e, scrutinee=Var(span=e.span, node_id=0, name="__matched"))
-        own = self.now.self_type
-        names = Receivers(self.ns, self.current_module, self.tf.ast, own and KNOWN + own)
-        return not self.read_params.keeps_part(probe, self.current_module, names)
+        return not self.read_params.keeps_part(probe, self.current_module, self._receivers(self.entries[self.tf.canonical_name]))
 
     def _check_match(self, e: Match, scopes, expected=None, in_old=False) -> str:
         if any(a.pattern.variant in (PRESENT, "None") or a.pattern.kind == "fail" for a in e.arms):

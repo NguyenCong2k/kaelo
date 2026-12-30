@@ -414,12 +414,17 @@ class _DeclsMixin:
 
     def _read_key(self, entry):
         """(function, kind and name by which calls find it, what is known of its variables). The instances of a type count as one."""
-        fn, own = entry["ast"], entry["receiver_type"]
-        key = "function", entry["canonical"]
+        fn, key = entry["ast"], ("function", entry["canonical"])
         if entry["is_method"]:
-            symbol = self.ns.type_symbols[own]
+            symbol = self.ns.type_symbols[entry["receiver_type"]]
             key = "method", ((symbol.module_id, symbol.made[0] if symbol.made else symbol.raw), fn.name)
-        return fn, key, Receivers(self.ns, entry["module_id"], fn, own and KNOWN + own)
+        return fn, key, self._receivers(entry)
+
+    def _receivers(self, entry) -> Receivers:
+        if "receivers" not in entry:
+            own = entry["receiver_type"]
+            entry["receivers"] = Receivers(self.ns, entry["module_id"], entry["ast"], own and KNOWN + own)
+        return entry["receivers"]
 
     def _parameter_mode(self, entry, i: int, param, typ: str) -> str:
         reads = param.mode == "" and self.owns(typ) and self.read_params.is_read(self._read_key(entry), i)

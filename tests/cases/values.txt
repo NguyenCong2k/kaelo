@@ -2610,3 +2610,90 @@ fn f(d: D, g: Gen[int]) -> int { var x = g.inner()
 fn t0() -> int { let d = D { id: 7 }
  let seen = blocks(d, D { id: 1 }) + a(d, Log { n: 1 }) + b(d, Has { m: Log { n: 2 } }) + c(d, E.One(Log { n: 3 }, 1)) + f(d, Gen { l: 1 })
  seen + d.id - 1 }
+#what_the_library_gives_says_whose_method_it_is = 197
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+struct Log { n: int
+  mut fn push(x: D) { self.n += x.id }
+  fn send(x: D) -> int { self.n + x.id } }
+struct Box2[T] { item: T
+  all: [T] }
+struct St[T] { items: [T]
+  mut fn push(x: T) { self.items.push(x) }
+  fn top() -> T? { self.items.last() }
+  fn all() -> [T] { self.items.clone() } }
+enum Got[T] { Yes(T), No }
+fn same[T](x: T) -> T { x }
+fn mk(id: int) -> D { D { id: id } }
+fn made() -> [Log] { [Log { n: 1 }, Log { n: 2 }] }
+fn a1(l: [Log], d: D) -> int { if let g = l.last() { var h = g.clone()
+  h.push(d)
+  h.n } else { 0 } }
+fn a2(mut l: [Log], d: D) -> int { var h = l.pop()
+  h.push(d)
+  h.n }
+fn a3(mut l: [Log], d: D) -> int { var h = l.pop() ?? Log { n: 0 }
+  h.push(d)
+  h.n }
+fn a4(mut l: [Log], d: D) -> int { var n = 0
+  while let g = l.pop() { var h = g.clone()
+    h.push(d)
+    n += h.n }
+  n }
+fn a5(m: Map[str, Log], d: D) -> int { var n = 0
+  for (k, v) in m { n += v.send(d) }
+  for v in m.values() { n += v.send(d) }
+  if let g = m.get("a") { n += g.send(d) }
+  n + m["a"].send(d) }
+fn a6(b: Box2[Log], d: D) -> int { b.item.send(d) + b.all[0].send(d) }
+fn a7(s: St[Log], d: D) -> int { var n = 0
+  if let g = s.top() { n += g.send(d) }
+  for g in s.all() { n += g.send(d) }
+  n + s.items[0].send(d) }
+fn a8(d: D) -> int { var g = same(Log { n: 1 })
+  g.push(d)
+  let l = made()
+  g.n + l.map(|v| v.send(d)).sum() + l.filter(|v| v.send(d) > 0).len as int }
+fn a9(l: [Log], d: D) -> int? { let g = l.first()?
+  let h = l.last() ?? return None
+  let k = if d.id > 0 { g } else { h }
+  let q = l.sorted_by_key(|v| v.n)[0]
+  g.send(d) + h.send(d) + k.send(d) + q.send(d) }
+fn b1(e: Got[Log], d: D) -> int { match e { Yes(g) => g.send(d), No => 0 } }
+fn b2(d: D) -> int { let b = Box2 { item: Log { n: 1 }, all: [] }
+  let e = Got.Yes(Log { n: 2 })
+  let v = match e { Yes(g) => g.send(d), No => 0 }
+  let (p, q) = (Log { n: 1 }, 2)
+  b.item.send(d) + v + q }
+fn b3(l: [Log], d: D) -> int { var h = l.first() ?? Log { n: 0 }
+  h.push(d)
+  let (big, small) = l.partition(|v| v.n > 1)
+  h.n + big[0].send(d) + small[0].send(d) }
+fn rest(l: [Log], d: D) -> int { match l.last() { None => 0, g => g.send(d) } }
+fn t0() -> int { let d = mk(5)
+  var l = made()
+  var m: Map[str, Log] = {}
+  m["a"] = Log { n: 1 }
+  var s: St[Log] = St { items: [] }
+  s.push(Log { n: 3 })
+  let x = a1(l, d) + a2(mut l, d) + a3(mut l, d) + a5(m, d)
+  l = made()
+  let y = a4(mut l, d) + a6(Box2 { item: Log { n: 1 }, all: made() }, d) + a7(s, d) + a8(d) + (a9(made(), d) ?? 0)
+  x + y + b1(Got.Yes(Log { n: 7 }), d) + b2(d) + b3(made(), d) + rest(made(), d) + d.id }
+#interface_with_any_name_for_a_parameter = 48
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+interface Sink { mut fn eat(x: D, held: int) -> int
+ fn see(x: str, self_: int) -> int }
+struct Bin: Sink { all: [D]
+ mut fn eat(x: D, held: int) -> int { self.all.push(x)
+  self.all.len as int + held }
+ fn see(x: str, self_: int) -> int { x.len as int + self_ } }
+struct Eye: Sink { n: int
+ mut fn eat(x: D, held: int) -> int { self.n += x.id
+  self.n + held }
+ fn see(x: str, self_: int) -> int { self.n } }
+fn t0() -> int { var all: [Sink] = [Bin { all: [] }, Eye { n: 0 }]
+ var sum = 0
+ for mut s in all { sum += s.eat(D { id: 7 }, 10) + s.see("abc", 10) }
+ sum }
