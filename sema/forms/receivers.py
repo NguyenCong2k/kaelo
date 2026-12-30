@@ -20,7 +20,9 @@ from sema.names.namespace import BOX, BUILT_IN, STD_TYPES, ResolutionError
 from syntax.patterns import PRESENT
 
 LIBRARY = ("", "")  # the owner of what lists, tables, texts and the like can do
+SOME_TYPE = ("", "some type")  # the owner of what a type parameter with an interface can do: a type of the program that has one
 UNSAID = "?"  # a type, or a part of one, that nothing says
+BOUND = "$bound"  # a type parameter with an interface: some type that implements it, so no list, map or lock
 KINDS = {"Vec": "list", "Slice": "list", "Array": "list", "HashMap": "map", "HashSet": "set"}
 
 
@@ -32,8 +34,12 @@ class Receivers:
         self._seen = None
 
     def owner(self, expr):
-        """(module, name) of the struct or the enum that `expr` is, a template without its types; LIBRARY; or None."""
+        """(module, name) of the struct or the enum that `expr` is, a template without its types; LIBRARY; SOME_TYPE; or None."""
         return self._declared(self._type(expr))[0]
+
+    def has_interface(self) -> bool:
+        """Does the type of `self` implement one?"""
+        return bool(getattr(self._declared(self.own and self._here(self.module, self.own))[1], "interfaces", ()))
 
     # ---- types ----
     def _here(self, module, text, given=None) -> str:
@@ -79,7 +85,7 @@ class Receivers:
             return LIBRARY, None, {}
         alias, _, raw = head.rpartition("::")
         if not alias:
-            return None, None, {}
+            return SOME_TYPE if head == BOUND else None, None, {}
         module = self.ns.module_of(self.module, alias)
         symbol = self.ns.types_by_module[module].get(raw)
         if symbol is not None:
@@ -91,14 +97,14 @@ class Receivers:
     @staticmethod
     def _open(type_params, args=()) -> dict:
         """What type parameters stand for: these types as far as they are given."""
-        return {name: args[i] if i < len(args) else UNSAID for i, (name, _) in enumerate(type_params)}
+        return {name: args[i] if i < len(args) else BOUND if bounds else UNSAID for i, (name, bounds) in enumerate(type_params)}
 
     def _learn(self, pattern, typ, given):
         """`typ` stands where a declaration says `pattern`: find out what the type parameters in it are."""
         if typ in (None, UNSAID) or not given:
             return
         if pattern in given:
-            given[pattern] = typ if given[pattern] == UNSAID else given[pattern]
+            given[pattern] = typ if given[pattern] in (UNSAID, BOUND) else given[pattern]
         elif type_node(pattern).head == type_node(typ).head or list_elem(pattern) and list_elem(typ):
             for part, found in zip(args_of(pattern), args_of(typ)):
                 self._learn(part, found, given)
@@ -156,11 +162,11 @@ class Receivers:
         """What a method gives."""
         typ = self._asked(e.obj) if e.name in ASKED else self._type(e.obj)
         owner, decl, given = self._declared(typ)
-        if owner is None:
-            return None
         if owner == LIBRARY:
             return self._of_library(e, typ)
-        module, name = owner
+        module, name = owner or ("", None)
+        if not module:
+            return typ if e.name == "clone" else None
         symbol = self.ns.types_by_module[module].get(name)
         if symbol is not None:
             own = self.ns.methods_by_type.get(symbol.canonical, {}).get(e.name)

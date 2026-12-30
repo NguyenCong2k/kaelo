@@ -2697,3 +2697,17 @@ fn t0() -> int { var all: [Sink] = [Bin { all: [] }, Eye { n: 0 }]
  var sum = 0
  for mut s in all { sum += s.eat(D { id: 7 }, 10) + s.see("abc", 10) }
  sum }
+#a_type_with_an_interface_is_no_list = 8
+struct D { id: int
+ mut fn drop() { print("close", self.id) } }
+interface Sink { mut fn push(x: D) }
+struct Log: Sink { n: int
+ mut fn push(x: D) { self.n += x.id } }
+fn put[T: Sink](mut s: T, d: D) { s.push(d) }
+fn hand_on[T: Sink](mut s: T, d: D) { put(mut s, d) }
+fn t0() -> int { let d = D { id: 3 }
+ var g = Log { n: 0 }
+ let made = [D { id: 1 }]
+ put(mut g, d)
+ hand_on(mut g, d)
+ g.n + d.id - made[0].id }

@@ -15,7 +15,7 @@ from core.tree import (
 from core.templates import KNOWN
 from core.types import is_a
 from sema.facts.operations import OPTION_READS, TAKES
-from sema.forms.receivers import LIBRARY, Receivers
+from sema.forms.receivers import LIBRARY, SOME_TYPE, Receivers
 
 READ = "read"  # Param.mode of an owned parameter that the function gives back
 POINTED = "__fn"  # functions made to be pointed to: a call through a pointer gives every argument away
@@ -84,7 +84,8 @@ class ReadParams:
     """The answer for every function of a program; more can be added later (generic instances)."""
 
     def __init__(self):
-        self.kept: dict[tuple, set[int]] = {}  # (kind, name) -> positions that it keeps; ("method", (None, name)): that any of this name keeps
+        self.kept: dict[tuple, set[int]] = {}  # (kind, name) -> positions that it keeps
+        self.groups: dict[tuple, list] = {}  # a method -> the keys in `kept` for all of its name, and for those of types with an interface
         self.waiting: dict[tuple, list] = {}  # (function, position) -> the parameters that are kept as soon as this one is
         self.module = self.called = None  # where the tree in hand stands, and (module, name) -> the function that a call there means
         self.receivers = None  # what is known of the variables there
@@ -107,10 +108,11 @@ class ReadParams:
 
     def add(self, functions: list[tuple[Function, tuple, Receivers]], called):
         self.called = called
-        for _fn, key, _receivers in functions:
-            self.kept.setdefault(key, set())
-            if key[0] == "method":
-                self.kept.setdefault(("method", (None, key[1][1])), set())
+        for _fn, key, receivers in functions:
+            if key[0] == "method" and key not in self.groups:
+                self.groups[key] = [("method", (owner, key[1][1])) for owner in (None, *[SOME_TYPE] * receivers.has_interface())]
+            for k in (key, *self.groups.get(key, ())):
+                self.kept.setdefault(k, set())
         for fn, key, self.receivers in functions:
             self.module = self.receivers.module
             if fn.name.startswith(POINTED):
@@ -136,8 +138,7 @@ class ReadParams:
             if i not in self.kept[key]:
                 self.kept[key].add(i)
                 todo += self.waiting.pop((key, i), ())
-                if key[0] == "method" and key[1][0]:
-                    todo.append((("method", (None, key[1][1])), i))
+                todo += [(group, i) for group in self.groups.get(key, ())]
 
     def _function(self, why):
         """The key in `kept`. A method that nothing says whose it is, or that its type does not have, counts as one of any type."""
@@ -150,11 +151,10 @@ class ReadParams:
         if why is None:
             return True
         kind, name, i = why
-        function = self._function(why)
-        known = self.kept.get(function)
+        known = self.kept.get(self._function(why))
         if known is None:  # a library operation
             return kind == "function" or kind != "operator" and (i > 0 or name[1] in TAKES)
-        return i in known or kind == "method" and i > 0 and function[1][0] is None and name[1] in STORES  # it may be that of a list
+        return i in known or kind == "method" and i > 0 and name[0] is None and name[1] in STORES  # it may be that of a list
 
     def is_read(self, function, i: int) -> bool:
         return i not in self.kept[function[1]]
