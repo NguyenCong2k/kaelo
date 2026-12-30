@@ -310,6 +310,8 @@ class Kernel:
         for line in body:
             if m := re.match(r'([\w.$-]+|"[^"]*"):', line):
                 label = m[1]
+                if label in self.blocks:
+                    raise NotThere(f"duplicate block label {label}")
                 self.blocks[label] = []
             else:
                 if label is None:  # LLVM numbers the first block like a value

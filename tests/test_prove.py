@@ -339,6 +339,7 @@ fn f(mut v: [int], mut n: usize)
     'fn f(a: [int], flag: bool) -> bool require a.len == 2 require forall i in 1..(if flag { a.len } else { 1 }): a[i - 1] <= a[i] ensure result { a[0] <= a[1] }',
     'fn f(a: [int], flag: bool) -> bool require a.len == 2 require forall i in (if flag { 1 } else { a.len })..a.len: a[i - 1] <= a[i] ensure result { a[0] <= a[1] }',
     'fn f(a: [int], b: [int], flag: bool) -> int require a.len == 2 and b.len == 2 require forall i in 0..2: (if flag { a } else { b })[i] > 0 ensure result > 0 { a[0] }',
+    'fn f(a: [int], flag: bool) -> bool require a.len == 2 require forall i in 1..(if flag { a.len } else { 1 }): a[i - 1] <= a[i] ensure not flag { a[0] <= a[1] }',
 ]
 
 BROKEN = """

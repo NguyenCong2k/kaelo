@@ -356,6 +356,13 @@ fn main() { var v = [1]
         self.assertTrue(self.json("check", source)["ok"])
         self.assertIn("result: 7", kaelo("run", source, "--fn", "seven").stdout)
         self.assertIn("result: 5", kaelo("run", source, "--fn", "add", "--args", "2, 3").stdout)
+        nums = self.write("nums.klo", "fn id(x: int) -> int { x }\nfn root(x: float) -> float { x.sqrt() }\n")
+        self.assertEqual(self.json("run", nums, "--fn", "id", "--args", "9007199254740993")["result"], 9007199254740993)
+        for bad in ("1e999", "9007199254740993.0"):
+            self.assertEqual(self.json("run", nums, "--fn", "id", "--args", bad, ok=False)["diagnostics"][0]["code"], "E204_TYPE_MISMATCH")
+        raw_nan = kaelo("run", nums, "--fn", "root", "--args", "-1.0", "--json").stdout
+        parsed_nan = json.loads(raw_nan, parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
+        self.assertEqual(parsed_nan["result"], "nan")
         self.write("bad.klo", "fn f() -> int { x }\n")
         found = self.json("check", self.tmp / "bad.klo", ok=False)["diagnostics"][0]
         self.assertEqual((found["code"], found["span"]["line"]), ("E205_UNDEFINED_NAME", 1))

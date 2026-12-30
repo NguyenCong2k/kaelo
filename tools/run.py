@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import tempfile
 from core.layout import INT_TYPES
@@ -54,7 +55,7 @@ def run_function(checked, ns) -> int:
     tf = typed.functions[name]
     kinds = [tf.param_types.get(p.node_id, p.type) for p in tf.ast.params]
     try:
-        given = json.loads(f"[{ns.args}]")
+        given = json.loads(f"[{ns.args}]", parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
     except ValueError:
         given = None
     if given is None or len(given) != len(kinds):
@@ -68,9 +69,9 @@ def run_function(checked, ns) -> int:
         print_json({"ok": True, "file": checked.path, "function": ns.fn, "result": written(result), "after": written(after), "diagnostics": []})
         return 0
     if tf.ast.return_type is not None:
-        print("result:", json.dumps(written(result), ensure_ascii=False))
+        print("result:", json.dumps(written(result), ensure_ascii=False, allow_nan=False))
     for name, x in after.items():
-        print(f"{name}: {json.dumps(written(x), ensure_ascii=False)}")
+        print(f"{name}: {json.dumps(written(x), ensure_ascii=False, allow_nan=False)}")
     return 0
 
 
@@ -80,20 +81,23 @@ def value(x, kind, typed):
     number = isinstance(x, (int, float)) and not isinstance(x, bool)
     if elem and isinstance(x, list) and (not is_a(kind, "Array") or len(x) == int(args_of(kind)[1])):
         return [value(y, elem, typed) for y in x]
-    if kind in INT_TYPES and number and x == int(x) and int_range(kind)[0] <= x <= int_range(kind)[1]:
-        return int(x)
-    if kind in ("f64", "f32") and number:
+    if kind in INT_TYPES and isinstance(x, int) and not isinstance(x, bool) and int_range(kind)[0] <= x <= int_range(kind)[1]:
+        return x
+    if kind in ("f64", "f32") and number and math.isfinite(float(x)):
         return float(x)
     if kind == "bool" and isinstance(x, bool) or kind in ("Str", "String") and isinstance(x, str):
         return x
     if kind in typed.structs and isinstance(x, dict) and [n for n, _ in typed.structs[kind]] == list(x):
         return autotest.Struct(kind, tuple(value(x[n], t, typed) for n, t in typed.structs[kind]))
-    return refuse(f"{json.dumps(x, ensure_ascii=False)} is not a '{readable(kind)}'", code=ErrorCode.E204_TYPE_MISMATCH)
+    shown = str(x) if isinstance(x, float) and not math.isfinite(x) else json.dumps(x, ensure_ascii=False)
+    return refuse(f"{shown} is not a '{readable(kind)}'", code=ErrorCode.E204_TYPE_MISMATCH)
 
 
 def written(x):
     if isinstance(x, (bytes, bytearray)):
         return bytes(x).decode("utf-8", "replace")
+    if isinstance(x, float) and not math.isfinite(x):
+        return "nan" if math.isnan(x) else "inf" if x > 0 else "-inf"
     if isinstance(x, (list, tuple)):
         return [written(y) for y in x]
     if isinstance(x, dict):

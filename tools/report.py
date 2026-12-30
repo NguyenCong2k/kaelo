@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 from core.diagnostics import Diagnostic, ErrorCode, ParseError
@@ -19,8 +20,20 @@ def refuse(message: str, fix: str | None = None, code: str = ErrorCode.E104_INVA
     raise Refused(Diagnostic(code, message, span=span, suggested_fix=fix))
 
 
+def _json_safe(x):
+    if isinstance(x, float) and not math.isfinite(x):
+        return "nan" if math.isnan(x) else "inf" if x > 0 else "-inf"
+    if isinstance(x, list):
+        return [_json_safe(y) for y in x]
+    if isinstance(x, tuple):
+        return [_json_safe(y) for y in x]
+    if isinstance(x, dict):
+        return {k: _json_safe(v) for k, v in x.items()}
+    return x
+
+
 def print_json(answer: dict):
-    print(json.dumps(answer, ensure_ascii=False, indent=2))
+    print(json.dumps(_json_safe(answer), ensure_ascii=False, indent=2, allow_nan=False))
 
 
 def print_diagnostic(d: Diagnostic, file=None):

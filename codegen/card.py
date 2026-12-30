@@ -157,13 +157,15 @@ def _offset(context, at) -> str:
 def compiled(text, kind=".ptx") -> str:
     """The code in the words of the card (PTX), whose driver turns it into what this very card runs; or, optimized, still as LLVM."""
     target = "--target=nvptx64-nvidia-cuda", "-march=" + CPU, "-O3"
-    flags = (*target, "-S", *("-emit-llvm", "-fno-slp-vectorize", "-fno-vectorize", "-fno-unroll-loops") * (kind == ".ll"))
+    flags = (*target, "-S", *("-emit-llvm", "-fno-discard-value-names", "-fno-slp-vectorize", "-fno-vectorize", "-fno-unroll-loops") * (kind == ".ll"))
     if "@card_" in text.replace("@card_stop", ""):
+        math_flags = (*target, "-std=c++17", "-ffreestanding", "-fno-discard-value-names", "-emit-llvm", "-c")
+
         def write_math(path):
-            done = run_clang(*target, "-std=c++17", "-ffreestanding", "-emit-llvm", "-c", MATH, "-o", path)
+            done = run_clang(*math_flags, MATH, "-o", path)
             if done.returncode:
                 raise RuntimeError(done.stderr)
-        made = keep(cache_dir() / f"card_math_{digest(MATH.read_bytes(), target)}.bc", write_math)
+        made = keep(cache_dir() / f"card_math_{digest(MATH.read_bytes(), math_flags)}.bc", write_math)
         flags += "-Xclang", "-mlink-builtin-bitcode", "-Xclang", str(made)
 
     def write(path):
