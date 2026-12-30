@@ -259,7 +259,17 @@ test_before_release = true
 claude mcp add kaelo -- python -B C:\path\to\kaelo\kaelo.py mcp
 ```
 
-The AI then has these commands: `guide` reads how to write Kaelo, one part at a time; `check`, `outline`, `replace_fn`, `fmt`, `diff`, `test`, `run` and `build`. The compiler stays in memory, so to `check` a small file takes about 10 milliseconds. A command that runs a program does so in a process of its own, which is stopped when it takes too long (60 seconds, or `seconds`). It has the rights of the user who started it: a program that it runs can read and write that user's files.
+The AI then has these commands: `guide` reads how to write Kaelo, one part at a time; `check`, `outline`, `replace_fn`, `fmt`, `diff`, `test`, `run`, `trace` and `build`. The compiler stays in memory, so to `check` a small file takes about 10 milliseconds. A command that runs a program does so in a process of its own, which is stopped when it takes too long (60 seconds, or `seconds`). It has the rights of the user who started it: a program that it runs can read and write that user's files.
+
+To follow a function without writing `main`, ask `trace` with these arguments after saving the README example as `blur.klo`. At `i = 1`, compare `left` in `blur` (0) with `plain_blur` (2). The final `ensure` fails.
+
+```json
+{"file":"blur.klo","fn":"blur","args":"[2,4,6], [0,0,0]","watch":["i","left","out"],"limit":50}
+```
+
+The same call from a terminal is `kaelo trace blur.klo --fn blur --args "[2,4,6], [0,0,0]" --watch i --watch left --watch out --limit 50`. Arguments work as in `run --fn`. The JSON steps record function calls and returns, loop entries, which way an `if` went and writes. Each has a source line. Calls and returns point at the function declaration. A call at depth 2 with `rounds: [1, 3]` is two calls down, in the second outer and fourth inner iteration. Both counts start at zero. Calls made by contracts count too. On a runtime error, read `failed_at` and `diagnostics` even if the error came after this page.
+
+`watch` selects variables. Leave it out to see them all. Values are previews (up to six items per list). An indexed write also gives the index and value. A page has at most `limit` steps (default 100, maximum 500) and may be shorter to fit. For more, repeat the same request with `skip` set to `next_skip` until it is null. Each request runs the whole call again, so use repeatable inputs and code. The interpreter suppresses `print` and advances a simulated clock for `sleep`. The interpreter refuses external operations such as file writes and reading input. Parallel loops follow the interpreter's order, which cannot tell you the scheduling on a CPU or GPU.
 
 ## In an editor
 

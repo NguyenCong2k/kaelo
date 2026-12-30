@@ -28,7 +28,8 @@ MOST = 64 << 20  # bytes that a program may print: they lie in a file until it e
 INTRODUCTION = """Kaelo is a programming language; its files end in .klo. You have hardly seen any of it, and it looks more like others than it is:
 read 'guide' before you write some. Then: 'check' after every change says what is wrong, where, and how to put it right. Leave '???' where you do not
 know what to write, and 'check' says what fits there. 'replace_fn' changes one function, and only if the program is right with it.
-'test' runs the tests and calls every function with made-up values. 'diff' says for which input a new version behaves differently."""
+'test' runs the tests and calls every function with made-up values. 'diff' says for which input a new version behaves differently.
+Use 'trace' with a function name and arguments to see calls, branch decisions, loop rounds and variable changes."""
 
 
 def _text(says):
@@ -56,6 +57,12 @@ TOOLS = {
             {"file": FILE, "fn": _text("only this function"), "args": _text('what the function takes, such as: 2, [1.5, 3], "text"'),
              "words": {"type": "array", "items": {"type": "string"}, "description": "what the program finds in env.args()"},
              "input": _text("what the program reads from its input"), "seconds": SECONDS}, ("file",), RUNS),
+    "trace": ("Run one interpreted call. Returns JSON with nested calls, loop rounds and writes. Each request runs again.",
+              {"file": FILE, "fn": _text("function"), "args": _text("as for run"),
+               "watch": {"type": "array", "items": {"type": "string"}, "description": "only show these variable names"},
+               "skip": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "use next_skip for the next page"},
+               "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "maximum events (default 100)"},
+               "seconds": SECONDS}, ("file", "fn"), RUNS),
     "build": ("Make a program or a library.", {"file": FILE, "out": _text("what to write; the ending says what it is: .exe .dll .so .o .ll")}, ("file", "out"), RUNS),
 }
 
@@ -137,6 +144,8 @@ def outside(command, text="", seconds=60) -> tuple[str, bool]:
             started.wait()
         says.seek(0)
         found = says.read(4 * LONGEST + 4).decode("utf-8", "replace")
+        if command[0] == "trace" and len(found) > LONGEST:
+            return '{"ok":false,"diagnostics":[{"message":"trace reply too large"}]}', False
         return shortened(found) + late, started.returncode == 0
 
 
@@ -158,6 +167,10 @@ def call(name, given) -> dict:
             says, fine = in_here(["replace-fn", a["file"], a["name"]], a["code"])
         elif name == "diff":
             says, fine = outside(["diff", a["old"], a["new"]])
+        elif name == "trace":
+            flag += [f"--watch={v}" for v in a.get("watch", ())]
+            flag += [f"--{k}={a[k]}" for k in ("skip", "limit") if k in a]
+            says, fine = outside([name, a["file"], *flag], seconds=a.get("seconds", 60))
         elif name == "build":
             says, fine = outside(["build", a["file"], "-o", a["out"]], seconds=300)
         else:

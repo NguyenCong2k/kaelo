@@ -67,6 +67,102 @@ class Asked(unittest.TestCase):
         self.file.write_text(self.file.read_text(encoding="utf-8").replace("a + b", "a + c"), encoding="utf-8")  # somebody else changes it
         self.assertIn("there is no 'c' here", self.tool("check", ok=False, file=path))
 
+    def test_trace_nested_calls(self):
+        self.file.write_text("""fn descend(n: int) -> int { if n == 0 { 1 } else { 1 + descend(n - 1) } }
+fn walk(n: int) -> int {
+  var s = 0
+  for i in 1..3 {
+    var j = 0
+    while j < n {
+      s += descend(j)
+      j += 1
+    }
+  }
+  print(s)
+  s
+}
+""", encoding="utf-8")
+        args = dict(file=str(self.file), fn="walk", args="2", watch=["s"])
+        trace = json.loads(self.tool("trace", **args))
+        self.assertEqual(trace["result"], 6)
+        steps = trace["steps"]
+        self.assertEqual([(s["rounds"], s["vars"]) for s in steps if "vars" in s],
+                         [([], {"s": 0}), ([0, 0], {"s": 1}), ([0, 1], {"s": 3}), ([1, 0], {"s": 4}), ([1, 1], {"s": 6})])
+        self.assertEqual([s["depth"] for s in steps if s["event"] == "call"], [0, 1, 1, 2, 1, 1, 2])
+        self.assertEqual([s["taken"] for s in steps if s["event"] == "branch"], [True, False, True] * 2)
+        first = json.loads(self.tool("trace", **args, limit=7))
+        second = json.loads(self.tool("trace", **args, skip=first["next_skip"]))
+        self.assertEqual(first["steps"] + second["steps"], steps)
+        self.assertIsNone(second["next_skip"])
+
+    def test_trace_parallel_writes(self):
+        self.file.write_text("""fn fill(mut a: [int]) {
+  parallel for i in 0..a.len { a[i] = (i as int) + 1 }
+  a.push(9)
+}
+""", encoding="utf-8")
+        trace = json.loads(self.tool("trace", file=str(self.file), fn="fill", args="[0,0,0,0,0,0,0,0]"))
+        writes = [s for s in trace["steps"] if s["event"] == "set"]
+        self.assertEqual(writes[0]["vars"]["a"]["first"], [1, 0, 0, 0, 0, 0])
+        self.assertEqual([(s["rounds"], s["index"], s["value"]) for s in writes[:-1]], [([i], i, i + 1) for i in range(8)])
+        self.assertEqual(writes[-1]["vars"]["a"]["length"], 9)
+        self.assertEqual(trace["after"]["a"], writes[-1]["vars"]["a"])
+
+    def test_trace_waiting_branches(self):
+        self.file.write_text("""fn send(c: Channel[int], i: int) { c.send(i) }
+fn gather() -> int {
+  let c: Channel[int] = Channel.new(1)
+  var total = 0
+  parallel {
+    spawn { parallel for i in 0..4 threads 4 { send(c, i as int) }
+            c.close() }
+    spawn { for x in c { total += x } }
+  }
+  total
+}
+""", encoding="utf-8")
+        trace = json.loads(self.tool("trace", file=str(self.file), fn="gather"))
+        self.assertEqual(trace["result"], 6)
+        calls = [s for s in trace["steps"] if s["event"] == "call" and s["fn"] == "send"]
+        self.assertEqual([(s["depth"], s["rounds"], s["vars"]["i"]) for s in calls], [(1, [i], i) for i in range(4)])
+
+    def test_trace_failed_contract(self):
+        self.file.write_text("""fn expected(n: int) -> int { n + 1 }
+fn wrong(n: int) -> int
+  ensure result == expected(n)
+{ n }
+""", encoding="utf-8")
+        trace = json.loads(self.tool("trace", file=str(self.file), fn="wrong", args="4", ok=False))
+        self.assertEqual(trace["diagnostics"][0]["code"], "E302_ENSURE_FAILED")
+        self.assertEqual(trace["failed_at"]["line"], 3)
+        self.assertTrue(any(s["fn"] == "expected" and s.get("result") == 5 for s in trace["steps"]))
+
+    def test_trace_error_and_limits(self):
+        path = str(self.file)
+        self.file.write_text("""fn divide(n: int) -> int { 12 / n }
+fn outer() -> int {
+  var s = 0
+  for i in 0..3 { s += divide(1 - i) }
+  s
+}
+fn many() { for i in 0..1500 { print(i) } }
+fn input() { print(io.read_line()) }
+""", encoding="utf-8")
+        bad = json.loads(self.tool("trace", file=path, fn="outer", limit=1, ok=False))
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["failed_at"], dict(fn="divide", line=1, depth=1, rounds=[1]))
+        self.assertEqual(bad["diagnostics"][0]["code"], "E303_RUNTIME_ERROR")
+        self.assertEqual(bad["next_skip"], 1)
+        self.assertIn("cannot repeat", self.tool("trace", file=path, fn="input", ok=False))
+        self.assertIn("between 1 and 500", self.tool("trace", file=path, fn="many", limit=0, ok=False))
+        first = json.loads(self.tool("trace", file=path, fn="many", limit=500))
+        self.assertEqual(first["total"], 1502)
+        self.assertEqual(first["next_skip"], len(first["steps"]))
+        self.assertLess(first["next_skip"], 500)
+        last = json.loads(self.tool("trace", file=path, fn="many", skip=1500))
+        self.assertEqual(last["steps"][0]["vars"], {"i": 1499})
+        self.assertIsNone(last["next_skip"])
+
     def test_running_one(self):
         path = str(self.file)
         self.file.write_text('fn twice(n: int) -> int { n * 2 }\nfn main() {\n  print(io.read_line() ?? "nothing")\n  print(env.args())\n  while env.args().len > 1 {}\n}\n',

@@ -49,7 +49,7 @@ def interpreted(work, **more):
                                  suggested_fix="without --interp a program has more room"), **more) from None
 
 
-def run_function(checked, ns) -> int:
+def arguments(checked, ns, vm):
     typed = checked.typed
     name = checked.function_named(ns.fn)
     tf = typed.functions[name]
@@ -61,8 +61,14 @@ def run_function(checked, ns) -> int:
     if given is None or len(given) != len(kinds):
         refuse(f"'{ns.fn}' takes ({', '.join(f'{p.name}: {readable(k)}' for p, k in zip(tf.ast.params, kinds))})",
                'write the values in this order, such as --args "2, [1.5, 3], \\"text\\""')
-    values, vm = autotest.Values(typed, (), (), random.Random(0)), Interpreter(typed, verbose=True)
+    values = autotest.Values(typed, (), (), random.Random(0))
     args = [values.give(vm, value(x, k, typed), k) for x, k in zip(given, kinds)]
+    return name, tf, args
+
+
+def run_function(checked, ns) -> int:
+    vm = Interpreter(checked.typed, verbose=True)
+    name, tf, args = arguments(checked, ns, vm)
     result = interpreted(lambda: autotest.plain(vm.call_function(name, args, [p.mode == "inout" for p in tf.ast.params])), function=ns.fn)
     after = {p.name: autotest.plain(a) for p, a in zip(tf.ast.params, args) if p.mode == "inout"}
     if ns.json_mode:

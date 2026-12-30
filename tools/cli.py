@@ -45,6 +45,14 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--interp", action="store_true", help="run the program in the interpreter")
     p.epilog = "What follows '--' goes to the program: kaelo run file.klo -- one two"
 
+    p = command("trace", "follow one interpreted call and report its steps as JSON", ("trace", "trace"))
+    p.add_argument("--fn", required=True, metavar="NAME")
+    p.add_argument("--args", default="", help="as for run --fn")
+    p.add_argument("--watch", action="append", default=[], help="variable to show (repeat for more)")
+    p.add_argument("--skip", type=int, default=0, help="skip the first N events")
+    p.add_argument("--limit", type=int, default=100, help="show at most N events (1 to 500)")
+    p.set_defaults(json_mode=True)
+
     p = command("test", "run the tests, and call every function with made-up values", ("tests", "test"), "extensions", "link", file="target", optional=True)
     p.add_argument("--filter", metavar="NAME", help="only tests and functions with this in their name")
     p.add_argument("--no-auto", action="store_true", help="only the written tests")
