@@ -1409,6 +1409,19 @@ fn par_sum_exact_eq_bad(a: [float]) -> float
   parallel for i in 0..a.len { s += a[i] }
   s
 }
+fn seq_max_pos0(a: [float]) -> float {
+  var m = 0.0
+  for i in 0..a.len { m = m.max(a[i]) }
+  m
+}
+fn par_max_neg0_bug(a: [float]) -> float
+  require a.len == 0
+  ensure (1.0 / result) == (1.0 / seq_max_pos0(a))
+{
+  var m = -0.0
+  for i in 0..a.len { m = m.max(a[i]) }
+  m
+}
 fn par_sum_nan_possible(a: [float]) -> float
   require a.len <= 1000
   ensure (result - seq_sum(a)).abs() <= 0.000001
@@ -1419,7 +1432,7 @@ fn par_sum_nan_possible(a: [float]) -> float
 }
 """)
         for name in ("nan_array_assign_no_false", "par_sum_f32_too_tight", "par_sum_unbounded_len",
-                     "par_sum_overflow_risk", "par_sum_exact_eq_bad", "par_sum_nan_possible"):
+                     "par_sum_overflow_risk", "par_sum_exact_eq_bad", "par_max_neg0_bug", "par_sum_nan_possible"):
             self.assertEqual([False], [p.proven for p in bad[name][0]], name)
 
         # Numerical verification of Higham bound across cancellation-heavy summation orders in f32 and f64

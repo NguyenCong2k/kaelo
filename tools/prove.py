@@ -306,6 +306,8 @@ class _Walk:
 
     def _f_compare(self, op: str, a: FVal, b: FVal, state: State | None):
         a, b = self._narrow_f(a, state), self._narrow_f(b, state)
+        if not a.may_nan and not b.may_nan and self.f_diff.get((a.expr, b.expr)) == 0.0:
+            return TRUE if op in ("==", "<=", ">=") else FALSE
         dec = fl.compare(op, a, b)
         if dec is not None:
             return TRUE if dec else FALSE
@@ -1829,7 +1831,12 @@ class _Walk:
                         self._red_target = kept_red
                 if ok:
                     if op in ("max", "min"):
-                        return [base.put(acc_decl, res1)]
+                        # Value-equal (`-0.0 == +0.0`), but distinct `expr` so signed-zero bit operations
+                        # like `1.0 / par_max == 1.0 / seq_max` are never falsely proven equal.
+                        res2 = FVal(typ, ("atom", next(self.numbers)), res1.lo, res1.hi, False)
+                        self.f_diff[(res1.expr, res2.expr)] = 0.0
+                        self.f_diff[(res2.expr, res1.expr)] = 0.0
+                        return [base.put(acc_decl, res2)]
                     cert = fl.sum_error_bound(typ, n_max1, m_init1, m_elem1)
                     if cert is not None:
                         eps, val_bound = cert
