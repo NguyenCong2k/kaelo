@@ -326,6 +326,12 @@ fn main() { var v = [1]
             self.assertIn("2 3\n", done.stdout)
             self.assertIn("'ensure v.sum() == old(v.sum()) + 2' does not hold", done.stdout + done.stderr)
         self.assertEqual([(p["line"], p["checked"]) for p in self.json("build", source, "-o", self.tmp / "k.exe")["not_proven"]][:1], [(4, False)])
+        inc = self.write("inc.klo", "@export_c pub fn inc(x: int) -> int ensure result > x { x + 1 }\n")
+        fast_built = self.json("build", inc, "--fast", "--cert", "-o", self.tmp / "inc.dll")
+        self.assertEqual([(p["ensure"], p["checked"]) for p in fast_built["not_proven"]], [("result > x", False)])
+        cert_data = json.loads(Path(fast_built["cert"]).read_text(encoding="utf-8"))
+        self.assertEqual(cert_data["functions"][0]["ensure"][0]["proven"], False)
+        self.assertTrue(self.json("cert", self.tmp / "inc.dll")["ok"])
 
     def test_messages_have_the_words_of_the_program(self):
         for text, says in (("fn main() { var a = []\n  var b = [a]\n  b[0].push(42) }", "what this value holds is not known here"),

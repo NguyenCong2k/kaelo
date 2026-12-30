@@ -131,10 +131,22 @@ class Prover:
                 if not all(p.proven for p in own) and name in self.called(tf):
                     own, calls = self.shown(name, trust=False)  # it may not count on itself
             except (GiveUp, RecursionError):
-                own, calls = [Promise(c.span.line, text, False) for c, text in zip(tf.ast.ensures, tf.ensures)], []
+                own, calls = [Promise(c.span.line, text, False) for c, text in zip(tf.ast.ensures, tf.ensures)], self._unproven_calls(tf)
             self.busy.discard(name)
             self.done[name] = own, calls
         return self.done[name]
+
+    def _unproven_calls(self, tf) -> list[Promise]:
+        """Every `require` of a function called inside `tf` when the body was not followed."""
+        out = []
+        for n in walk(tf.ast.body):
+            cname = _callee(tf.call_targets.get(n.node_id) or tf.method_calls.get(n.node_id))
+            callee = self.typed.functions.get(cname) if cname else None
+            if callee and callee.requires:
+                line = n.span.line if getattr(n, "span", None) else tf.ast.span.line
+                for req in callee.requires:
+                    out.append(Promise(line, f"{callee.ast.name}: require {req}", False))
+        return out
 
     def shown(self, name, trust):
         """What one walk through the function shows. If that is not all, and it calls short functions that promise nothing, a second
@@ -201,10 +213,13 @@ class _Walk:
                 if not state or not isinstance(part, Quantifier) or part.kind != "forall" or not self.each_alike(part.body):
                     continue
                 if isinstance(part.iterable, RangeExpr):
-                    self.spans += [(obj, part, more) for of, more in self.reads(part) for _, obj in self.quietly(of, state)]
+                    for of, more in self.reads(part):
+                        if (obj := self._only_certain(self.quietly(of, state), state)) is not None:
+                            self.spans.append((obj, part, more))
                     self.orders += self.ordered(part, state)
                 else:
-                    self.each += [(obj, part) for _, obj in self.quietly(part.iterable, state)]
+                    if (obj := self._only_certain(self.quietly(part.iterable, state), state)) is not None:
+                        self.each.append((obj, part))
         self.own = own = [[] for _ in fn.ensures]
         if state is not None:
             self.entry = State(self.entry.env, state.facts)
@@ -709,6 +724,16 @@ class _Walk:
                 out.append(found)
         return out
 
+    def _only_certain(self, ways, state):
+        """The single value of `ways` only if evaluating it did not depend on an unproven branch condition."""
+        if len(ways) != 1:
+            return None
+        end, value = ways[0]
+        extra = end.facts[len(state.facts):] if end.facts[:len(state.facts)] == state.facts else end.facts
+        if not extra or self.proven(state, both(*extra)):
+            return value
+        return None
+
     def ordered(self, clause, state) -> list:
         """`forall i in 1..v.len: v[i - 1] <= v[i]` says more: every element is <= each one behind it."""
         body = clause.body
@@ -719,8 +744,11 @@ class _Walk:
         (of, n), (_, m) = reads  # as they stand in the text: the left one first
         op = body.op if n < m else {"<": ">", "<=": ">=", ">": "<", ">=": "<="}[body.op]
         found = self.quietly(TupleLit(items=(of, clause.iterable.start, clause.iterable.end), span=clause.span, node_id=clause.node_id), state)
-        return [(obj, op, plus(a, number(min(n, m))), plus(b, number(max(n, m) - (not clause.iterable.inclusive))))
-                for _, value in found for obj, a, b in [value.parts.values()] if _is_number(a) and _is_number(b)]
+        value = self._only_certain(found, state)
+        if value is None:
+            return []
+        obj, a, b = value.parts.values()
+        return [(obj, op, plus(a, number(min(n, m))), plus(b, number(max(n, m) - (not clause.iterable.inclusive))))] if _is_number(a) and _is_number(b) else []
 
     def in_order(self, state, obj, i, value, others):
         """What the order of the whole list says about two of its elements."""
@@ -761,10 +789,14 @@ class _Walk:
                 kept = self.contract
                 self.contract = "trusted"
                 try:
-                    for s, of in self.eval_all((clause.iterable.start, clause.iterable.end), State(env, state.facts)):
+                    base = State(env, state.facts)
+                    bounds = self.eval_all((clause.iterable.start, clause.iterable.end), base)
+                    if (of := self._only_certain(bounds, base)) is not None:
+                        s = bounds[0][0]
                         there = both(le(of[0], at), (le if clause.iterable.inclusive else lt)(at, of[1]))
-                        for w, true in self.for_all(clause, s, at, there):
-                            state = State(state.env, w.facts, state.age).add(true)
+                        res = self.for_all(clause, s, at, there)
+                        if (true := self._only_certain(res, s)) is not None:
+                            state = State(state.env, res[0][0].facts, state.age).add(true)
                 finally:
                     self.spans, self.contract = known, kept
         for about, clause in self.each:
@@ -773,8 +805,8 @@ class _Walk:
                 then = State({**self.entry.env, clause.node_id: value}, state.facts)  # it was true when the function began
                 ways = self.quietly(clause.body, then)
                 self.each = known
-                if len(ways) == 1:
-                    state = State(state.env, ways[0][0].facts, state.age).add(ways[0][1])
+                if (true := self._only_certain(ways, then)) is not None:
+                    state = State(state.env, ways[0][0].facts, state.age).add(true)
         return state
 
     def if_at(self, i, value, known):

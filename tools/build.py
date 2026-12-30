@@ -168,6 +168,7 @@ def build(ns) -> int:
     if holes := profile == "release" and holes_of(checked.typed, checked.program):
         refuse(f"{checked.path}:{holes[0]['line']}: this part is not written yet", "'kaelo check' says what belongs there; 'kaelo build --debug' builds it all the same",
                code=ErrorCode.E236_NOT_WRITTEN_YET)
+    checked.typed.checked = profile == "debug" or not ns.fast
     doubts = {} if profile == "debug" else not_proven(checked.typed)
     if ns.keep_ensure and profile == "release":
         for name, tf in checked.typed.functions.items():  # what is proven counts on numbers that never wrap around

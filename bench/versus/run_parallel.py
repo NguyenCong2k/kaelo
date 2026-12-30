@@ -37,13 +37,18 @@ def main():
         for _ in range(3):
             for lang, exe in exes.items():
                 out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.split()
-                best[lang] = [(out[2 * i], min(old[1], float(out[2 * i + 1]))) for i, old in enumerate(best[lang])]
-    print(f"{'ms':9}" + "".join(f"{lang:>9}" for lang in best) + "   Kaelo/C++  Kaelo/Rust")
+                for i, name in enumerate(KERNELS):
+                    val, ms = out[2 * i], float(out[2 * i + 1])
+                    old_val, old_ms = best[lang][i]
+                    if old_val is not None and old_val != val:
+                        sys.exit(f"{name} ({lang}): results differ across runs: {old_val} vs {val}")
+                    best[lang][i] = (val, min(old_ms, ms))
+    print(f"{'ms':9}" + "".join(f"{lang:>9}" for lang in best) + "   checked/C++  checked/Rust")
     for i, name in enumerate(KERNELS):
         if len({rows[i][0] for rows in best.values()}) != 1:
             sys.exit(f"{name}: results differ: {[rows[i][0] for rows in best.values()]}")
-        c, r, a, checked = (rows[i][1] for rows in best.values())
-        print(f"{name:9}{c:9.2f}{r:9.2f}{a:9.2f}{checked:9.2f}{a / c:11.2f}x{a / r:11.2f}x")
+        c, r, _fast, checked = (rows[i][1] for rows in best.values())
+        print(f"{name:9}{c:9.2f}{r:9.2f}{_fast:9.2f}{checked:9.2f}{checked / c:13.2f}x{checked / r:13.2f}x")
 
 
 if __name__ == "__main__":

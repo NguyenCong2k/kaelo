@@ -333,6 +333,12 @@ fn f(mut v: [int], mut n: usize)
     'fn f(mut v: [int], i: usize, j: usize) require i < v.len and j < v.len ensure v[i] == old(v[i]) { v[j] = 5 }',
     'fn f(v: [int], i: usize, j: usize) -> int require i < v.len and j < v.len ensure result == 0 { v[i] - v[j] }',
     'fn f(v: [int], i: usize) -> int require i + 1 < v.len require forall k in 1..v.len - 1: v[k - 1] <= v[k] ensure result >= 0 { v[i + 1] - v[i] }',
+    # conditional forall assumptions must not leak onto the unselected branch
+    'fn f(a: [int], b: [int], flag: bool) -> int require a.len > 0 require forall x in (if flag { a } else { b }): x > 0 ensure result > 0 { a[0] }',
+    'fn f(a: [int], b: [int], flag: bool) -> int require b.len > 0 require forall x in (if flag { a } else { b }): x > 0 ensure result > 0 { b[0] }',
+    'fn f(a: [int], flag: bool) -> bool require a.len == 2 require forall i in 1..(if flag { a.len } else { 1 }): a[i - 1] <= a[i] ensure result { a[0] <= a[1] }',
+    'fn f(a: [int], flag: bool) -> bool require a.len == 2 require forall i in (if flag { 1 } else { a.len })..a.len: a[i - 1] <= a[i] ensure result { a[0] <= a[1] }',
+    'fn f(a: [int], b: [int], flag: bool) -> int require a.len == 2 and b.len == 2 require forall i in 0..2: (if flag { a } else { b })[i] > 0 ensure result > 0 { a[0] }',
 ]
 
 BROKEN = """
@@ -629,6 +635,35 @@ fn main() {}""")
         found = self.promises(CALLS)
         self.assertEqual([True, True], [p.proven for p in found["fine"][1]])
         self.assertEqual([False], [p.proven for p in found["wrong"][1]])
+
+    def test_conditional_forall_and_parallel_calls(self):
+        """A conditional forall holds only when its condition is known; unfollowed bodies still report called requires."""
+        forced = self.promises("""
+fn pick_each(a: [int], b: [int], flag: bool) -> int
+  require flag and a.len > 0
+  require forall x in (if flag { a } else { b }): x > 0
+  ensure result > 0
+{ a[0] }
+fn pick_order(a: [int], flag: bool) -> bool
+  require flag and a.len == 2
+  require forall i in 1..(if flag { a.len } else { 1 }): a[i - 1] <= a[i]
+  ensure result
+{ a[0] <= a[1] }
+""")
+        self.assertEqual([True], [p.proven for p in forced["pick_each"][0]])
+        self.assertEqual([True], [p.proven for p in forced["pick_order"][0]])
+
+        par = self.promises("""
+fn pos(x: int) -> int
+  require x > 0
+{ x }
+fn parallel_case() -> int {
+  var a = [0; 1]
+  parallel for i in 0..a.len { a[i] = pos(0) }
+  a[0]
+}
+""")
+        self.assertEqual([(False, "pos: require x > 0")], [(p.proven, p.text) for p in par["parallel_case"][1]])
 
     def test_the_arithmetic_against_trying_all_numbers(self):
         rnd = random.Random(7)

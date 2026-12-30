@@ -553,6 +553,8 @@ class Kernel:
 
     def go(self, here, there) -> str:
         """To another block; what its phis are by then."""
+        if any(here not in ways for _, _, ways in self.phis[there]):
+            raise NotThere(f"phi in {there} has no entry for {here}")
         moves = [(name, t, ways[here]) for name, t, ways in self.phis[there] if ways[here] != name and ways[here] not in ("undef", "poison")]
         names = {name for name, _, _ in moves}
         out, later = [], []
