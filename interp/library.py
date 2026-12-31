@@ -756,6 +756,7 @@ def _op_secret_differ(vm, e, tf, env, bi):
 
 
 def _op_secret_wipe(vm, e, tf, env, bi):
+    _op_eval_args(vm, e, tf, env)  # argument expressions can have side effects or trap; native lowers them too
     return None
 
 
