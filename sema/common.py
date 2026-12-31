@@ -136,6 +136,7 @@ class TypedFunction:
     holes: dict[int, object] = field(default_factory=dict)  # each `???`, a holes.Hole
     before: object = None  # sema.memory.Acts: it had no mistake the last time and is as it was, so its body is not here
     never_runs: set[int] = field(default_factory=set)  # each statement and last value after a return, break, ...
+    attribute_flags: frozenset[str] = frozenset()  # semantic flags declared by the extension that owns each attribute
 
     @cached_property
     def contract_hash(self) -> str:

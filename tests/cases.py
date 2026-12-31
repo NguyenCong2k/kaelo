@@ -35,7 +35,9 @@ from sema.facts.effects import effects
 from syntax.parser import parse_source
 
 ensure_llvm_path()
-ATTRIBUTES = build_default_registry().known_attributes()
+REGISTRY = build_default_registry()
+ATTRIBUTES = REGISTRY.known_attributes()
+ATTRIBUTE_FLAGS = REGISTRY.attribute_flags()
 FOLDER = Path(__file__).parent / "cases"
 HEAD = re.compile(r"(?ms)^#(\S+) (=|refused|stops|fine) ?([^\n]*)\n(.*?)(?=^#\S+ (?:=|refused|stops|fine)|\Z)")
 VALUE = re.compile(r"(?m)^// = (-?\d+)\n(?:pub )?fn (\w+)\(\)")
@@ -66,7 +68,11 @@ def read(path: Path) -> list[Case]:
 def check(source: str, name="case.klo"):
     """(typed program or None, diagnostics)"""
     try:
-        return check_program(parse_source(source, name), ATTRIBUTES)
+        program = parse_source(source, name)
+        wrong = REGISTRY.validate_attributes(program)
+        if wrong:
+            return None, wrong
+        return check_program(program, ATTRIBUTES, attribute_flags=ATTRIBUTE_FLAGS)
     except KaeloDiagnosticError as exc:
         return None, [exc.diagnostic]
 
@@ -78,7 +84,7 @@ def shown(d) -> str:
 
 def compile_library(program, path: Path, build="release", **options):
     """Build a checked program as a shared library; returns (LLVM text, typed program)."""
-    typed, errors = check_program(program, ATTRIBUTES)
+    typed, errors = check_program(program, ATTRIBUTES, attribute_flags=ATTRIBUTE_FLAGS)
     assert typed and not errors, "\n".join(map(shown, errors))
     typed.target, typed.profile = "win64" if sys.platform == "win32" else "linux64", build
     typed.clang_flags = ["-mavx2"]

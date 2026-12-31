@@ -57,9 +57,9 @@ class Checked:
         if remember and not (front.project and front.project.extensions):
             from sema.facts.memory import Memory
             self.memory = Memory(path, (mode, target, front.include_dirs, [e.name for e in self.active]), followed={a for e in self.active if e.on_sema for a in e.attributes})
-        typed, wrong = check_program(self.program, extra_attributes=registry.known_attributes(), memory=self.memory)
+        typed, wrong = check_program(self.program, extra_attributes=registry.known_attributes(), memory=self.memory, attribute_flags=registry.attribute_flags())
         if self.memory and typed and self.memory.lacks(typed):
-            typed, wrong = check_program(self.program, extra_attributes=registry.known_attributes())
+            typed, wrong = check_program(self.program, extra_attributes=registry.known_attributes(), attribute_flags=registry.attribute_flags())
             self.memory.lacks(typed)
         self.stop_for(wrong)
         self.context.metadata["typed"] = self.typed = typed

@@ -18,7 +18,7 @@ VIEWS = ("as_slice", "as_mut_slice", "__slice")
 
 
 def on_gpu(tf) -> bool:
-    return any(a.name == "gpu" for a in tf.ast.attributes)
+    return "gpu" in tf.attribute_flags
 
 
 class Stay:

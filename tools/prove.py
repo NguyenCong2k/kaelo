@@ -1290,7 +1290,7 @@ class _Walk(LoopProofs):
                 if e.name in ("is_nan", "is_finite", "is_inf") and len(values) == 1:
                     r = self._f_pred(e.name, f0, s)
                 elif e.name in ("abs", "sqrt", "sin", "cos", "exp") and len(values) == 1:
-                    on_gpu = any(a.name == "gpu" for a in self.root.ast.attributes) and e.name in ("sin", "cos", "exp")
+                    on_gpu = "math_opaque" in self.root.attribute_flags and e.name in ("sin", "cos", "exp")
                     r = fl.method(e.name, f0, opaque_id=next(self.numbers) if on_gpu else None)
                 elif e.name in ("min", "max") and len(values) == 2 and isinstance(values[1], FVal):
                     r = fl.method(e.name, f0, self._narrow_f(values[1], s))

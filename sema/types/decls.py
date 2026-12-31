@@ -36,11 +36,13 @@ ELSEWHERE = "use '[T]' without a length for a long list: its items lie elsewhere
 
 class _DeclsMixin:
     def __init__(self, program: Program, namespace: Namespace,
-                 extra_attributes: set[str] | None = None, memory=None):
+                 extra_attributes: set[str] | None = None, memory=None,
+                 attribute_flags: dict[str, frozenset[str]] | None = None):
         self.program = program
         self.memory = memory  # sema.memory.Memory, or None
         self.ns = namespace
         self.extra_attributes = set(extra_attributes) if extra_attributes else set()
+        self.attribute_flags = {k: frozenset(v) for k, v in (attribute_flags or {}).items()}
         self.diagnostics: list[Diagnostic] = []
         self.structs: dict[str, tuple[tuple[str, str], ...]] = {}
         self.enums: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {}
@@ -653,27 +655,6 @@ class _DeclsMixin:
                 self.error(ErrorCode.E220_BAD_ATTRIBUTE, f"duplicate attribute key in '@{attr.name}'", attr)
             if attr.name == "export_c" and attr.args:
                 self.error(ErrorCode.E220_BAD_ATTRIBUTE, "'@export_c' takes no arguments", attr)
-            if attr.name == "test":
-                self._check_test_attribute(fn, attr)
-
-    def _check_test_attribute(self, fn: Function, attr):
-        given = dict(attr.args)
-        if fn.return_type is not None:
-            self.error(ErrorCode.E211_RETURN_TYPE, f"the test '{fn.name}' returns something", fn, suggested_fix="remove '-> ...'; use assert_eq(...)")
-        if len(given) > 1 or given and next(iter(given)) not in ("stops", "fuzz"):
-            self.error(ErrorCode.E220_BAD_ATTRIBUTE, "a test is one of: @test, @test(stops = \"part of the message\"), @test(fuzz = 100)", attr)
-        elif "stops" in given:
-            if not isinstance(given["stops"], str):
-                self.error(ErrorCode.E220_BAD_ATTRIBUTE, "'stops' is a part of the message the program ends with", attr,
-                           suggested_fix='write @test(stops = "out of bounds"), or "" for any message')
-            if fn.params:
-                self.error(ErrorCode.E210_BAD_CALL, f"the test '{fn.name}' has to stop, so it takes no arguments", fn)
-        elif "fuzz" in given:
-            if type(given["fuzz"]) is not int or given["fuzz"] < 1:
-                self.error(ErrorCode.E220_BAD_ATTRIBUTE, "'fuzz' is how often the test runs, 1 or more", attr, suggested_fix="write @test(fuzz = 100)")
-            if [(p.mode, p.type) for p in fn.params] != [("inout", "Rng")]:
-                self.error(ErrorCode.E204_TYPE_MISMATCH, f"the test '{fn.name}' runs with random values and takes 'mut rng: Rng'",
-                           fn, suggested_fix=f"write 'fn {fn.name}(mut rng: Rng)'")
 
     # ---- function checking ----
     def _never_known(self, kind, span):
@@ -710,7 +691,9 @@ class _DeclsMixin:
                            suggested_fix="read what the user wrote behind the program with 'env.args()'")
 
         scopes = _Scopes()
-        tf = self.tf = TypedFunction(ast=fn, canonical_name=canonical, module_id=module_id, is_pub=bool(fn.is_pub), is_method=is_method, before=before)
+        flags = frozenset(flag for attr in fn.attributes for flag in self.attribute_flags.get(attr.name, ()))
+        tf = self.tf = TypedFunction(ast=fn, canonical_name=canonical, module_id=module_id, is_pub=bool(fn.is_pub), is_method=is_method, before=before,
+                                    attribute_flags=flags)
         self.now = Checking(self_type=entry.get("receiver_type"))
         self._fix = None
 

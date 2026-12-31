@@ -59,6 +59,19 @@ class Architecture(unittest.TestCase):
         self.assertEqual((set(CORE_FUNC_ATTRS), set(CORE_STRUCT_ATTRS)), (set(ALLOWED_ATTRIBUTES), set(ALLOWED_STRUCT_ATTRIBUTES)))
         self.assertEqual(set(), brought & (set(ALLOWED_ATTRIBUTES) | set(ALLOWED_STRUCT_ATTRIBUTES)))
 
+    def test_attribute_semantics_are_extension_owned(self):
+        """F-003: sema/prover/codegen read typed flags, not attribute names owned by @test/@gpu."""
+        from extensions.registry import build_default_registry
+        for rel in ("sema/types/decls.py", "tools/prove.py", "codegen/stay.py"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn('attr.name == "test"', text, rel)
+            self.assertNotIn('a.name == "gpu"', text, rel)
+        registry = build_default_registry()
+        flags = registry.attribute_flags()
+        self.assertEqual({"gpu", "math_opaque"}, set(flags["gpu"]))
+        test_ext = next(e for e in registry.list_extensions() if e.name == "test")
+        self.assertIsNotNone(test_ext.validate_attribute)
+
     def test_checking_needs_neither_interpreter_nor_llvm(self):
         """Nor does it load them: an editor and an AI ask all the time."""
         seen, todo = set(), ["tools.cli", "tools.front"]

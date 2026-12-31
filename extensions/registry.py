@@ -41,6 +41,8 @@ class KaeloExtension:
     prepare_build: Callable[[Any, str, Any], dict[str, Any] | None] | None = None
     report_build: Callable[[ExtensionContext, dict[str, Any]], list[str]] | None = None
     cert_how: Callable[[Any, ExtensionContext, dict[str, Any]], dict[str, Any]] | None = None
+    attribute_flags: dict[str, tuple[str, ...]] = field(default_factory=dict)  # attr name -> semantic flags carried by TypedFunction
+    validate_attribute: Callable[[Any, Any], list[Diagnostic]] | None = None  # (function/method, attribute) -> diagnostics
 
 
 class ExtensionRegistry:
@@ -68,6 +70,14 @@ class ExtensionRegistry:
         for ext in self._extensions.values():
             attrs.update(ext.attributes)
         return attrs
+
+    def attribute_flags(self) -> dict[str, frozenset[str]]:
+        """Semantic flags that each extension attaches to its own attributes; sema carries them without knowing names."""
+        out: dict[str, set[str]] = {}
+        for ext in self._extensions.values():
+            for name, flags in ext.attribute_flags.items():
+                out.setdefault(name, set()).update(flags)
+        return {name: frozenset(flags) for name, flags in out.items()}
 
     def add_build_args(self, parser) -> None:
         """Let each installed extension declare its own `kaelo build` options."""
@@ -151,34 +161,38 @@ class ExtensionRegistry:
         allowed_st = set(CORE_STRUCT_ATTRS) | allowed_fn
         diags: list[Diagnostic] = []
 
-        def _check_attr(attr, allowed: set[str], target_kind: str):
-            if attr.name in allowed:
+        def _check_attr(attr, allowed: set[str], target_kind: str, owner=None):
+            if attr.name not in allowed:
+                from difflib import get_close_matches
+                close = get_close_matches(attr.name, sorted(allowed), n=1, cutoff=0.6)
+                fix = (f"did you mean '@{close[0]}'?" if close
+                       else f"there are: {', '.join('@' + a for a in sorted(allowed))}")
+                diags.append(Diagnostic(
+                    ErrorCode.E105_UNKNOWN_ATTRIBUTE,
+                    f"unknown {target_kind} attribute '@{attr.name}'",
+                    span=getattr(attr, "span", None),
+                    node_id=getattr(attr, "node_id", None),
+                    suggested_fix=fix,
+                ))
                 return
-            from difflib import get_close_matches
-            close = get_close_matches(attr.name, sorted(allowed), n=1, cutoff=0.6)
-            fix = (f"did you mean '@{close[0]}'?" if close
-                   else f"there are: {', '.join('@' + a for a in sorted(allowed))}")
-            diags.append(Diagnostic(
-                ErrorCode.E105_UNKNOWN_ATTRIBUTE,
-                f"unknown {target_kind} attribute '@{attr.name}'",
-                span=getattr(attr, "span", None),
-                node_id=getattr(attr, "node_id", None),
-                suggested_fix=fix,
-            ))
+            for ext in self.list_extensions():
+                if ext.validate_attribute is not None and attr.name in ext.attributes:
+                    diags.extend(ext.validate_attribute(owner, attr) or ())
+                    break
 
         units = list(getattr(program, "modules", ()) or ())
         progs = [u.program for u in units] if units else [program]
         for pr in progs:
             for fn in getattr(pr, "functions", ()):
                 for a in getattr(fn, "attributes", ()):
-                    _check_attr(a, allowed_fn, "function")
+                    _check_attr(a, allowed_fn, "function", fn)
             for imp in getattr(pr, "impls", ()):
                 for m in getattr(imp, "methods", ()):
                     for a in getattr(m, "attributes", ()):
-                        _check_attr(a, allowed_fn, "method")
+                        _check_attr(a, allowed_fn, "method", m)
             for st in getattr(pr, "structs", ()):
                 for a in getattr(st, "attributes", ()):
-                    _check_attr(a, allowed_st, "struct")
+                    _check_attr(a, allowed_st, "struct", st)
         return diags
 
     def run_stage(

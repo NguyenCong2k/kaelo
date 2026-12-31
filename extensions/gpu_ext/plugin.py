@@ -224,7 +224,7 @@ def _validate_gpu_body(tf, typed, is_kernel: bool, diags: list[Diagnostic], chec
 
 
 def _gpu_on_sema(typed, ctx: ExtensionContext):
-    names = [name for name in typed.function_order if any(a.name == "gpu" for a in typed.functions[name].ast.attributes)]
+    names = [name for name in typed.function_order if "gpu" in typed.functions[name].attribute_flags]
     if not names:
         return typed
     from codegen.card import check
@@ -277,4 +277,5 @@ EXTENSION = KaeloExtension(
     add_build_args=_gpu_add_build_args,
     cert_options=("gpu_backend",),
     prepare_build=_gpu_prepare_build,
+    attribute_flags={"gpu": ("gpu", "math_opaque")},
 )
