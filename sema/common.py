@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from functools import cached_property, lru_cache
 from typing import Any, Callable, NamedTuple
 
@@ -96,8 +97,40 @@ class CallSite(NamedTuple):
     require_id: int
 
 
+def _freeze_value(value):
+    """Deeply read-only view of plain metadata containers; open objects (AST nodes, Hole) stay as they are."""
+    if isinstance(value, dict):
+        return MappingProxyType({k: _freeze_value(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_value(v) for v in value)
+    if isinstance(value, set):
+        return frozenset(_freeze_value(v) for v in value)
+    if isinstance(value, frozenset):
+        return frozenset(_freeze_value(v) for v in value)
+    return value
+
+
+def _freeze_mapping(value: dict):
+    return MappingProxyType({k: _freeze_value(v) for k, v in value.items()})
+
+
+class _Sealed:
+    """Refuse any attribute write after a sema result has been sealed."""
+    _sealed = False
+
+    def __setattr__(self, name, value):
+        if getattr(self, "_sealed", False):
+            raise AttributeError(f"{type(self).__name__} is read-only after sema; cannot set {name}")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name):
+        if getattr(self, "_sealed", False):
+            raise AttributeError(f"{type(self).__name__} is read-only after sema; cannot delete {name}")
+        object.__delattr__(self, name)
+
+
 @dataclass
-class TypedFunction:
+class TypedFunction(_Sealed):
     """A function with what the checker found out about it. The keys are ids of nodes; a variable has the id of where it is declared."""
     ast: Any
     canonical_name: str = ""
@@ -107,8 +140,6 @@ class TypedFunction:
     signature_text: str = ""
     requires: tuple[str, ...] = ()  # as it is written
     ensures: tuple[str, ...] = ()
-    kept: tuple[int, ...] = ()      # which of `ensures` a release build checks too; tools/build.py decides
-    kept_requires: tuple[int, ...] = ()  # which of `requires` a release build with --keep-contracts checks
     result_decl_id: int | None = None
     param_types: dict[int, str] = field(default_factory=dict)
     decl_types: dict[int, str] = field(default_factory=dict)
@@ -141,6 +172,25 @@ class TypedFunction:
     never_runs: set[int] = field(default_factory=set)  # each statement and last value after a return, break, ...
     attribute_flags: frozenset[str] = frozenset()  # semantic flags declared by the extension that owns each attribute
 
+    _DICT_FIELDS = (
+        "param_types", "decl_types", "loop_var_types", "expr_types", "resolved",
+        "call_targets", "extern_calls", "fn_ptr_calls", "method_calls", "builtin_calls",
+        "enum_inits", "match_info", "tuple_lets", "closures", "parallel_info",
+        "alias_info", "expr_alias", "holes",
+    )
+    _SET_FIELDS = ("bounds_proven", "finite_compare_nodes", "nsz_compare_nodes", "given_away", "never_runs")
+
+    def seal(self):
+        """Make all checked metadata read-only for every later layer."""
+        if getattr(self, "_sealed", False):
+            return self
+        for name in self._DICT_FIELDS:
+            object.__setattr__(self, name, _freeze_mapping(getattr(self, name)))
+        for name in self._SET_FIELDS:
+            object.__setattr__(self, name, frozenset(getattr(self, name)))
+        object.__setattr__(self, "_sealed", True)
+        return self
+
     @cached_property
     def contract_hash(self) -> str:
         """Changes when the name, the types or the promises do."""
@@ -153,10 +203,6 @@ class TypedFunction:
     def mutates_receiver(self, call) -> bool:
         return (self.builtin_calls.get(call.node_id, {}).get("kind") in MUTATING_KINDS
                 or call.receiver_inout or self.method_calls.get(call.node_id, {}).get("self_mode") == "inout")
-
-    def promised(self, profile) -> list[tuple]:
-        """Each `ensure` that is checked when the function ends, with its text."""
-        return [both for i, both in enumerate(zip(self.ast.ensures, self.ensures)) if profile == "debug" or i in self.kept]
 
     def fn_refs(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
         """First-class function references `(canonical, params, ret)`, hiding whether the body came from cache."""
@@ -226,7 +272,7 @@ class Checking:
 
 
 @dataclass
-class TypedProgram:
+class TypedProgram(_Sealed):
     ast: Any
     functions: dict[str, TypedFunction]
     structs: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
@@ -241,12 +287,18 @@ class TypedProgram:
     # Frozen build configuration; tools/compile.py constructs and passes it explicitly.
     build: BuildConfig = field(default_factory=BuildConfig)
 
-    def checked_requires(self, tf, config: BuildConfig | None = None):
-        """The exact entry checks seen by code generation and GPU residency analysis."""
-        cfg = config or self.build
-        if cfg.profile == "debug" or cfg.check_entry_contracts and any(a.name == "export_c" for a in tf.ast.attributes):
-            return range(len(tf.requires))
-        return tf.kept_requires if cfg.keep_contracts else ()
+    def seal(self):
+        """Freeze the checked program and every function result into read-only input."""
+        if getattr(self, "_sealed", False):
+            return self
+        for tf in self.functions.values():
+            tf.seal()
+        object.__setattr__(self, "functions", MappingProxyType(dict(self.functions)))
+        for name in ("structs", "enums", "struct_meta", "enum_meta", "externs", "ends"):
+            object.__setattr__(self, name, _freeze_mapping(getattr(self, name)))
+        object.__setattr__(self, "owning_structs", frozenset(self.owning_structs))
+        object.__setattr__(self, "_sealed", True)
+        return self
 
     def lies_in_memory(self, t) -> bool:
         """Whether a list of fixed length lies in the values of this type: for a machine they are addresses, see codegen/base.py."""

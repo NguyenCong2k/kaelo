@@ -19,6 +19,7 @@ from pathlib import Path
 
 from core.clang import cache_dir, digest, keep, run_clang
 from core.codegen_result import CodegenResult
+from core.config import ContractPlan
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import PRIMITIVES
 from core.tree import AssignStmt, BreakStmt, ContinueStmt, Field, Index, Lit, ParallelForStmt, ReturnStmt, Var, walk, replace
@@ -80,13 +81,14 @@ def goes_there(typed, t, seen=()) -> bool:
 
 class Card:
     """What the card runs of one program."""
-    def __init__(self, typed, config, result):
+    def __init__(self, typed, config, result, contract_plan: ContractPlan):
         self.typed, self.config = typed, config or typed.build
         self.result = result
+        self.contract_plan = contract_plan
         self.result.card = self
         self.parts, self.types, self.stops, self.loops = [], [], [], []
         self.kernels = {PTX_START: [], CL_START: []}
-        self.stay = Stay(typed, self.config)
+        self.stay = Stay(typed, self.config, self.contract_plan)
         self.wanted, self.made = [], set()  # functions that a loop calls
 
     def stop(self, reason, node) -> int:
@@ -113,7 +115,7 @@ class Card:
                 if way := calls_itself(name, typed):
                     raise CodegenAbort(Diagnostic(ErrorCode.E216_UNSUPPORTED_TYPE, f"a loop of a @gpu function runs on a graphics card, and there no function calls itself: {' -> '.join(way)}",
                                                   span=tf.ast.span, node_id=tf.ast.node_id, suggested_fix="write it as a loop"))
-                emitter = CardEmitter(replace(tf, ast=replace(tf.ast, attributes=())), typed, self.config, self.result)
+                emitter = CardEmitter(replace(tf, ast=replace(tf.ast, attributes=())), typed, self.config, self.result, self.contract_plan)
                 self.parts.append("\n".join(emitter.generate()))
             else:
                 self.parts.append(self.result.glue[name])
@@ -186,8 +188,8 @@ class CardEmitter(FunctionEmitter):
     """Writes one function, or the body of a loop, for the card."""
     divides_wide = True
 
-    def __init__(self, tf, typed, config, result):
-        super().__init__(tf, typed, config, result)
+    def __init__(self, tf, typed, config, result, contract_plan):
+        super().__init__(tf, typed, config, result, contract_plan)
         self.debug_info = None
 
     def refuse(self, what, node):
@@ -263,7 +265,7 @@ def use_of(tf, loop, decl) -> int:
 def add_loop(g, s, context, held, tag) -> str | None:
     """The loop `s` of `g` for the card; returns the symbol of its description."""
     typed, info = g.typed, g.tf.parallel_info[s.node_id]
-    there = CardEmitter(g.tf, typed, g.config, g.result)
+    there = CardEmitter(g.tf, typed, g.config, g.result, g.contract_plan)
     fields = []
     for d, typ, how, at in held:
         elem, written = vec_elem(typ) or slice_elem(typ), d in info["written"]
@@ -357,11 +359,12 @@ def calls_itself(start, typed) -> list[str] | None:
     return visit(start)
 
 
-def check(typed, config=None) -> list[Diagnostic]:
+def check(typed, config=None, contract_plan: ContractPlan | None = None) -> list[Diagnostic]:
     """What stands in the way of running the loops of this program on a card."""
     cfg = config or typed.build
+    plan = contract_plan or ContractPlan()
     result = CodegenResult()
-    card = Card(typed, cfg, result)
+    card = Card(typed, cfg, result, plan)
     wrong = []
     for name in typed.function_order:
         tf = typed.functions[name]
@@ -372,7 +375,7 @@ def check(typed, config=None) -> list[Diagnostic]:
             wrong.append(Diagnostic(ErrorCode.E216_UNSUPPORTED_TYPE, f"the @gpu function '{tf.ast.name}' has no 'parallel for'", span=tf.ast.span, node_id=tf.ast.node_id,
                                     suggested_fix="write what happens to one item inside 'parallel for i in 0..out.len { ... }'"))
         try:
-            FunctionEmitter(tf, typed, cfg, result).generate()
+            FunctionEmitter(tf, typed, cfg, result, plan).generate()
             card.code()
         except CodegenAbort as why:
             wrong.append(why.diagnostic)

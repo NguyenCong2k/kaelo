@@ -47,4 +47,5 @@ def _checked(program, ns, attribute_policy, memory):
     if own_diags:
         return None, in_words(own_diags, ns)
     assert_builtin_kinds(typed)
+    typed.seal()
     return typed, []

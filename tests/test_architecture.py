@@ -181,8 +181,8 @@ class Architecture(unittest.TestCase):
         """Build options live on frozen BuildConfig and codegen outputs on CodegenResult; TypedProgram stays read-only input."""
         from dataclasses import FrozenInstanceError, fields
         from core.codegen_result import CodegenResult
-        from core.config import BuildConfig
-        from sema.common import TypedProgram
+        from core.config import BuildConfig, ContractPlan
+        from sema.common import TypedFunction, TypedProgram
         cfg = BuildConfig()
         with self.assertRaises(FrozenInstanceError):
             cfg.target = "linux-x64"
@@ -194,6 +194,12 @@ class Architecture(unittest.TestCase):
         }
         self.assertEqual(set(), tp_fields & removed_build)
         self.assertIn("build", tp_fields)
+        self.assertEqual(set(), {"kept", "kept_requires"} & {f.name for f in fields(TypedFunction)})
+        self.assertFalse(hasattr(TypedFunction, "promised"))
+        self.assertFalse(hasattr(TypedProgram, "checked_requires"))
+        plan = ContractPlan()
+        with self.assertRaises(TypeError):
+            plan.kept["x"] = (0,)
         outputs = {"card", "runtime_object", "outlined", "debug_info", "glue", "literals", "constant_lists", "symbol_uses"}
         self.assertEqual(set(), tp_fields & outputs)
         self.assertTrue(outputs <= {f.name for f in fields(CodegenResult)})
@@ -204,8 +210,8 @@ class Architecture(unittest.TestCase):
         self.assertNotIn('bi["view"] =', (ROOT / "interp" / "builtins.py").read_text(encoding="utf-8"))
 
         # Runtime snapshot: interpreter caches and codegen plain scopes must not write sema data.
-        import copy
         import sys
+        from collections.abc import Mapping
         if __package__:
             from .cases import check
         else:
@@ -213,16 +219,40 @@ class Architecture(unittest.TestCase):
         from codegen import generate
         from interp.machine import Interpreter
 
+        def plain(value):
+            if isinstance(value, Mapping):
+                return {k: plain(v) for k, v in value.items()}
+            if isinstance(value, (list, tuple)):
+                return tuple(plain(v) for v in value)
+            if isinstance(value, (set, frozenset)):
+                return frozenset(plain(v) for v in value)
+            return value
+
         def snapshot(typed):
             return {
-                name: (copy.deepcopy(tf.builtin_calls), dict(tf.expr_types), dict(tf.decl_types),
-                       dict(tf.resolved), set(tf.given_away))
+                name: (plain(tf.builtin_calls), plain(tf.expr_types), plain(tf.decl_types),
+                       plain(tf.resolved), plain(tf.given_away))
                 for name, tf in typed.functions.items()
             }
 
+        # The checked program itself is sealed read-only, including nested metadata containers.
         const_source = "const P: Slice[int] = [2, 3, 5, 7]\nfn t0() -> int { P.sum() }"
         typed, errors = check(const_source)
         self.assertEqual([], [d.message for d in errors])
+        self.assertTrue(typed._sealed and typed.functions["t0"]._sealed)
+        with self.assertRaises(AttributeError):
+            typed.functions["t0"].is_pub = True
+        with self.assertRaises(TypeError):
+            typed.functions["t0"].expr_types[0] = "String"
+        with self.assertRaises(TypeError):
+            typed.functions["t0"].builtin_calls[0] = {}
+        with self.assertRaises(AttributeError):
+            typed.functions["t0"].given_away.add(0)
+        with self.assertRaises(TypeError):
+            typed.functions["new"] = typed.functions["t0"]
+        with self.assertRaises(AttributeError):
+            typed.owning_structs.add("X")
+
         before = snapshot(typed)
         self.assertEqual(17, Interpreter(typed).call_function("t0", []))
         self.assertEqual(before, snapshot(typed))
@@ -236,6 +266,21 @@ class Architecture(unittest.TestCase):
         ir, errors, _ = generate(typed, BuildConfig(target=target, profile="release", clang_flags=()))
         self.assertTrue(ir)
         self.assertEqual([], [d.message for d in errors])
+        self.assertEqual(before, snapshot(typed))
+
+        # Contract planning is per-build session data; it must not write back onto TypedFunction.
+        from tools.compile import plan_contracts
+        contract_source = ("fn need(n: int) -> int require n > 0 { n }\n"
+                           "fn work() -> int ensure result > 0 { need(1) }\n"
+                           "fn main() { print(work()) }\n")
+        typed, errors = check(contract_source)
+        self.assertEqual([], [d.message for d in errors])
+        before = snapshot(typed)
+        cfg = BuildConfig(target=target, profile="release", keep_contracts=True, clang_flags=())
+        plan, doubts, calls = plan_contracts(typed, "exe", fast=True, keep_ensure=True, config=cfg)
+        self.assertIsInstance(plan, ContractPlan)
+        tf = typed.functions["work"]
+        self.assertTrue(plan.promised(tf, "release"))
         self.assertEqual(before, snapshot(typed))
 
     def test_builtin_ops_contract(self):

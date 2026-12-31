@@ -1,7 +1,9 @@
 """Frozen build configuration passed separately from the immutable `TypedProgram`."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Mapping
 
 
 @dataclass(frozen=True)
@@ -21,3 +23,29 @@ class BuildConfig:
     keep_contracts: bool = False        # keep required entry checks and unproven postconditions in release
     clang_flags: tuple[str, ...] = ("-mavx2",)
     gpu: bool = False                   # the loops of @gpu functions run on a graphics card if there is one
+
+
+@dataclass(frozen=True)
+class ContractPlan:
+    """Per-build decision about which contracts codegen emits; never stored on sema data."""
+    kept: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    kept_requires: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        object.__setattr__(self, "kept", MappingProxyType(dict(self.kept)))
+        object.__setattr__(self, "kept_requires", MappingProxyType(dict(self.kept_requires)))
+
+    @staticmethod
+    def _name(tf) -> str:
+        return tf.canonical_name or tf.ast.name
+
+    def promised(self, tf, profile: str) -> list[tuple]:
+        """Each `ensure` checked for this function in this build, with its text."""
+        kept = self.kept.get(self._name(tf), ())
+        return [both for i, both in enumerate(zip(tf.ast.ensures, tf.ensures)) if profile == "debug" or i in kept]
+
+    def checked_requires(self, typed, tf, config: BuildConfig):
+        """The exact entry checks seen by code generation and GPU residency analysis."""
+        if config.profile == "debug" or config.check_entry_contracts and any(a.name == "export_c" for a in tf.ast.attributes):
+            return range(len(tf.requires))
+        return self.kept_requires.get(self._name(tf), ()) if config.keep_contracts else ()

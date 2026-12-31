@@ -181,7 +181,7 @@ class Server:
             here = [x for x in here if x.span.line == line and begin < x.span.col + x.span.length]
             for x in sorted(here, key=lambda x: x.span.length):
                 called = tf.method_calls.get(x.node_id) or tf.call_targets.get(x.node_id)
-                called = typed.functions.get(called["callee"] if isinstance(called, dict) else called)
+                called = typed.functions.get(called["callee"] if hasattr(called, "get") else called)
                 if called is not None:
                     return self.says(called), None if of_library(called.ast.span) else called.ast.span
                 if isinstance(x, Var):

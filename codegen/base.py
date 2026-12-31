@@ -9,6 +9,7 @@ from core.tree import (
     AssignStmt, Call, CompoundAssignStmt, DeferStmt, ExprStmt, Field, ForStmt, IfExpr, IfStmt, Implies, LetStmt, LockStmt, Match, OldExpr,
     ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, TupleLetStmt, UnsafeStmt, Var, WhileStmt, operands, walk,
 )
+from core.config import ContractPlan
 from core.diagnostics import Diagnostic, ErrorCode
 from sema import TypedFunction, TypedProgram, int_bits
 from core.c_abi import c_ext
@@ -45,8 +46,9 @@ def old_values(promised) -> list:
     return [x for clause, _ in promised for x in walk(clause) if isinstance(x, OldExpr)]
 
 
-def heap_types(typed: TypedProgram, config=None) -> dict:
+def heap_types(typed: TypedProgram, config=None, contract_plan: ContractPlan | None = None) -> dict:
     """Which lists and arenas the program uses."""
+    plan = contract_plan or ContractPlan()
     vec_elems: set[str] = set()
     use_arena = False
     seen_types: set[str] = set()
@@ -81,7 +83,7 @@ def heap_types(typed: TypedProgram, config=None) -> dict:
         scan_type(t)
     cfg = config or typed.build
     for tf in typed.functions.values():
-        copied = old_values(tf.promised(cfg.profile))
+        copied = old_values(plan.promised(tf, cfg.profile))
         for t in tf.param_types.values():
             scan_type(made("Vec", slice_elem(t)) if copied and slice_elem(t) else t)
         for t in tf.decl_types.values():
@@ -190,11 +192,12 @@ class BaseMixin:
         self.emit(f"call void {glue(self, t, True)}(ptr {kept})")
         return value if self.in_memory(t) else self.get(t, kept)
 
-    def __init__(self, tf: TypedFunction, typed: TypedProgram, config, result):
+    def __init__(self, tf: TypedFunction, typed: TypedProgram, config, result, contract_plan: ContractPlan):
         self.tf = tf
         self.fn = tf.ast
         self.typed = typed
         self.result = result
+        self.contract_plan = contract_plan
         self.config = config or typed.build
         self.structs = typed.structs
         self.enums = typed.enums
@@ -394,7 +397,7 @@ class BaseMixin:
 
     def _remember_old(self):
         """Keep a copy of each parameter that `old(...)` reads, and let the names in there mean that copy."""
-        self.promised = self.tf.promised(self.profile)
+        self.promised = self.contract_plan.promised(self.tf, self.profile)
         if not self.promised:
             return
         given = {p.node_id for p in self.fn.params}
@@ -481,7 +484,7 @@ class BaseMixin:
         return self.lower_expr(clause)
 
     def _emit_requires(self):
-        for i in self.typed.checked_requires(self.tf, self.config):
+        for i in self.contract_plan.checked_requires(self.typed, self.tf, self.config):
             req, written = self.fn.requires[i], self.tf.requires[i]
             self._cur_node = req
             ok_v = self._lower_contract_bool(req)

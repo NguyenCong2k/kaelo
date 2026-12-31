@@ -1,6 +1,7 @@
 """Immutable proof state, symbolic values, exceptions, and stable promise records."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import NamedTuple
 
 from sema.common import CallSite
@@ -84,4 +85,4 @@ class Bodiless(Exception):
     """The body of this function is needed, and `kaelo check` left it out (sema/facts/memory.py): then the program is read again with all of them."""
 
 def _callee(target):
-    return target.get("callee") if isinstance(target, dict) else target
+    return target.get("callee") if isinstance(target, Mapping) else target

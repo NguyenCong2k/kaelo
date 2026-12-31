@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from core.codegen_result import CodegenResult
-from core.config import BuildConfig
+from core.config import BuildConfig, ContractPlan
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import TRIPLES, enum_slot_count, in_box, is_pointer, ll_type
 from sema import TypedProgram
@@ -39,15 +39,17 @@ class FunctionEmitter(BaseMixin, ClearMixin, CMixin, ExpressionsMixin, Container
     """Writes one function."""
 
 
-def generate(typed: TypedProgram, config: BuildConfig | None = None) -> tuple[str | None, list[Diagnostic], CodegenResult]:
+def generate(typed: TypedProgram, config: BuildConfig | None = None,
+             contract_plan: ContractPlan | None = None) -> tuple[str | None, list[Diagnostic], CodegenResult]:
     cfg = config or typed.build
+    plan = contract_plan or ContractPlan()
     result = CodegenResult()
     result.debug_info = DebugInfoBuilder(typed.ast.span.file, target=cfg.target) if cfg.profile == "debug" else None
     from . import card
-    result.card = card.Card(typed, cfg, result) if cfg.gpu and cfg.target in card.TARGETS else None
+    result.card = card.Card(typed, cfg, result, plan) if cfg.gpu and cfg.target in card.TARGETS else None
     parts, inner_types, wrong = [], [], []
     for name in typed.function_order:
-        emitter = FunctionEmitter(typed.functions[name], typed, cfg, result)
+        emitter = FunctionEmitter(typed.functions[name], typed, cfg, result, plan)
         try:
             parts += ["\n".join(emitter.generate()), *emitter.extra_functions]
             inner_types += emitter.extra_types
@@ -76,7 +78,7 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None) -> tuple[st
         parts.append(_test_entry(typed, parallel, result))
     elif cfg.emit_exe:
         parts.append(_program_entry(typed, parallel, runtime))
-    memory = heap_types(typed, cfg)
+    memory = heap_types(typed, cfg, plan)
     containers = [*(f"{vec_ll_type(t)} = type {{ ptr, i64, i64 }}" for t in memory["lists"]), *["%arena = type { ptr, i64, i64 }"] * memory["arena"]]
     if runtime or named & heap.FUNCTIONS:
         own_heap = library and cfg.target == "win64" and not cfg.heap_stats and cfg.emit_exe

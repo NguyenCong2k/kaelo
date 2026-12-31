@@ -492,7 +492,7 @@ class StatementsMixin:
 
     def _outline(self, ctx_ty, field_specs, body):
         """An emitter for `body` (statements or one expression) in its own function."""
-        sub = type(self)(self.tf, self.typed, self.config, self.result)
+        sub = type(self)(self.tf, self.typed, self.config, self.result, self.contract_plan)
         sub._allocated_bindings = set()
         (sub._collect_stmt_allocas if isinstance(body, (tuple, list)) else sub._collect_expr_allocas)(body)
         sub.lines += ["entry:", *("  " + a for a in sub.allocas)]

@@ -13,7 +13,7 @@ from pathlib import Path
 from codegen import generate
 from codegen.c_abi import shims
 from core.clang import cache_dir, clang, digest, ensure_llvm_path, keep, run_clang
-from core.config import BuildConfig
+from core.config import BuildConfig, ContractPlan
 from core.diagnostics import ErrorCode
 from core.layout import TRIPLES
 from runtime.cache import can_lto, linker_flags
@@ -109,8 +109,8 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
         keep_contracts=keep_contracts,
         gpu=bool(checked.context.metadata.get("gpu_enabled", False)),
     )
-    doubts, calls = ([], []) if debug else plan_contracts(typed, kind, fast, keep_ensure or keep_contracts, config)
-    text, wrong, result = generate(typed, config)
+    plan, doubts, calls = (ContractPlan(), [], []) if debug else plan_contracts(typed, kind, fast, keep_ensure or keep_contracts, config)
+    text, wrong, result = generate(typed, config, contract_plan=plan)
     checked.stop_for(wrong)
     text = checked.stage("on_ir", text)
     abi_session = checked.context.metadata.get("abi_session") or {"enabled": False}
@@ -162,12 +162,11 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
 def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = None):
     """Select release checks before lowering. Only an explicit proof at every direct call
     can remove a precondition. A reference, an external caller or wrapping arithmetic
-    makes that proof insufficient."""
+    makes that proof insufficient. Returns `(ContractPlan, doubts, calls)` without mutating sema data."""
     cfg = config or typed.build
     prover, needed, indirect = Prover(typed, checked=cfg.checked), set(), set()
-    doubts, open_calls = [], []
+    doubts, open_calls, kept, kept_requires = [], [], {}, {}
     for name, tf in typed.functions.items():
-        tf.kept = tf.kept_requires = ()
         indirect.update(canonical for canonical, _params, _ret in tf.fn_refs())
         if not prover.has(name):
             continue
@@ -175,7 +174,7 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
         if not of_library(tf.ast.span):
             ensures, calls = prover.promises(name)
             if keep_ensure:
-                tf.kept = tuple(i for i, p in enumerate(ensures) if fast or not p.proven)
+                kept[name] = tuple(i for i, p in enumerate(ensures) if fast or not p.proven)
             for clause, p in zip(tf.ast.ensures, ensures, strict=True):
                 if not p.proven:
                     doubts.append({"file": clause.span.file, "line": p.line, "ensure": p.text, "checked": keep_ensure})
@@ -189,14 +188,15 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
             if not tf.requires or of_library(tf.ast.span):
                 continue
             all_checks = fast or name == "main" or name in indirect or (kind != "exe" and tf.is_pub) or any(a.name == "export_c" for a in tf.ast.attributes)
-            tf.kept_requires = tuple(i for i, req in enumerate(tf.ast.requires) if all_checks or (name, req.node_id) in needed)
+            kept_requires[name] = tuple(i for i, req in enumerate(tf.ast.requires) if all_checks or (name, req.node_id) in needed)
 
+    plan = ContractPlan(kept, kept_requires)
     calls = []
     for file, p in open_calls:
         if p.call_site.callee == "*":
             calls.append({"file": file, "line": p.line, "require": p.text, "checked": bool(cfg.keep_contracts), "indirect": True})
             continue
         callee = typed.functions[p.call_site.callee]
-        checked = any(callee.ast.requires[i].node_id == p.call_site.require_id for i in typed.checked_requires(callee, cfg))
+        checked = any(callee.ast.requires[i].node_id == p.call_site.require_id for i in plan.checked_requires(typed, callee, cfg))
         calls.append({"file": file, "line": p.line, "require": p.text, "checked": checked})
-    return doubts, calls
+    return plan, doubts, calls
