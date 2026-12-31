@@ -255,6 +255,22 @@ class Architecture(unittest.TestCase):
         self.assertIn('INTERP_BUILTIN_OPS["map_slot"]', machine)
         self.assertNotIn("evaluate_library", machine)
 
+    def test_builtin_ops_metadata_drives_sema_contracts(self):
+        """Ownership, effects, and thread-shared sets are derived from OpSpec, while APIS effects stay in sync with it."""
+        from core.ops import BUILTIN_OPS
+        from sema.facts.effects import OF_KIND, SHARED
+        from sema.names.library import APIS
+        from sema.owners.keeps import GIVEN, TAKEN
+        self.assertEqual({"lib_" + kind: effect for effect, _p, _r, kind in APIS.values() if effect}, OF_KIND)
+        self.assertEqual({kind for kind, spec in BUILTIN_OPS.items() if spec.category == "shared"}, set(SHARED))
+        self.assertEqual({kind for kind, spec in BUILTIN_OPS.items() if spec.may_keep_operands}, set(GIVEN))
+        self.assertEqual({kind for kind, spec in BUILTIN_OPS.items() if spec.may_consume_receiver}, set(TAKEN))
+        self.assertEqual({
+            "vec_push", "vec_resize", "array_of", "array_fill", "lib_insert", "lib_set_insert",
+            "lib_chan_send", "lib_unwrap_or", "lib_box", "lib_box_into_raw", "lib_mutex_new", "lib_try",
+        }, set(GIVEN))
+        self.assertEqual({"lib_into_inner", "lib_unwrap_or"}, set(TAKEN))
+
     def test_proof_walk_phase_state_is_explicit(self):
         """Proof phase state lives in WalkPhase/FloatFacts and is switched only through phase_scope."""
         from dataclasses import fields

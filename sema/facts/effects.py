@@ -10,13 +10,13 @@ of its own: what `f` does counts for whoever named the function or wrote the clo
 from __future__ import annotations
 
 from core.diagnostics import Diagnostic, ErrorCode
+from core.ops import BUILTIN_OPS
 from core.tree import AssignStmt, BreakStmt, Call, ContinueStmt, ExprStmt, LockStmt, MethodCall, ReturnStmt, StructLit, walk
 from syntax.display import readable
-from sema.names.library import APIS
 from sema.owners.keeps import READ
 
-SHARED = ("lib_atomic_", "lib_chan_", "lib_mutex_", "lib_into_inner")  # kinds of calls: the value belongs to several threads
-OF_KIND = {"lib_" + kind: effect for effect, _params, _result, kind in APIS.values() if effect}
+SHARED = frozenset(kind for kind, spec in BUILTIN_OPS.items() if spec.category == "shared")
+OF_KIND = {kind: spec.effect for kind, spec in BUILTIN_OPS.items() if spec.effect}
 
 
 def calls(tf) -> set[str]:
@@ -74,7 +74,7 @@ def _touches(tf, nodes=None) -> set[str]:
         return set(tf.before.touches)
     nodes = list(walk(tf.ast.body)) if nodes is None else nodes
     kinds = {tf.builtin_calls.get(x.node_id, {}).get("kind") or "" for x in nodes}
-    return {"what other threads use"} if any(k.startswith(SHARED) for k in kinds) or any(isinstance(x, LockStmt) for x in nodes) else set()
+    return {"what other threads use"} if kinds & SHARED or any(isinstance(x, LockStmt) for x in nodes) else set()
 
 
 def what_runs(typed) -> dict[str, set[str]]:

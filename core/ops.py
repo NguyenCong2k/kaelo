@@ -14,10 +14,13 @@ class OpSpec:
     category: str
     mutates_receiver: bool = False
     effect: str | None = None
+    may_keep_operands: bool = False    # ownership pass: the callee may store or consume its arguments/receiver
+    may_consume_receiver: bool = False  # ownership pass: a method call may take the value out of its receiver
 
 
-def _spec(kind: str, category: str, mutates_receiver: bool = False, effect: str | None = None) -> tuple[str, OpSpec]:
-    return kind, OpSpec(kind, category, mutates_receiver, effect)
+def _spec(kind: str, category: str, mutates_receiver: bool = False, effect: str | None = None,
+          *, may_keep_operands: bool = False, may_consume_receiver: bool = False) -> tuple[str, OpSpec]:
+    return kind, OpSpec(kind, category, mutates_receiver, effect, may_keep_operands, may_consume_receiver)
 
 
 _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
@@ -58,12 +61,12 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
 
     # ---- Vectors ----
     _spec("vec_new", "vec"),
-    _spec("vec_push", "vec", mutates_receiver=True),
+    _spec("vec_push", "vec", mutates_receiver=True, may_keep_operands=True),
     _spec("vec_pop", "vec", mutates_receiver=True),
     _spec("vec_try_pop", "vec", mutates_receiver=True),
     _spec("vec_clear", "vec", mutates_receiver=True),
     _spec("vec_reserve", "vec", mutates_receiver=True),
-    _spec("vec_resize", "vec", mutates_receiver=True),
+    _spec("vec_resize", "vec", mutates_receiver=True, may_keep_operands=True),
     _spec("vec_truncate", "vec", mutates_receiver=True),
     _spec("vec_swap", "vec", mutates_receiver=True),
     _spec("vec_swap_remove", "vec", mutates_receiver=True),
@@ -94,7 +97,7 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     # ---- Maps & Sets ----
     _spec("map_slot", "map"),
     _spec("lib_map_new", "map"),
-    _spec("lib_insert", "map", mutates_receiver=True),
+    _spec("lib_insert", "map", mutates_receiver=True, may_keep_operands=True),
     _spec("lib_get", "map"),
     _spec("lib_look", "map"),
     _spec("lib_remove", "map", mutates_receiver=True),
@@ -102,7 +105,7 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     _spec("lib_map_clear", "map", mutates_receiver=True),
     _spec("lib_map_keys", "map"),
     _spec("lib_set_new", "set"),
-    _spec("lib_set_insert", "set", mutates_receiver=True),
+    _spec("lib_set_insert", "set", mutates_receiver=True, may_keep_operands=True),
     _spec("lib_set_remove", "set", mutates_receiver=True),
     _spec("lib_set_contains", "set"),
     _spec("lib_set_clear", "set", mutates_receiver=True),
@@ -148,17 +151,17 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     _spec("lib_opt_is_none", "control"),
     _spec("lib_res_is_ok", "control"),
     _spec("lib_res_is_err", "control"),
-    _spec("lib_try", "control"),
-    _spec("lib_unwrap_or", "control"),
+    _spec("lib_try", "control", may_keep_operands=True),
+    _spec("lib_unwrap_or", "control", may_keep_operands=True, may_consume_receiver=True),
     _spec("lib_panic", "control"),
     _spec("lib_hole", "control"),
-    _spec("lib_box", "memory"),
+    _spec("lib_box", "memory", may_keep_operands=True),
     _spec("lib_take", "memory"),
     _spec("lib_copy", "memory"),
     _spec("deep_clone", "memory"),
     _spec("lib_sort_by", "seq"),
-    _spec("array_of", "array"),
-    _spec("array_fill", "array"),
+    _spec("array_of", "array", may_keep_operands=True),
+    _spec("array_fill", "array", may_keep_operands=True),
     _spec("constant", "const"),
 
     # ---- RNG ----
@@ -169,11 +172,11 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
 
     # ---- Concurrency ----
     _spec("lib_chan_new", "shared"),
-    _spec("lib_chan_send", "shared"),
+    _spec("lib_chan_send", "shared", may_keep_operands=True),
     _spec("lib_chan_receive", "shared"),
     _spec("lib_chan_close", "shared"),
-    _spec("lib_mutex_new", "shared"),
-    _spec("lib_into_inner", "shared"),
+    _spec("lib_mutex_new", "shared", may_keep_operands=True),
+    _spec("lib_into_inner", "shared", may_consume_receiver=True),
     _spec("lib_atomic_new", "shared"),
     _spec("lib_atomic_load", "shared"),
     _spec("lib_atomic_store", "shared"),
@@ -192,7 +195,7 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     _spec("lib_c_text", "ffi"),
     _spec("lib_from_cstr", "ffi"),
     _spec("lib_cptr_to_slice", "ffi"),
-    _spec("lib_box_into_raw", "ffi"),
+    _spec("lib_box_into_raw", "ffi", may_keep_operands=True),
     _spec("lib_box_from_raw", "ffi"),
     _spec("lib_with_box_mut", "ffi"),
     _spec("lib_with_cstr", "ffi"),

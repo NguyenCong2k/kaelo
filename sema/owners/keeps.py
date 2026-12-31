@@ -10,15 +10,14 @@ from __future__ import annotations
 from core.tree import (
     Binary, Call, Cast, Compare, Field, ForStmt, Index, Match, MethodCall, Node, OldExpr, TupleIndex, Unary, Var, replace, replaced,
 )
+from core.ops import BUILTIN_OPS
 from core.types import is_owned_type
 from sema.owners.places import is_place, owner
 
 READ = "read"  # Param.mode of an owned parameter that the function gives back
-# Calls of the library, by `kind`: those that keep what they are given, and those that use up what they are called on. All others only look.
-GIVEN = frozenset("""
-    vec_push vec_resize array_of array_fill lib_insert lib_set_insert lib_chan_send lib_unwrap_or lib_box lib_box_into_raw lib_mutex_new lib_try
-""".split())
-TAKEN = frozenset(("lib_into_inner", "lib_unwrap_or"))
+# Ownership effects come from the single OpSpec contract, not a second hand-maintained list.
+GIVEN = frozenset(kind for kind, spec in BUILTIN_OPS.items() if spec.may_keep_operands)
+TAKEN = frozenset(kind for kind, spec in BUILTIN_OPS.items() if spec.may_consume_receiver)
 
 
 def _handed(call, tf) -> list:
