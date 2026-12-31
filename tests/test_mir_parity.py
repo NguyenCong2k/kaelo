@@ -8,6 +8,7 @@ through all four backends and every trap case must stop in AST, MIR and both nat
 from __future__ import annotations
 
 import os
+import random
 import subprocess
 import tempfile
 import unittest
@@ -137,6 +138,22 @@ def make_table() -> _Table:
     for op, tag in (("+", "add"), ("-", "sub"), ("*", "mul"), ("/", "div"), ("%", "rem")):
         table.add(f"compound_{tag}", "flag: bool", "int",
                   f"var x = 10\n x {op}= if flag {{ x = 41\n 3 }} else {{ 1 }}\n x", (True,))
+
+    # Deterministic random arithmetic/control-flow programs (wrapping-only => no traps).
+    rng = random.Random(20261231)
+    wrap_ops = ("+%", "-%", "*%", "&", "|", "^")
+
+    def random_expr(depth):
+        if depth <= 0 or rng.random() < 0.3:
+            return rng.choice(["x", "y", str(rng.randint(-20, 20))])
+        if rng.random() < 0.25:
+            cmp_op = rng.choice(("==", "!=", "<", "<=", ">", ">="))
+            return f"if x {cmp_op} y {{ {random_expr(depth - 1)} }} else {{ {random_expr(depth - 1)} }}"
+        return f"({random_expr(depth - 1)} {rng.choice(wrap_ops)} {random_expr(depth - 1)})"
+
+    for i in range(40):
+        table.add(f"rnd_{i}", "x: int, y: int", "int", random_expr(3),
+                  (rng.randint(-50, 50), rng.randint(-50, 50)))
     return table
 
 
