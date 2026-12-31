@@ -209,7 +209,7 @@ class Architecture(unittest.TestCase):
             self.assertNotIn(f"typed.{name}", src)
 
     def test_builtin_ops_inventory(self):
-        """core.ops.BUILTIN_OPS covers all APIS, MUTATING_KINDS, and static literal builtin kinds in sema/."""
+        """core.ops.BUILTIN_OPS is the single contract for every builtin kind."""
         from codegen.library import CODEGEN_OPS
         from core.ops import BUILTIN_OPS, MUTATING_KINDS
         from interp.library import INTERP_OPS
@@ -225,11 +225,35 @@ class Architecture(unittest.TestCase):
         literal_kinds = set()
         for file in sources("sema"):
             text = file.read_text(encoding="utf-8")
-            for m in re.finditer(r'builtin_calls\[[^\]]+\]\s*=\s*\{\s*"kind"\s*:\s*"([a-z0-9_]+)"', text):
-                if not m.group(1).endswith("_"):
-                    literal_kinds.add(m.group(1))
+            for m in re.finditer(r'builtin_calls\[[^\]]+\]\s*=\s*(?:\{|dict\()(.*?)(?:\}|\))', text, re.S):
+                for kind in re.findall(r'"kind"\s*:\s*"([a-z0-9_]+)"', m.group(1)):
+                    if not kind.endswith("_"):
+                        literal_kinds.add(kind)
         missing = sorted(literal_kinds - set(BUILTIN_OPS))
         self.assertEqual([], missing, f"sema emits builtin kinds missing from core/ops.py: {missing}")
+
+    def test_builtin_ops_enforced_dispatch_contract(self):
+        """Every builtin kind has exactly one interpreter and one codegen handler; both dispatch tables are checked at import."""
+        from codegen.builtins import CODEGEN_BUILTIN_OPS, lower_builtin, lower_slice_builtin
+        from core.ops import BUILTIN_OPS
+        from interp.builtins import INTERP_BUILTIN_OPS, eval_builtin
+        self.assertEqual(set(BUILTIN_OPS), set(CODEGEN_BUILTIN_OPS))
+        self.assertEqual(set(BUILTIN_OPS), set(INTERP_BUILTIN_OPS))
+        for table in (CODEGEN_BUILTIN_OPS, INTERP_BUILTIN_OPS):
+            for kind, handler in table.items():
+                self.assertTrue(callable(handler), f"handler for {kind} is not callable")
+        self.assertTrue(callable(lower_builtin) and callable(lower_slice_builtin) and callable(eval_builtin))
+        # Dispatch actually goes through the registries (no private fallback branch left).
+        expr = (ROOT / "codegen" / "expressions.py").read_text(encoding="utf-8")
+        self.assertIn("lower_builtin(self, e, lib, typ)", expr)
+        self.assertIn("lower_slice_builtin(self, e,", expr)
+        self.assertNotIn("from codegen.library import lower", expr)
+        self.assertNotIn("_lower_builtin_call", expr)
+        self.assertNotIn("_lower_builtin_method", expr)
+        machine = (ROOT / "interp" / "machine.py").read_text(encoding="utf-8")
+        self.assertIn("eval_builtin(self, e, tf, env, call)", machine)
+        self.assertIn('INTERP_BUILTIN_OPS["map_slot"]', machine)
+        self.assertNotIn("evaluate_library", machine)
 
     def test_the_map_is_complete(self):
         text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")

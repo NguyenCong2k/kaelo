@@ -94,35 +94,6 @@ class ContainersMixin:
         newcap = self.let(f"select i1 {isz}, i64 4, i64 {doubled}")
         return newcap
 
-    def _lower_builtin_call(self, e, binfo: dict) -> str:
-        kind = binfo.get("kind")
-        if kind == "vec_new":
-            elem = binfo["elem"]
-            size, _align = self.elem_size_align(elem)
-            if binfo.get("has_capacity"):
-                capv = self.lower_expr(e.args[0])
-                data = self._lower_alloc_capacity(capv, size)
-            else:
-                capv = "0"
-                data = "null"
-            return self.list_value(made("Vec", elem), data, "0", capv)
-        if kind == "arena_new":
-            if binfo.get("has_capacity"):
-                capv = self.lower_expr(e.args[0])
-            else:
-                capv = "4096"
-            if capv == "4096":
-                base = self.let("call ptr @kaelort_alloc(i64 4096)", "arena_base")
-            else:
-                base = self._lower_alloc_capacity(capv, 1)
-            return self.list_value("Arena", base, "0", capv)
-        typ = self.tf.expr_types[e.node_id]
-        if kind == "array_of":
-            return self.whole(typ, [(binfo["elem"], v) for v in self.lower_operands(e.args)])
-        if kind == "array_fill":
-            return self._lower_array_fill(e, typ, binfo["elem"], binfo["len"])
-        self.fail(f"unsupported builtin call kind '{kind}'", e)
-
     def _is_zero(self, e) -> bool:
         """`0`, `0.0`, `false`, or a list of nothing else: zero bytes all through."""
         if isinstance(e, Call) and self.tf.builtin_calls.get(e.node_id, {}).get("kind") == "array_fill":
@@ -140,43 +111,6 @@ class ContainersMixin:
             with self.count_loop("fill_", "1", str(count), "f") as i:
                 self.put(elem, self.duplicate(made, elem) if self.owns(elem) else value, self.item(elem, made, i))
         return made
-
-    def _lower_builtin_method(self, e: MethodCall, binfo: dict, typ: str) -> str:
-        kind = binfo.get("kind")
-        if kind == "slice_view":
-            self.fail(f"{e.name} result is a Slice; use it in a slice context", e)
-        if kind.startswith("slice_"):
-            return self._lower_slice_method(e, binfo, kind)
-        if kind in ("vec_swap", "vec_reverse", "vec_sort"):  # these know where a list lies, whoever holds it
-            data, ln = self.list_parts(e.obj)
-            return self._lower_swap(e, binfo["elem"], data, ln) if kind == "vec_swap" else \
-                self._lower_reverse(binfo["elem"], data, ln) if kind == "vec_reverse" else self._lower_sort(binfo["elem"], data, ln)
-        dp = self.address(e.obj)
-        if kind in ("vec_clone", "deep_clone"):
-            return self.duplicate(dp, typ)
-        if kind.startswith("vec_"):
-            return self._lower_vec_method(e, binfo, typ, kind, dp)
-        if kind.startswith("arena_"):
-            return self._lower_arena_method(e, kind, dp)
-        self.fail(f"unsupported builtin method kind '{kind}'", e)
-
-    def _lower_slice_method(self, e, binfo, kind):
-        elem = binfo.get("elem")
-        ptr, ln = self.lower_slice_value(e.obj)
-        if kind in ("slice_first", "slice_last"):
-            return self._lower_slice_first(binfo, kind, elem, ptr, ln)
-        if kind == "slice_swap":
-            return self._lower_swap(e, elem, ptr, ln)
-        if kind == "slice_fill":
-            return self._lower_slice_fill(e, elem, ptr, ln)
-        if kind == "slice_copy_from_slice":
-            sptr, sln = self.lower_slice_value(e.args[0])
-            eq = self.let(f"icmp eq i64 {ln}, {sln}")
-            self.guard_ok_if(eq, "slice bounds mismatch", e)
-            esz, _ = self.elem_size_align(elem)
-            nbytes = self.let(f"mul i64 {ln}, {esz}")
-            self.emit(f"call void @llvm.memmove.p0.p0.i64(ptr {ptr}, ptr {sptr}, i64 {nbytes}, i1 false)")
-            return ""
 
     def _lower_slice_first(self, binfo, kind, elem, ptr, ln):
         opt_t = binfo["opt_type"]
@@ -216,38 +150,6 @@ class ContainersMixin:
         with self.count_loop("sfill_", "0", ln, "f") as idx:
             self.put(elem, val, self.item(elem, ptr, idx))
         return ""
-
-    def _lower_vec_method(self, e, binfo, typ, kind, dp):
-        elem = binfo.get("elem")
-        if self.clear is not None and e.node_id in self.clear.pushes:
-            return self.push_in_room(e, elem)
-        vt = vec_ll_type(elem)
-        gdata = self._gep_field(vt, dp, 0)
-        glen = self._gep_field(vt, dp, 1)
-        gcap = self._gep_field(vt, dp, 2)
-        if kind in ("vec_try_pop", "vec_swap_remove", "vec_truncate"):
-            return self._lower_vec_try_pop(e, typ, kind, dp, elem, gdata, glen)
-        if kind == "vec_reserve":
-            return self._lower_vec_reserve(e, elem, gdata, gcap)
-        if kind == "vec_push":
-            return self._lower_vec_push(e, elem, gdata, glen, gcap)
-        if kind == "vec_pop":
-            return self._lower_vec_pop(elem, gdata, glen)
-        if kind == "vec_clear":
-            if self.owns(elem):
-                data = self.let(f"load ptr, ptr {gdata}, align 8")
-                ln = self.let(f"load i64, ptr {glen}, align 8")
-                from .glue import glue
-                self.emit(f"call void @slots_apply(ptr {data}, i64 {ln}, i64 {self.elem_size_align(elem)[0]}, ptr {glue(self,elem)})")
-            self.emit(f"store i64 0, ptr {glen}, align 8")
-            return ""
-        if kind == "vec_capacity":
-            out = self.let(f"load i64, ptr {gcap}, align 8")
-            return out
-        if kind == "vec_resize":
-            return self._lower_vec_resize(e, elem, gdata, glen, gcap)
-        if kind == "vec_extend_from_slice":
-            return self._lower_vec_extend_from_slice(e, elem, gdata, glen, gcap)
 
     def _lower_sort(self, elem, data, ln):
         from .glue import less_glue, sort_call, sort_numbers

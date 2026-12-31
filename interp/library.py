@@ -6,6 +6,7 @@ from fractions import Fraction
 import math as _m
 import re as _re
 import struct as _st
+from core.ops import BUILTIN_OPS
 from core.types import args_of, is_owned_type
 
 from interp import system
@@ -334,148 +335,11 @@ STDLIB_KINDS = frozenset(entry[3] for entry in APIS.values())
 
 
 def evaluate(vm, e, tf, env, bi):
-    from interp.machine import EnumValue, SliceView, _KaeloVec, _ReturnSignal
-    op = bi["kind"][4:]
-    typ = tf.expr_types[e.node_id]
+    kind = bi["kind"]
+    op = kind[4:]
     if op in REACHES_OUT:
         vm.reach_out(op)
-    if op in STDLIB_KINDS:
-        return INTERP_OPS[op](vm, e, tf, env, bi)
-    if op == "c_text":
-        return raw(vm.eval_expr(e.args[0], tf, env)) + b"\0"
-    if op == "box":
-        value = vm.eval_expr(e.args[0], tf, env)
-        box = vm._resize(_KaeloVec(args_of(typ)[0], 1), e)
-        box.push(value)
-        return box
-    if op == "take":
-        read, write = vm._locate(e.args[0], tf, env)
-        value = read()
-        if not is_owned_type(typ, vm.typed.owning_structs):
-            return value
-        if isinstance(value, list):  # whoever sees this place, such as the caller of a `mut` parameter, will see the new value in it
-            taken = vm._struct(typ, list(value))
-            value[:] = [vm.GIVEN] * len(value)
-            return taken
-        write(vm.GIVEN)
-        return value
-    if op == "copy":
-        from interp.machine import _EVAL
-        value = _EVAL[type(e)](vm, e, tf, env)
-        return Text(vm, raw(value)) if typ == "String" else vm.duplicate(value, e)
-    if op in ("is_null", "as_ptr", "as_mut_ptr"):
-        value = vm.eval_expr(e.obj, tf, env)
-        if op == "is_null":
-            return value is None
-        if op.startswith("as_") and isinstance(value, _KaeloVec) and not value.cap:
-            return None
-        return value
-    if op == "addr":
-        from core.tree import InOutArg
-        arg = e.args[0]
-        return [vm.eval_expr(arg.expr if isinstance(arg, InOutArg) else arg, tf, env)]
-    if op == "cptr_to_slice":
-        p, n = (vm.eval_expr(a, tf, env) for a in e.args)
-        if p is None and n:
-            raise vm._runtime_error("nothing lies behind this pointer: it is None", e)
-        p = [] if p is None else p
-        return vm._make_slice(p, 0, n, args_of(typ)[0], e)
-    if op == "from_cstr":
-        p = vm.eval_expr(e.args[0], tf, env)
-        if p is not None:
-            buf = bytes(p.data if isinstance(p, _KaeloVec) else p).split(b"\0", 1)[0]
-            try:
-                buf.decode("utf-8")
-                return EnumValue(typ, "Ok", [Text(vm, buf)])
-            except UnicodeError:
-                pass
-        return EnumValue(typ, "Err", [1])
-    if op in ("box_into_raw", "box_from_raw", "with_box_mut", "with_cstr"):
-        return _eval_box(vm, e, tf, env, op)
-    if op == "literal":
-        return e.value.encode("utf-8")
-    if op == "sort_by":
-        return _eval_sort(vm, e, tf, env, bi)
-    on = (e.obj,) if hasattr(e, "obj") else ()
-    args = vm.eval_all((*on, *getattr(e, "args", ())), tf, env)
-    obj = args.pop(0) if on else None
-    if op in ("set_remove", "set_contains"):
-        op = op[4:]  # a set is a map without values
-    if op.startswith("set_"):
-        return _eval_set(vm, op, obj, args, typ, e)
-    if op in ("atomic_new", "mutex_new"):
-        return Cell(vm, args[0])
-    if op == "into_inner":
-        value, obj.value = obj.value, None
-        obj.free()
-        return value
-    if op.startswith("chan_"):
-        from interp.crew import evaluate as with_channel
-        args = [vm._copy_value(a) for a in args]
-        return with_channel(vm, op, ([obj] if on else []) + args, e, lambda *x: EnumValue(typ, "Some" if x else "None", list(x)))
-    if op.startswith("atomic_"):
-        return _eval_atomic(op, obj, args)
-    if op == "try":
-        res = args[0]
-        ret_t = bi.get("return_type") or tf.ast.return_type
-        if bi.get("is_option"):
-            if res.variant == "None":
-                raise _ReturnSignal(EnumValue(ret_t, "None", []))
-            return res.fields[0]
-        if res.variant == "Err":
-            raise _ReturnSignal(EnumValue(ret_t, "Err", res.fields))
-        return res.fields[0]
-    if op in ("opt_is_some", "opt_is_none", "res_is_ok", "res_is_err"):
-        if not is_place(e.obj):
-            vm.destroy(obj)
-        return obj.variant.lower() == op.rpartition("_")[2]
-    if op == "unwrap_or":
-        default_v = args[0]
-        if obj.variant in ("Some", "Ok"):
-            vm.destroy(default_v)
-            val = obj.fields[0]
-            return val
-        vm.destroy(obj)
-        return default_v
-    if op == "utf8":
-        try:
-            data = bytes(args[0])
-            data.decode("utf-8")
-        except (ValueError, OverflowError):
-            return EnumValue(typ, "Err", [1])
-        return EnumValue(typ, "Ok", [Text(vm, data)])
-    if op == "text_fixed":
-        return Text(vm, f"{args[0]:.{args[1]}f}".encode())
-    if op in ("text_f64", "text_f32", "text_u64", "text_i64"):
-        return Text(vm, _number_text(args[0], op[5:]))
-    if op == "trim":
-        return raw(obj).strip()
-    if op == "cut":
-        if not 0 <= args[0] <= args[1] <= len(raw(obj)):
-            raise vm._runtime_error(f"slice {args[0]}..{args[1]} is outside a text of {len(raw(obj))} bytes", e)
-        if any(0 < i < len(raw(obj)) and raw(obj)[i] & 0xC0 == 0x80 for i in args):
-            raise vm._runtime_error(f"slice {args[0]}..{args[1]} cuts a character in two", e)
-        return raw(obj)[args[0]:args[1]]
-    if op == "hole":
-        raise vm._runtime_error("this part is not written yet", e)
-    if op == "panic":
-        raise vm._runtime_error("panic: " + raw(args[0]).decode("utf-8", "replace"), e)
-    if op == "split":
-        if not raw(args[0]):
-            raise vm._runtime_error("split() needs a separator that is not empty", e)
-        parts = raw(obj).split(raw(args[0]))
-        v = _KaeloVec("String", len(parts))
-        v.data = [Text(vm, part) for part in parts]
-        return vm._resize(v, e)
-    if op in ("str_parse_i64", "str_parse_f64"):
-        return _eval_parse(op, typ, obj, args)
-    if op == "rng_seed":
-        return [int(args[0]) & ((1 << 64) - 1)]
-    if op in ("rng_u64", "rng_f64", "rng_range"):
-        return _eval_rng(vm, e, op, obj, args)
-    if op in ("new", "from_str", "as_str", "as_bytes", "len", "cmp", "eq") or op == "word_at" or op.startswith(("str_", "push_")):
-        return _eval_text(vm, op, obj, args)
-    return _eval_map(vm, e, op, typ, obj, args)
+    return INTERP_LIB_OPS[kind](vm, e, tf, env, bi)
 
 
 def _eval_box(vm, e, tf, env, op):
@@ -845,3 +709,405 @@ INTERP_OPS = {
 }
 if set(INTERP_OPS) != STDLIB_KINDS:
     raise RuntimeError(f"interp stdlib registry drift: missing={sorted(STDLIB_KINDS - set(INTERP_OPS))} extra={sorted(set(INTERP_OPS) - STDLIB_KINDS)}")
+
+
+# ---- non-stdlib library operation handlers (keyed by the full builtin kind) ----
+
+def _lib_args(vm, e, tf, env):
+    on = (e.obj,) if hasattr(e, "obj") else ()
+    args = vm.eval_all((*on, *getattr(e, "args", ())), tf, env)
+    obj = args.pop(0) if on else None
+    return obj, args
+
+
+def _lib_eval_with_args(vm, e, tf, env, body):
+    obj, args = _lib_args(vm, e, tf, env)
+    return body(vm, e, tf, env, obj, args)
+
+
+def _lib_c_text(vm, e, tf, env, bi):
+    return raw(vm.eval_expr(e.args[0], tf, env)) + b"\0"
+
+
+def _lib_box(vm, e, tf, env, bi):
+    from interp.machine import _KaeloVec
+    value = vm.eval_expr(e.args[0], tf, env)
+    box = vm._resize(_KaeloVec(args_of(tf.expr_types[e.node_id])[0], 1), e)
+    box.push(value)
+    return box
+
+
+def _lib_take(vm, e, tf, env, bi):
+    typ = tf.expr_types[e.node_id]
+    read, write = vm._locate(e.args[0], tf, env)
+    value = read()
+    if not is_owned_type(typ, vm.typed.owning_structs):
+        return value
+    if isinstance(value, list):
+        taken = vm._struct(typ, list(value))
+        value[:] = [vm.GIVEN] * len(value)
+        return taken
+    write(vm.GIVEN)
+    return value
+
+
+def _lib_copy(vm, e, tf, env, bi):
+    from interp.machine import _EVAL
+    value = _EVAL[type(e)](vm, e, tf, env)
+    return Text(vm, raw(value)) if tf.expr_types[e.node_id] == "String" else vm.duplicate(value, e)
+
+
+def _lib_pointer(vm, e, tf, env, bi):
+    from interp.machine import _KaeloVec
+    value = vm.eval_expr(e.obj, tf, env)
+    if bi["kind"] == "lib_is_null":
+        return value is None
+    if isinstance(value, _KaeloVec) and not value.cap:
+        return None
+    return value
+
+
+def _lib_addr(vm, e, tf, env, bi):
+    from core.tree import InOutArg
+    arg = e.args[0]
+    return [vm.eval_expr(arg.expr if isinstance(arg, InOutArg) else arg, tf, env)]
+
+
+def _lib_cptr_to_slice(vm, e, tf, env, bi):
+    p, n = (vm.eval_expr(a, tf, env) for a in e.args)
+    if p is None and n:
+        raise vm._runtime_error("nothing lies behind this pointer: it is None", e)
+    p = [] if p is None else p
+    return vm._make_slice(p, 0, n, args_of(tf.expr_types[e.node_id])[0], e)
+
+
+def _lib_from_cstr(vm, e, tf, env, bi):
+    from interp.machine import EnumValue, _KaeloVec
+    typ = tf.expr_types[e.node_id]
+    p = vm.eval_expr(e.args[0], tf, env)
+    if p is not None:
+        buf = bytes(p.data if isinstance(p, _KaeloVec) else p).split(b"\0", 1)[0]
+        try:
+            buf.decode("utf-8")
+            return EnumValue(typ, "Ok", [Text(vm, buf)])
+        except UnicodeError:
+            pass
+    return EnumValue(typ, "Err", [1])
+
+
+def _lib_box_raw(vm, e, tf, env, bi):
+    return _eval_box(vm, e, tf, env, bi["kind"][4:])
+
+
+def _lib_literal(vm, e, tf, env, bi):
+    return e.value.encode("utf-8")
+
+
+def _lib_sort_by(vm, e, tf, env, bi):
+    return _eval_sort(vm, e, tf, env, bi)
+
+
+def _lib_set_new(vm, e, tf, env, bi):
+    _, args = _lib_args(vm, e, tf, env)
+    return Table(vm, args[0] if args else 0)
+
+
+def _lib_set_clear(vm, e, tf, env, bi):
+    obj, _args = _lib_args(vm, e, tf, env)
+    obj.clear()
+    return None
+
+
+def _lib_set_keys(vm, e, tf, env, bi):
+    obj, _args = _lib_args(vm, e, tf, env)
+    return _table_keys(vm, obj, tf.expr_types[e.node_id], e)
+
+
+def _lib_set_insert(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    new = raw(args[0]) not in obj.items
+    obj.insert(args[0], 1)
+    return new
+
+
+def _lib_shared_new(vm, e, tf, env, bi):
+    _obj, args = _lib_args(vm, e, tf, env)
+    return Cell(vm, args[0])
+
+
+def _lib_into_inner(vm, e, tf, env, bi):
+    obj, _args = _lib_args(vm, e, tf, env)
+    value, obj.value = obj.value, None
+    obj.free()
+    return value
+
+
+def _lib_chan(vm, e, tf, env, bi):
+    from interp.machine import EnumValue
+    from interp.crew import evaluate as with_channel
+    obj, args = _lib_args(vm, e, tf, env)
+    args = [vm._copy_value(a) for a in args]
+    op = bi["kind"][4:]
+    on = (obj,) if hasattr(e, "obj") else []
+    return with_channel(vm, op, on + args, e, lambda *x: EnumValue(tf.expr_types[e.node_id], "Some" if x else "None", list(x)))
+
+
+def _lib_atomic(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    return _eval_atomic(bi["kind"][4:], obj, args)
+
+
+def _lib_try(vm, e, tf, env, bi):
+    from interp.machine import EnumValue, _ReturnSignal
+    _obj, args = _lib_args(vm, e, tf, env)
+    res = args[0]
+    ret_t = bi.get("return_type") or tf.ast.return_type
+    if bi.get("is_option"):
+        if res.variant == "None":
+            raise _ReturnSignal(EnumValue(ret_t, "None", []))
+        return res.fields[0]
+    if res.variant == "Err":
+        raise _ReturnSignal(EnumValue(ret_t, "Err", res.fields))
+    return res.fields[0]
+
+
+def _lib_variant(vm, e, tf, env, bi):
+    obj, _args = _lib_args(vm, e, tf, env)
+    if not is_place(e.obj):
+        vm.destroy(obj)
+    return obj.variant.lower() == bi["kind"].rpartition("_")[2]
+
+
+def _lib_unwrap_or(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    default_v = args[0]
+    if obj.variant in ("Some", "Ok"):
+        vm.destroy(default_v)
+        return obj.fields[0]
+    vm.destroy(obj)
+    return default_v
+
+
+def _lib_utf8(vm, e, tf, env, bi):
+    from interp.machine import EnumValue
+    _obj, args = _lib_args(vm, e, tf, env)
+    try:
+        data = bytes(args[0])
+        data.decode("utf-8")
+    except (ValueError, OverflowError):
+        return EnumValue(tf.expr_types[e.node_id], "Err", [1])
+    return EnumValue(tf.expr_types[e.node_id], "Ok", [Text(vm, data)])
+
+
+def _lib_text_fixed(vm, e, tf, env, bi):
+    _obj, args = _lib_args(vm, e, tf, env)
+    return Text(vm, f"{args[0]:.{args[1]}f}".encode())
+
+
+def _lib_text_number(vm, e, tf, env, bi):
+    _obj, args = _lib_args(vm, e, tf, env)
+    return Text(vm, _number_text(args[0], bi["kind"][9:]))
+
+
+def _lib_trim(vm, e, tf, env, bi):
+    obj, _args = _lib_args(vm, e, tf, env)
+    return raw(obj).strip()
+
+
+def _lib_cut(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    if not 0 <= args[0] <= args[1] <= len(raw(obj)):
+        raise vm._runtime_error(f"slice {args[0]}..{args[1]} is outside a text of {len(raw(obj))} bytes", e)
+    if any(0 < i < len(raw(obj)) and raw(obj)[i] & 0xC0 == 0x80 for i in args):
+        raise vm._runtime_error(f"slice {args[0]}..{args[1]} cuts a character in two", e)
+    return raw(obj)[args[0]:args[1]]
+
+
+def _lib_hole(vm, e, tf, env, bi):
+    raise vm._runtime_error("this part is not written yet", e)
+
+
+def _lib_panic(vm, e, tf, env, bi):
+    _obj, args = _lib_args(vm, e, tf, env)
+    raise vm._runtime_error("panic: " + raw(args[0]).decode("utf-8", "replace"), e)
+
+
+def _lib_split(vm, e, tf, env, bi):
+    from interp.machine import _KaeloVec
+    obj, args = _lib_args(vm, e, tf, env)
+    if not raw(args[0]):
+        raise vm._runtime_error("split() needs a separator that is not empty", e)
+    parts = raw(obj).split(raw(args[0]))
+    v = _KaeloVec("String", len(parts))
+    v.data = [Text(vm, part) for part in parts]
+    return vm._resize(v, e)
+
+
+def _lib_parse(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    return _eval_parse(bi["kind"][4:], tf.expr_types[e.node_id], obj, args)
+
+
+def _lib_rng_seed(vm, e, tf, env, bi):
+    _obj, args = _lib_args(vm, e, tf, env)
+    return [int(args[0]) & ((1 << 64) - 1)]
+
+
+def _lib_rng(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    return _eval_rng(vm, e, bi["kind"][4:], obj, args)
+
+
+def _lib_text(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    return _eval_text(vm, bi["kind"][4:], obj, args)
+
+
+def _lib_map_new(vm, e, tf, env, bi):
+    _obj, args = _lib_args(vm, e, tf, env)
+    return Table(vm, args[0] if args else 0)
+
+
+def _lib_map_clear(vm, e, tf, env, bi):
+    obj, _args = _lib_args(vm, e, tf, env)
+    obj.clear()
+    return None
+
+
+def _lib_map_keys(vm, e, tf, env, bi):
+    obj, _args = _lib_args(vm, e, tf, env)
+    return _table_keys(vm, obj, tf.expr_types[e.node_id], e)
+
+
+def _lib_map_insert(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    obj.insert(args[0], args[1])
+    return None
+
+
+def _lib_map_contains(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    return raw(args[0]) in obj.items
+
+
+def _lib_map_remove(vm, e, tf, env, bi):
+    obj, args = _lib_args(vm, e, tf, env)
+    pair = obj.items.pop(raw(args[0]), None)
+    if pair is None:
+        return False
+    release(vm, pair)
+    return True
+
+
+def _lib_map_get(vm, e, tf, env, bi):
+    from interp.machine import EnumValue
+    obj, args = _lib_args(vm, e, tf, env)
+    pair = obj.items.get(raw(args[0]))
+    if pair is None:
+        return EnumValue(tf.expr_types[e.node_id], "None", [])
+    return EnumValue(tf.expr_types[e.node_id], "Some", [pair[1] if bi["kind"] == "lib_look" else vm.duplicate(pair[1], e)])
+
+
+def _lib_stdlib(vm, e, tf, env, bi):
+    return INTERP_OPS[bi["kind"][4:]](vm, e, tf, env, bi)
+
+
+INTERP_LIB_OPS = {
+    **{kind: _lib_stdlib for kind in ("lib_env_args", "lib_env_var", "lib_println_str", "lib_print_str", "lib_eprintln",
+       "lib_read_line", "lib_fs_read", "lib_fs_write", "lib_fs_append", "lib_fs_list", "lib_fs_make_folder", "lib_fs_remove",
+       "lib_fs_move", "lib_fs_copy", "lib_fs_size", "lib_fs_modified", "lib_fs_is_link", "lib_fs_temp_folder", "lib_fs_is_folder",
+       "lib_read_bytes", "lib_write_bytes", "lib_fs_exists", "lib_clock_ns", "lib_clock_unix", "lib_clock_local", "lib_now",
+       "lib_sleep", "lib_proc_run", "lib_exit", "lib_random_unit", "lib_random_between", "lib_secret_differ", "lib_secret_wipe")},
+    "lib_c_text": _lib_c_text,
+    "lib_box": _lib_box,
+    "lib_take": _lib_take,
+    "lib_copy": _lib_copy,
+    "lib_is_null": _lib_pointer,
+    "lib_as_ptr": _lib_pointer,
+    "lib_as_mut_ptr": _lib_pointer,
+    "lib_addr": _lib_addr,
+    "lib_cptr_to_slice": _lib_cptr_to_slice,
+    "lib_from_cstr": _lib_from_cstr,
+    "lib_box_into_raw": _lib_box_raw,
+    "lib_box_from_raw": _lib_box_raw,
+    "lib_with_box_mut": _lib_box_raw,
+    "lib_with_cstr": _lib_box_raw,
+    "lib_literal": _lib_literal,
+    "lib_sort_by": _lib_sort_by,
+    "lib_set_new": _lib_set_new,
+    "lib_set_clear": _lib_set_clear,
+    "lib_set_keys": _lib_set_keys,
+    "lib_set_insert": _lib_set_insert,
+    "lib_set_remove": _lib_map_remove,
+    "lib_set_contains": _lib_map_contains,
+    "lib_atomic_new": _lib_shared_new,
+    "lib_mutex_new": _lib_shared_new,
+    "lib_into_inner": _lib_into_inner,
+    "lib_chan_new": _lib_chan,
+    "lib_chan_send": _lib_chan,
+    "lib_chan_receive": _lib_chan,
+    "lib_chan_close": _lib_chan,
+    "lib_atomic_load": _lib_atomic,
+    "lib_atomic_store": _lib_atomic,
+    "lib_atomic_cmp": _lib_atomic,
+    "lib_atomic_swap": _lib_atomic,
+    "lib_atomic_add": _lib_atomic,
+    "lib_atomic_sub": _lib_atomic,
+    "lib_atomic_min": _lib_atomic,
+    "lib_atomic_max": _lib_atomic,
+    "lib_try": _lib_try,
+    "lib_opt_is_some": _lib_variant,
+    "lib_opt_is_none": _lib_variant,
+    "lib_res_is_ok": _lib_variant,
+    "lib_res_is_err": _lib_variant,
+    "lib_unwrap_or": _lib_unwrap_or,
+    "lib_utf8": _lib_utf8,
+    "lib_text_fixed": _lib_text_fixed,
+    "lib_text_i64": _lib_text_number,
+    "lib_text_u64": _lib_text_number,
+    "lib_text_f64": _lib_text_number,
+    "lib_text_f32": _lib_text_number,
+    "lib_trim": _lib_trim,
+    "lib_cut": _lib_cut,
+    "lib_hole": _lib_hole,
+    "lib_panic": _lib_panic,
+    "lib_split": _lib_split,
+    "lib_str_parse_i64": _lib_parse,
+    "lib_str_parse_f64": _lib_parse,
+    "lib_rng_seed": _lib_rng_seed,
+    "lib_rng_u64": _lib_rng,
+    "lib_rng_f64": _lib_rng,
+    "lib_rng_range": _lib_rng,
+    "lib_new": _lib_text,
+    "lib_from_str": _lib_text,
+    "lib_str_clone": _lib_text,
+    "lib_as_str": _lib_text,
+    "lib_as_bytes": _lib_text,
+    "lib_push_str": _lib_text,
+    "lib_push_i64": _lib_text,
+    "lib_push_u64": _lib_text,
+    "lib_push_f64": _lib_text,
+    "lib_push_f32": _lib_text,
+    "lib_push_word": _lib_text,
+    "lib_push_byte": _lib_text,
+    "lib_word_at": _lib_text,
+    "lib_str_contains": _lib_text,
+    "lib_str_starts_with": _lib_text,
+    "lib_str_ends_with": _lib_text,
+    "lib_str_find": _lib_text,
+    "lib_str_find_last": _lib_text,
+    "lib_len": _lib_text,
+    "lib_cmp": _lib_text,
+    "lib_eq": _lib_text,
+    "lib_map_new": _lib_map_new,
+    "lib_map_clear": _lib_map_clear,
+    "lib_map_keys": _lib_map_keys,
+    "lib_insert": _lib_map_insert,
+    "lib_contains": _lib_map_contains,
+    "lib_remove": _lib_map_remove,
+    "lib_get": _lib_map_get,
+    "lib_look": _lib_map_get,
+}
+LIB_KINDS = frozenset(kind for kind in BUILTIN_OPS if kind.startswith("lib_"))
+if set(INTERP_LIB_OPS) != LIB_KINDS:
+    raise RuntimeError(f"interp library registry drift: missing={sorted(LIB_KINDS - set(INTERP_LIB_OPS))} extra={sorted(set(INTERP_LIB_OPS) - LIB_KINDS)}")

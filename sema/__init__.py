@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from core.diagnostics import Diagnostic
+from core.ops import assert_builtin_kinds
 from sema.names.namespace import MoreValues, Namespace
 from sema.common import AttributePolicy, TypedFunction, TypedProgram, int_bits, int_range, is_unsigned, wrap_int
 from sema.owners.ownership import check_ref_escape_types, run_ownership
@@ -45,4 +46,5 @@ def _checked(program, ns, attribute_policy, memory):
     own_diags = run_ownership(typed, ns)
     if own_diags:
         return None, in_words(own_diags, ns)
+    assert_builtin_kinds(typed)
     return typed, []

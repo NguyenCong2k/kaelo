@@ -1,4 +1,8 @@
-"""Single inventory of builtin operation kinds emitted by `sema/` and consumed by `interp/`, `codegen/`, and `tools/`."""
+"""Single contract for builtin operation kinds emitted by `sema/` and consumed by `interp/`, `codegen/`, and `tools/`.
+
+Every kind emitted by sema must be listed here; `interp/builtins.py` and `codegen/builtins.py` build
+their dispatch tables from this contract and refuse to import when a handler is missing or extra.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -84,6 +88,8 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     _spec("arena_mark", "arena"),
     _spec("arena_rewind", "arena", mutates_receiver=True),
     _spec("arena_reset", "arena", mutates_receiver=True),
+    _spec("arena_used", "arena"),
+    _spec("arena_capacity", "arena"),
 
     # ---- Maps & Sets ----
     _spec("map_slot", "map"),
@@ -194,3 +200,15 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
 
 BUILTIN_OPS: dict[str, OpSpec] = dict(_RAW_OPS)
 MUTATING_KINDS: frozenset[str] = frozenset(kind for kind, spec in BUILTIN_OPS.items() if spec.mutates_receiver)
+
+
+def assert_builtin_kinds(typed) -> None:
+    """Fail loudly if sema emitted an operation kind that neither dispatch table knows."""
+    unknown = sorted({
+        info.get("kind")
+        for tf in typed.functions.values()
+        for info in tf.builtin_calls.values()
+        if info.get("kind") not in BUILTIN_OPS
+    })
+    if unknown:
+        raise RuntimeError(f"sema emitted builtin kinds missing from core.ops.BUILTIN_OPS: {unknown}")

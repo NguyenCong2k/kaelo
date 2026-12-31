@@ -17,6 +17,7 @@ from core.layout import flat_slot_len as _layout_flat_len, in_box, is_pointer
 from core.types import args_of, is_a, is_fn_ptr_type, is_ptr, list_elem, split_tuple_types, vec_elem
 
 from .base import EMPTY, U64_MAX, VarLoc, double_literal, float_literal
+from codegen.builtins import CODEGEN_BUILTIN_OPS, lower_builtin, lower_slice_builtin
 
 FLOAT_CMP = {"==": "oeq", "!=": "une", "<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}
 INT_CMP_SIGNED = {"==": "eq", "!=": "ne", "<": "slt", "<=": "sle", ">": "sgt", ">=": "sge"}
@@ -153,43 +154,13 @@ class ExpressionsMixin:
             return self._split_slice(self.lower_expr(e))
         const = self.tf.builtin_calls.get(e.node_id, {})
         if const.get("kind") == "constant":
-            return self._constant_list(const["value"], self.tf.expr_types[e.node_id][6:-1]), str(len(const["value"]))
+            return lower_slice_builtin(self, e, const, self.tf.expr_types[e.node_id])
         if isinstance(e, Var):
             return self.slice_parts_of(self.tf.resolved[e.node_id], e)
         if isinstance(e, (Call, MethodCall)):
             binfo = self.tf.builtin_calls.get(e.node_id)
-            if binfo is not None:
-                kind = binfo.get("kind")
-                if kind == "lib_cptr_to_slice":
-                    ptr, n = (self.lower_expr(a) for a in e.args)
-                    some = self._op(f"icmp ne i64 {n}, 0")
-                    self.guard_fail_if(self._op(f"and i1 {self.pointer_null(ptr)}, {some}"), "nothing lies behind this pointer: it is None", e)
-                    return ptr, n
-                if kind == "lib_as_bytes":
-                    from codegen.library import read as _lib_read
-                    th = _lib_read(self, e.obj)
-                    tp = self.let(f"inttoptr i64 {th} to ptr", "tb")
-                    ln = self.load("i64", tp, 8)
-                    gp = self.let(f"getelementptr inbounds i8, ptr {tp}, i64 16", "tbp")
-                    bp = self.load("ptr", gp, 8)
-                    return bp, ln
-                if kind == "arena_alloc":
-                    return self._lower_arena_alloc(e, binfo)
-                if kind == "slice_view":
-                    if binfo.get("full"):
-                        return self.list_parts(e.obj)
-                    lo_node, hi_node = e.args
-                    bp, bl = self.list_parts(e.obj)
-                    lo = self.lower_expr(lo_node)
-                    hi = self.lower_expr(hi_node)
-                    ok1 = self.let(f"icmp ule i64 {lo}, {hi}")
-                    ok2 = self.let(f"icmp ule i64 {hi}, {bl}")
-                    ok = self.let(f"and i1 {ok1}, {ok2}")
-                    self.guard_ok_if(ok, "slice bounds out of range", e)
-                    elem = binfo.get("elem")
-                    p = self.let(f"getelementptr inbounds {self.ll_type(elem)}, ptr {bp}, i64 {lo}", "sptr")
-                    l = self.let(f"sub i64 {hi}, {lo}", "slen")
-                    return p, l
+            if binfo is not None and binfo.get("kind") in ("slice_view", "arena_alloc", "lib_as_bytes", "lib_cptr_to_slice"):
+                return lower_slice_builtin(self, e, binfo, self.tf.expr_types[e.node_id])
         self.fail("unsupported Slice expression in LLVM codegen", e)
 
     def lower_index_ptr(self, e: Index) -> tuple[str, str]:
@@ -197,8 +168,11 @@ class ExpressionsMixin:
         if isinstance(e.obj, Field) and e.obj.name == "__held":  # what a box holds
             return self.load("ptr", self.address(e.obj), 8), vec_elem(base_t)
         if is_a(base_t, "HashMap"):
+            info = self.tf.builtin_calls.get(e.node_id)
+            if info is not None and info.get("kind") == "map_slot":
+                return CODEGEN_BUILTIN_OPS["map_slot"](self, e, info, base_t)
             from codegen.library import map_item
-            return map_item(self, e, base_t)
+            return map_item(self, e, base_t, slot=False)
         elem_t = list_elem(base_t)
         ptr, ln = self.list_parts(e.obj)
         idx = self.lower_expr(e.index)
@@ -454,15 +428,8 @@ class ExpressionsMixin:
         from core.tree import BlockExpr
         if isinstance(e, BlockExpr):
             return self._lower_block_expr(e, typ)
-        if lib.get("kind") == "constant" and is_a(typ, "Array"):
-            return self._constant_list(lib["value"], args_of(typ)[0])
-        if lib.get("kind") == "constant":
-            e = Lit(span=e.span, node_id=e.node_id, value=lib["value"])
-            if typ == "Str":
-                lib = dict(lib, kind="lib_literal")
-        if lib.get("kind","").startswith("lib_"):
-            from codegen.library import lower
-            return lower(self,e,lib,typ)
+        if lib and lib.get("kind") not in ("map_slot", "split_at"):
+            return lower_builtin(self, e, lib, typ)
         if typ.startswith("range<"):
             self.fail("range value is not a scalar expression", e)
         if is_a(typ, "Slice") and not isinstance(e, (IfExpr, Match, TupleIndex, InOutArg)):
@@ -471,14 +438,6 @@ class ExpressionsMixin:
             return self._lower_if_expr(e, typ)
         if isinstance(e, Match):
             return self.lower_match(e)
-        if isinstance(e, MethodCall):
-            binfo = self.tf.builtin_calls.get(e.node_id)
-            if binfo is not None:
-                return self._lower_builtin_method(e, binfo, typ)
-        if isinstance(e, Call):
-            binfo = self.tf.builtin_calls.get(e.node_id)
-            if binfo is not None:
-                return self._lower_builtin_call(e, binfo)
         if typ == "void":
             if isinstance(e, Call):
                 return self.lower_user_call(e)

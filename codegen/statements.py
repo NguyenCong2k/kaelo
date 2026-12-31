@@ -99,21 +99,11 @@ class StatementsMixin:
                     self.vars[did] = VarLoc("slot", et, f"%v_{did}")
                     self._register_drop(did, et)
             return
-        base_expr, mid_expr = s.value.args
-        bp, bl = self.list_parts(base_expr)
-        mid = self.lower_expr(mid_expr)
-        ok = self.let(f"icmp ule i64 {mid}, {bl}")
-        self.guard_ok_if(ok)
-        elem = tl.get("elem")
-        rp = self.item(elem, bp, mid)
-        rl = self.let(f"sub i64 {bl}, {mid}", "rlen")
-        ld = tl["left_decl"]; rd = tl["right_decl"]
-        self.emit(f"store ptr {bp}, ptr %sp_{ld}, align 8")
-        self.emit(f"store i64 {mid}, ptr %sl_{ld}, align 8")
-        self.emit(f"store ptr {rp}, ptr %sp_{rd}, align 8")
-        self.emit(f"store i64 {rl}, ptr %sl_{rd}, align 8")
-        self.vars[ld] = VarLoc("slice_slot", made("Slice", elem))
-        self.vars[rd] = VarLoc("slice_slot", made("Slice", elem))
+        from codegen.builtins import CODEGEN_BUILTIN_OPS
+        info = self.tf.builtin_calls.get(s.value.node_id)
+        if info is None or info.get("kind") != "split_at":
+            self.fail("split_at binding has no builtin operation", s)
+        CODEGEN_BUILTIN_OPS["split_at"](self, s, info, None)
 
     # ---- statements ----
     def gen_block(self, stmts: tuple):

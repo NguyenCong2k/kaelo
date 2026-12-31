@@ -138,7 +138,8 @@ class _KaeloArena:
 
 
 from interp.crew import Crew
-from interp.library import FLOATS, Resource, Table, Text, bits, _c_sqrt, _c_whole, _r32, evaluate as evaluate_library, raw
+from interp.library import FLOATS, Resource, Table, Text, bits, _c_sqrt, _c_whole, _r32, raw
+from interp.builtins import INTERP_BUILTIN_OPS, eval_builtin
 
 
 class EnumValue:
@@ -428,14 +429,6 @@ class Interpreter:
             raise self._runtime_error(f"slice bounds [{lo}, {hi}) out of range for length {blen}", node)
         return SliceView(backing, start + lo, hi - lo, elem)
 
-    def _eval_split_at(self, call, elem, tf: TypedFunction, env):
-        whole, mid = call.args
-        base = self.eval_expr(whole.expr if isinstance(whole, InOutArg) else whole, tf, env)
-        mid, size = int(self.eval_expr(mid, tf, env)), self._seq_len(base)
-        if mid > size:
-            raise self._runtime_error(f"split_at mid {mid} out of range for length {size}", call)
-        return self._make_slice(base, 0, mid, elem, call), self._make_slice(base, mid, size, elem, call)
-
     def _coerce(self, value: Any, typ: str, node=None) -> Any:
         if type(value) is int and typ in INT_TYPES:
             return wrap_int(value, typ)
@@ -649,201 +642,11 @@ class Interpreter:
             return wrap_int((a & ((1 << width) - 1)) >> b, typ)
         raise self._runtime_error(f"bad integer operator {op}", node)
 
-    # ---- builtin containers / slices ----
-    def _eval_builtin_call(self, e, tf, env, binfo):
-        kind = binfo.get("kind")
-        if kind == "vec_new":
-            cap = int(self.eval_expr(e.args[0], tf, env)) if binfo.get("has_capacity") else 0
-            return self._resize(_KaeloVec(binfo.get("elem"), cap), e)
-        if kind == "arena_new":
-            cap = int(self.eval_expr(e.args[0], tf, env)) if binfo.get("has_capacity") else 4096
-            return self._resize(_KaeloArena(cap), e)
-        if kind == "array_of":
-            return [self._coerce(v, binfo["elem"], e) for v in self.eval_all(e.args, tf, env)]
-        if kind == "array_fill":
-            item = self._coerce(self.eval_expr(e.args[0], tf, env), binfo["elem"], e)
-            return [item, *(self.duplicate(item, e) for _ in range(1, binfo["len"]))]
-        raise self._runtime_error(f"unhandled builtin call '{e.name}'", e)
-
-    def _eval_builtin_method(self, e: MethodCall, tf, env, binfo):
-        kind = binfo.get("kind")
-        if kind == "slice_view":
-            base = self.eval_expr(e.obj, tf, env)
-            if binfo.get("full"):
-                return self._make_slice(base, 0, self._seq_len(base), binfo.get("elem"), e)
-            lo = int(self.eval_expr(e.args[0], tf, env))
-            hi = int(self.eval_expr(e.args[1], tf, env))
-            return self._make_slice(base, lo, hi, binfo.get("elem"), e)
-        recv = self.eval_expr(e.obj, tf, env)
-        if kind == "vec_reserve":
-            minimum = int(self.eval_expr(e.args[0], tf, env))
-            recv.cap = max(recv.cap, minimum)
-            self._resize(recv, e)
-            return None
-        if kind == "vec_push":
-            val = self._coerce(self.eval_expr(e.args[0], tf, env), binfo.get("elem"), e)
-            old_cap = recv.cap
-            recv.push(val)
-            if old_cap != recv.cap:
-                self._resize(recv, e)
-            return None
-        if kind == "vec_try_pop":
-            t = tf.expr_types[e.node_id]
-            return EnumValue(t, "Some", [recv.pop()]) if recv.data else EnumValue(t, "None", [])
-        if kind == "vec_truncate":
-            n = self.eval_expr(e.args[0], tf, env)
-            self.destroy(recv.data[n:])
-            del recv.data[n:]
-            return None
-        if kind == "vec_swap_remove":
-            i = self.eval_expr(e.args[0], tf, env)
-            if i >= len(recv.data):
-                raise self._runtime_error("index out of bounds", e)
-            recv.data[i], recv.data[-1] = recv.data[-1], recv.data[i]
-            return recv.pop()
-        if kind == "vec_sort":
-            from interp.library import introsort, sort_numbers
-            from sema.facts.natural import NUMBERS
-            items = self._items(recv)
-            if binfo["elem"] in NUMBERS:
-                sort_numbers(items)
-            else:
-                introsort(items, lambda a, b: a < b)
-            return None
-        if kind == "vec_pop":
-            try:
-                return recv.pop()
-            except IndexError:
-                raise self._runtime_error("pop from an empty list", e)
-        if kind == "vec_clear":
-            self.destroy(recv.data)
-            recv.clear()
-            return None
-        if kind == "vec_capacity":
-            return recv.cap
-        if kind in ("vec_clone", "deep_clone"):
-            return self.duplicate(recv, e)
-        if kind == "vec_resize":
-            from interp.library import Text
-            elem = binfo.get("elem")
-            new_len = int(self.eval_expr(e.args[0], tf, env))
-            val = self._coerce(self.eval_expr(e.args[1], tf, env), elem, e)
-            cur = len(recv.data)
-            if new_len < cur:
-                self.destroy(recv.data[new_len:])
-                del recv.data[new_len:]
-            elif new_len > cur:
-                if new_len > recv.cap:
-                    recv.cap = new_len
-                    self._resize(recv, e)
-                recv.data.extend(self.duplicate(val, e) for _ in range(cur, new_len))
-            self.destroy(val)
-            return None
-        if kind == "vec_swap":
-            i = int(self.eval_expr(e.args[0], tf, env))
-            j = int(self.eval_expr(e.args[1], tf, env))
-            items = self._items(recv)
-            n = len(items)
-            if i < 0 or i >= n or j < 0 or j >= n:
-                raise self._runtime_error(f"swap({i}, {j}) is out of bounds for length {n}", e)
-            items[i], items[j] = items[j], items[i]
-            return None
-        if kind == "vec_reverse":
-            self._items(recv).reverse()
-            return None
-        if kind == "vec_extend_from_slice":
-            from interp.library import Text
-            src = self.eval_expr(e.args[0], tf, env)
-            n_src = self._seq_len(src)
-            if n_src > 0:
-                new_len = len(recv.data) + n_src
-                if new_len > recv.cap:
-                    recv.cap = max(new_len, recv.cap * 2 if recv.cap else 4)
-                    self._resize(recv, e)
-                for idx_s in range(n_src):
-                    item = self._seq_get(src, idx_s, e)
-                    recv.data.append(self.duplicate(item, e))
-            return None
-        if kind in ("slice_first", "slice_last"):
-            from interp.library import Text
-            opt_t = binfo["opt_type"]
-            n = self._seq_len(recv)
-            if n == 0:
-                return EnumValue(opt_t, "None", [])
-            item = self._seq_get(recv, 0 if kind == "slice_first" else (n - 1), e)
-            val = self.duplicate(item, e)
-            return EnumValue(opt_t, "Some", [val])
-        if kind == "slice_swap":
-            i = int(self.eval_expr(e.args[0], tf, env))
-            j = int(self.eval_expr(e.args[1], tf, env))
-            n = self._seq_len(recv)
-            if i < 0 or i >= n or j < 0 or j >= n:
-                raise self._runtime_error(f"swap({i}, {j}) is out of bounds for length {n}", e)
-            a = self._copy_value(self._seq_get(recv, i, e))
-            b = self._copy_value(self._seq_get(recv, j, e))
-            self._seq_set(recv, i, b, e)
-            self._seq_set(recv, j, a, e)
-            return None
-        if kind == "slice_fill":
-            val = self._coerce(self.eval_expr(e.args[0], tf, env), binfo.get("elem"), e)
-            n = self._seq_len(recv)
-            for idx_f in range(n):
-                self._seq_set(recv, idx_f, self._copy_value(val), e)
-            return None
-        if kind == "slice_copy_from_slice":
-            src = self.eval_expr(e.args[0], tf, env)
-            n_dst = self._seq_len(recv)
-            n_src = self._seq_len(src)
-            if n_dst != n_src:
-                raise self._runtime_error(
-                    f"Slice.copy_from_slice length mismatch: dst={n_dst}, src={n_src}", e)
-            snap = [self._copy_value(self._seq_get(src, idx_c, e)) for idx_c in range(n_src)]
-            for idx_c in range(n_dst):
-                self._seq_set(recv, idx_c, snap[idx_c], e)
-            return None
-        if kind == "arena_mark":
-            return recv.mark()
-        if kind == "arena_rewind":
-            mark = int(self.eval_expr(e.args[0], tf, env))
-            try:
-                recv.rewind(mark)
-            except ValueError:
-                raise self._runtime_error("this mark lies behind what the Arena uses", e)
-            return None
-        if kind == "arena_reset":
-            recv.reset()
-            return None
-        if kind == "arena_alloc":
-            count = int(self.eval_expr(e.args[0], tf, env))
-            try:
-                return recv.alloc(binfo.get("elem"), count, self.typed)
-            except (ValueError, OverflowError):
-                raise self._runtime_error("the Arena is full", e)
-        if kind == "arena_used":
-            return recv.used_bytes()
-        if kind == "arena_capacity":
-            return recv.capacity()
-        raise self._runtime_error(f"unhandled builtin method '{e.name}'", e)
-
     # ---- expressions ----
     def eval_expr(self, e, tf: TypedFunction, env: dict[int, Any]) -> Any:
         call = tf.builtin_calls.get(e.node_id)
-        if call is not None:
-            kind = call.get("kind", "")
-            if kind == "constant":
-                typ = tf.expr_types[e.node_id]
-                if is_a(typ, "Slice"):
-                    if "view" not in call:
-                        def cell(x):
-                            return tuple(map(cell, x)) if isinstance(x, tuple) else x.encode("utf-8") if isinstance(x, str) else x
-                        data = list(map(cell, call["value"]))
-                        call["view"] = SliceView(data, 0, len(data), args_of(typ)[0])
-                    return call["view"]
-                if is_ptr(typ) or is_fn_ptr_type(typ):
-                    return call["value"] or None
-                return call["value"].encode("utf-8") if typ == "Str" else self._coerce(call["value"], typ, e)
-            if kind.startswith("lib_"):
-                return evaluate_library(self, e, tf, env, call)
+        if call is not None and call.get("kind") != "map_slot":
+            return eval_builtin(self, e, tf, env, call)
         return _EVAL[type(e)](self, e, tf, env)
 
     def _eval_block_expr(self, e, tf, env):
@@ -1031,9 +834,6 @@ class Interpreter:
         raise self._runtime_error(f"unknown field .{e.name} on {obj_t}", e)
 
     def _eval_method_call(self, e, tf, env):
-        binfo = tf.builtin_calls.get(e.node_id)
-        if binfo is not None:
-            return self._eval_builtin_method(e, tf, env, binfo)
         method_info = tf.method_calls.get(e.node_id)
         if method_info is not None:
             callee = method_info["callee"]
@@ -1055,11 +855,17 @@ class Interpreter:
 
     def _element(self, e, tf, env):
         """The container and the position or key that `e.obj[e.index]` names."""
+        info = tf.builtin_calls.get(e.node_id)
+        if info is not None and info.get("kind") == "map_slot":
+            return INTERP_BUILTIN_OPS["map_slot"](self, e, tf, env, info)
+        return self._indexed(e, tf, env, False)
+
+    def _indexed(self, e, tf, env, slot: bool):
         obj = self.eval_expr(e.obj, tf, env)
         idx = self.eval_expr(e.index, tf, env)
         if isinstance(obj, Table):
             key = raw(idx)
-            if key not in obj.items and tf.builtin_calls.get(e.node_id, {}).get("kind") == "map_slot":
+            if key not in obj.items and slot:
                 obj.insert(Text(self, key) if isinstance(key, bytes) else idx, self._nothing(tf.expr_types[e.node_id]))
             if key not in obj.items:
                 shown = key if not isinstance(key, bytes) else "" if b"\0" in key else f'"{key.decode(errors="replace")}"'
@@ -1081,9 +887,6 @@ class Interpreter:
         return self._seq_get(*self._element(e, tf, env), e)
 
     def _eval_call(self, e, tf, env):
-        binfo = tf.builtin_calls.get(e.node_id)
-        if binfo is not None:
-            return self._eval_builtin_call(e, tf, env, binfo)
         enum_info = tf.enum_inits.get(e.node_id)
         if enum_info is not None:
             payload = enum_info["payload"]
@@ -1288,7 +1091,10 @@ class Interpreter:
                 elif self._owns(et):
                     self.destroy(item)
             return
-        left, right = self._eval_split_at(stmt.value, tl["elem"], tf, env)
+        info = tf.builtin_calls.get(stmt.value.node_id)
+        if info is None or info.get("kind") != "split_at":
+            raise self._runtime_error("split_at binding has no builtin operation", stmt)
+        left, right = eval_builtin(self, stmt.value, tf, env, info)
         env[tl["left_decl"]] = left
         env[tl["right_decl"]] = right
 

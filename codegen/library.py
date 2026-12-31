@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 
 from core.tree import Call, Field, Index, TupleIndex, Var
+from core.ops import BUILTIN_OPS
 from core.layout import is_pointer
 from core.types import args_of, is_a, list_elem, made, slice_elem, stored_key, vec_elem
 from sema.names.library import APIS, is_map
@@ -71,101 +72,169 @@ def tagged(g, typ, tag, word):
 
 
 def lower(g, e, info, typ):
+    """Lower one library operation through the explicit handler registry."""
+    return CODEGEN_LIB_OPS[info["kind"]](g, e, info, typ)
+
+
+def _cg_lib_stdlib(g, e, info, typ):
     op = info["kind"][4:]
+    return CODEGEN_OPS[op](g, e, info, typ, op, info.get("receiver"))
+
+
+def _cg_ffi(op):
+    def handler(g, e, info, typ):
+        return _lower_ffi(g, e, info, typ, op, info.get("receiver"))
+    return handler
+
+
+def _cg_set(kind):
+    def handler(g, e, info, typ):
+        return _lower_set(g, e, typ, kind, info.get("receiver"))
+    return handler
+
+
+def _cg_slice_aggregate(g, e, info, typ):
+    return g.lower_slice_value(e)
+
+
+def _cg_mutex_new(g, e, info, typ):
+    t = args_of(typ)[0]
+    val = g.lower_expr(e.args[0])
+    h = g.let(f"call i64 @mutex_make(i64 {g.elem_size_align(t)[0]})")
+    g.put(t, val, g.let(f"inttoptr i64 {h} to ptr"))
+    return h
+
+
+def _cg_into_inner(g, e, info, typ):
+    h = g.lower_expr(e.obj)
+    value = g.get(typ, g.let(f"inttoptr i64 {h} to ptr"))
+    g.emit(f"call void @mutex_free(i64 {h}, ptr null)")
+    return value
+
+
+def _cg_channel(op):
+    def handler(g, e, info, typ):
+        return _lower_channel(g, e, typ, op, info.get("receiver"))
+    return handler
+
+
+def _cg_atomic(op):
+    def handler(g, e, info, typ):
+        return _lower_atomic(g, e, typ, op, info.get("receiver"))
+    return handler
+
+
+def _cg_literal(g, e, info, typ):
+    return text_constant(g.result, e.value)
+
+
+def _cg_try(g, e, info, typ):
+    return _lower_try(g, e, info, typ, info.get("receiver"))
+
+
+def _cg_variant_positive(g, e, info, typ):
     recv = info.get("receiver")
-    if op in STDLIB_KINDS:
-        return CODEGEN_OPS[op](g, e, info, typ, op, recv)
-    if op.startswith("set_"):
-        return _lower_set(g, e, typ, op, recv)
-    if op in ("is_null", "c_text", "as_mut_ptr", "as_ptr", "addr", "box_into_raw", "box_from_raw",
-              "with_box_mut", "with_cstr", "from_cstr"):
-        return _lower_ffi(g, e, info, typ, op, recv)
-    if op == "mutex_new":
-        t = args_of(typ)[0]
-        val = g.lower_expr(e.args[0])
-        h = g.let(f"call i64 @mutex_make(i64 {g.elem_size_align(t)[0]})")
-        g.put(t, val, g.let(f"inttoptr i64 {h} to ptr"))
-        return h
-    if op == "into_inner":
-        h = g.lower_expr(e.obj)
-        value = g.get(typ, g.let(f"inttoptr i64 {h} to ptr"))
-        g.emit(f"call void @mutex_free(i64 {h}, ptr null)")
-        return value
-    if op.startswith("chan_"):
-        return _lower_channel(g, e, typ, op, recv)
-    if op.startswith("atomic_"):
-        return _lower_atomic(g, e, typ, op, recv)
-    if op == "literal":
-        return text_constant(g.result, e.value)
-    if op == "try":
-        return _lower_try(g, e, info, typ, recv)
-    if op in ("opt_is_some", "res_is_ok", "opt_is_none", "res_is_err"):
-        v = read(g, e.obj)
-        tag = g.enum_tag(recv, v)
-        if not isinstance(e.obj, (Var, Field, Index, TupleIndex)) and g.owns(recv):
-            drop(g, recv, v)
-        if op in ("opt_is_some", "res_is_ok"):
-            return g.let(f"icmp eq i32 {tag}, 0")
-        return g.let(f"icmp ne i32 {tag}, 0")
-    if op == "unwrap_or":
-        return _lower_unwrap_or(g, e, typ, recv)
-    if op == "utf8":
-        p, n = g.lower_slice_value(e.args[0])
-        word = g.let(f"call i64 @text_utf8(ptr {p}, i64 {n})")
-        invalid = g.let(f"icmp eq i64 {word}, 0")
-        tag = g.let(f"zext i1 {invalid} to i32")
-        word = g.let(f"select i1 {invalid}, i64 1, i64 {word}")
-        return tagged(g, typ, tag, word)
-    if op == "text_fixed":
-        value, digits = (g.lower_expr(a) for a in e.args)
-        return g.let(f"call i64 @text_fixed(double {value}, i64 {digits}, i64 0)")
-    if op in ("text_u64", "text_i64", "text_f64", "text_f32"):
+    v = read(g, e.obj)
+    tag = g.enum_tag(recv, v)
+    if not isinstance(e.obj, (Var, Field, Index, TupleIndex)) and g.owns(recv):
+        drop(g, recv, v)
+    return g.let(f"icmp eq i32 {tag}, 0")
+
+
+def _cg_variant_negative(g, e, info, typ):
+    recv = info.get("receiver")
+    v = read(g, e.obj)
+    tag = g.enum_tag(recv, v)
+    if not isinstance(e.obj, (Var, Field, Index, TupleIndex)) and g.owns(recv):
+        drop(g, recv, v)
+    return g.let(f"icmp ne i32 {tag}, 0")
+
+
+def _cg_unwrap_or(g, e, info, typ):
+    return _lower_unwrap_or(g, e, typ, info.get("receiver"))
+
+
+def _cg_utf8(g, e, info, typ):
+    p, n = g.lower_slice_value(e.args[0])
+    word = g.let(f"call i64 @text_utf8(ptr {p}, i64 {n})")
+    invalid = g.let(f"icmp eq i64 {word}, 0")
+    tag = g.let(f"zext i1 {invalid} to i32")
+    word = g.let(f"select i1 {invalid}, i64 1, i64 {word}")
+    return tagged(g, typ, tag, word)
+
+
+def _cg_text_fixed(g, e, info, typ):
+    value, digits = (g.lower_expr(a) for a in e.args)
+    return g.let(f"call i64 @text_fixed(double {value}, i64 {digits}, i64 0)")
+
+
+def _cg_text_number(op):
+    def handler(g, e, info, typ):
         return g.let(f"call i64 @{op}({g.ll_type(op[5:])} {g.lower_expr(e.args[0])}, i64 0)")
-    if op == "split":
-        slot = g.scratch(typ, EMPTY)
-        h = read(g, e.obj)
-        g.emit(f"call void @text_split(i64 {h}, i64 {separator(g, g.lower_expr(e.args[0]), e)}, ptr {slot})")
-        return g.get(typ, slot)
-    if op in ("trim", "cut"):
-        slot = g.fresh_tmp("trim")
-        g.add_entry_alloca(f"{slot} = alloca [3 x i64], align 8")
-        if op == "cut":
-            h = read(g, e.obj)
-            low, high = (g.lower_expr(a) for a in e.args)
-            part = g.let(f"call i64 @text_cut(i64 {h}, i64 {low}, i64 {high}, ptr {slot})")
-            g.guard_fail_if(g.let(f"icmp eq i64 {part}, 0"), "text slice out of range or inside a character", e)
-            return part
-        return g.let(f"call i64 @text_trim(i64 {read(g,e.obj)}, ptr {slot})")
-    if op == "hole":
-        g.emit_trap("this part is not written yet", e)
-        g.start_block(g.fresh_label("dead"))
-        return "" if typ == "void" else g.get(typ, g.scratch(typ, EMPTY))
-    if op == "panic":
-        return _lower_panic(g, e)
-    if op == "box":
-        size = g.elem_size_align(vec_elem(typ))[0]
-        value = g.lower_expr(e.args[0])
-        box = g.let(f"call ptr @box_alloc(i64 {size})")
-        g.put(vec_elem(typ), value, box)
-        return box
-    if op == "take":
-        place = g.address(e.args[0])
-        value = g.get(typ, place)
-        g.put(typ, EMPTY, place)
-        return value
-    if op == "str_parse_i64":
+    return handler
+
+
+def _cg_split(g, e, info, typ):
+    slot = g.scratch(typ, EMPTY)
+    h = read(g, e.obj)
+    g.emit(f"call void @text_split(i64 {h}, i64 {separator(g, g.lower_expr(e.args[0]), e)}, ptr {slot})")
+    return g.get(typ, slot)
+
+
+def _cg_trim(g, e, info, typ):
+    slot = g.fresh_tmp("trim")
+    g.add_entry_alloca(f"{slot} = alloca [3 x i64], align 8")
+    return g.let(f"call i64 @text_trim(i64 {read(g,e.obj)}, ptr {slot})")
+
+
+def _cg_cut(g, e, info, typ):
+    slot = g.fresh_tmp("trim")
+    g.add_entry_alloca(f"{slot} = alloca [3 x i64], align 8")
+    h = read(g, e.obj)
+    low, high = (g.lower_expr(a) for a in e.args)
+    part = g.let(f"call i64 @text_cut(i64 {h}, i64 {low}, i64 {high}, ptr {slot})")
+    g.guard_fail_if(g.let(f"icmp eq i64 {part}, 0"), "text slice out of range or inside a character", e)
+    return part
+
+
+def _cg_hole(g, e, info, typ):
+    g.emit_trap("this part is not written yet", e)
+    g.start_block(g.fresh_label("dead"))
+    return "" if typ == "void" else g.get(typ, g.scratch(typ, EMPTY))
+
+
+def _cg_panic(g, e, info, typ):
+    return _lower_panic(g, e)
+
+
+def _cg_box(g, e, info, typ):
+    size = g.elem_size_align(vec_elem(typ))[0]
+    value = g.lower_expr(e.args[0])
+    box = g.let(f"call ptr @box_alloc(i64 {size})")
+    g.put(vec_elem(typ), value, box)
+    return box
+
+
+def _cg_take(g, e, info, typ):
+    place = g.address(e.args[0])
+    value = g.get(typ, place)
+    g.put(typ, EMPTY, place)
+    return value
+
+
+def _cg_str_parse(op, integer):
+    def handler(g, e, info, typ):
         s_v = read(g, e.obj) if hasattr(e, "obj") else g.lower_expr(e.args[0])
-        outp = g.fresh_tmp("pi64")
-        g.add_entry_alloca(f"{outp} = alloca i64, align 8")
-        g.emit(f"store i64 0, ptr {outp}, align 8")
-        ok = g.let(f"call i32 @kaelort_str_parse_i64(i64 {s_v}, ptr {outp})")
-        bad = g.let(f"icmp eq i32 {ok}, 0")
-        tag = g.let(f"zext i1 {bad} to i32")
-        val = g.load("i64", outp, 8)
-        word = g.let(f"select i1 {bad}, i64 1, i64 {val}")
-        return tagged(g, typ, tag, word)
-    if op == "str_parse_f64":
-        s_v = read(g, e.obj) if hasattr(e, "obj") else g.lower_expr(e.args[0])
+        if integer:
+            outp = g.fresh_tmp("pi64")
+            g.add_entry_alloca(f"{outp} = alloca i64, align 8")
+            g.emit(f"store i64 0, ptr {outp}, align 8")
+            ok = g.let(f"call i32 @kaelort_str_parse_i64(i64 {s_v}, ptr {outp})")
+            bad = g.let(f"icmp eq i32 {ok}, 0")
+            tag = g.let(f"zext i1 {bad} to i32")
+            val = g.load("i64", outp, 8)
+            word = g.let(f"select i1 {bad}, i64 1, i64 {val}")
+            return tagged(g, typ, tag, word)
         outp = g.fresh_tmp("pf64")
         g.add_entry_alloca(f"{outp} = alloca double, align 8")
         g.emit(f"store double 0.0, ptr {outp}, align 8")
@@ -176,9 +245,15 @@ def lower(g, e, info, typ):
         ival = g.let(f"bitcast double {dval} to i64")
         word = g.let(f"select i1 {bad}, i64 1, i64 {ival}")
         return tagged(g, typ, tag, word)
-    if op == "rng_seed":
-        return g.lower_expr(e.args[0])
-    if op in ("rng_u64", "rng_f64", "rng_range"):
+    return handler
+
+
+def _cg_rng_seed(g, e, info, typ):
+    return g.lower_expr(e.args[0])
+
+
+def _cg_rng(op):
+    def handler(g, e, info, typ):
         decl = g.tf.resolved[e.obj.node_id]
         rptr = g.vars[decl].name
         if op == "rng_u64":
@@ -189,66 +264,191 @@ def lower(g, e, info, typ):
         hi_v = g.lower_expr(e.args[1])
         g.guard_ok_if(g.let(f"icmp slt i64 {lo_v}, {hi_v}"), "range_i64(low, high) needs low < high", e)
         return g.let(f"call i64 @kaelort_rng_range_i64(ptr {rptr}, i64 {lo_v}, i64 {hi_v})")
-    if op == "sort_by":
-        return _lower_sort(g, e, info)
-    if op == "insert" and info["lent_key"]:
+    return handler
+
+
+def _cg_sort_by(g, e, info, typ):
+    return _lower_sort(g, e, info)
+
+
+def _cg_insert(g, e, info, typ):
+    recv = info.get("receiver")
+    if info["lent_key"]:
         given = e.args[0]
         with g.plain(given) if not isinstance(given, Call) else nullcontext():
             table, key = read(g, e.obj), read(g, given) if not isinstance(given, Call) else g.lower_expr(given.args[0])
         return _insert(g, recv, "keep", table, key, g.lower_expr(e.args[1]))
-    obj = read(g, e.obj) if hasattr(e, "obj") else None
+    obj = read(g, e.obj)
+    args = g.lower_operands(e.args)
+    return _insert(g, recv, "insert", obj, g.to_slot(args[0], stored_key(args_of(recv)[0])), args[1])
+
+
+def _cg_lib_text(op):
+    def handler(g, e, info, typ):
+        obj = read(g, e.obj) if hasattr(e, "obj") else None
+        args = g.lower_operands(getattr(e, "args", ()))
+        if op == "len":
+            return g.load("i64", g.let(f"inttoptr i64 {obj} to ptr"), 8)
+        if op == "as_str":
+            return obj
+        if op == "new":
+            return g.let("call i64 @text_make(ptr null, i64 0)")
+        if op == "copy":
+            with g.plain(e):
+                if typ != "String":
+                    return g.duplicate(g.address(e), typ)
+                return g.let(f"call i64 @text_copy(i64 {read(g, e)})")
+        if op in ("from_str", "str_clone"):
+            src_h = args[0] if op == "from_str" else obj
+            return g.let(f"call i64 @text_copy(i64 {src_h})")
+        if op == "push_str":
+            g.emit(f"call void @text_push(i64 {obj}, i64 {args[0]})")
+            return ""
+        if op in ("push_i64", "push_u64", "push_f64", "push_f32"):
+            g.emit(f"call i64 @text_{op[5:]}({g.ll_type(op[5:])} {args[0]}, i64 {obj})")
+            return ""
+        if op == "push_word":
+            g.emit(f"call void @text_push_word(i64 {obj}, i64 {args[0]})")
+            return ""
+        if op == "word_at":
+            return g.let(f"call i64 @text_word_at(i64 {obj}, i64 {args[0]})")
+        if op == "push_byte":
+            g.emit(f"call void @text_push_byte(i64 {obj}, i8 {args[0]})")
+            return ""
+        if op == "str_contains":
+            r = g.let(f"call i32 @text_contains(i64 {obj}, i64 {args[0]})")
+            return g.let(f"icmp ne i32 {r}, 0")
+        if op == "str_starts_with":
+            r = g.let(f"call i32 @text_starts_with(i64 {obj}, i64 {args[0]})")
+            return g.let(f"icmp ne i32 {r}, 0")
+        if op == "str_ends_with":
+            r = g.let(f"call i32 @text_ends_with(i64 {obj}, i64 {args[0]})")
+            return g.let(f"icmp ne i32 {r}, 0")
+        if op in ("str_find", "str_find_last"):
+            idx = g.let(f"call i64 @text_{op[4:]}(i64 {obj}, i64 {args[0]})")
+            miss = g.let(f"icmp slt i64 {idx}, 0")
+            tag = g.let(f"zext i1 {miss} to i32")
+            val = g.let(f"select i1 {miss}, i64 0, i64 {idx}")
+            return tagged(g, typ, tag, val)
+        if op in ("cmp", "eq"):
+            v = g.let(f"call i32 @text_cmp(i64 {obj}, i64 {args[0]})")
+            return v if op == "cmp" else g.let(f"icmp eq i32 {v}, 0")
+        raise AssertionError(f"no text handler for {op}")
+    return handler
+
+
+def _cg_map_new(g, e, info, typ):
+    from codegen.glue import callbacks
     args = g.lower_operands(getattr(e, "args", ()))
-    if op == "len":
-        return g.load("i64", g.let(f"inttoptr i64 {obj} to ptr"), 8)
-    if op == "as_str":
-        return obj
-    if op == "new":
-        return g.let("call i64 @text_make(ptr null, i64 0)")
-    if op == "copy":  # the expression itself, whose place keeps its value
-        with g.plain(e):
-            if typ != "String":
-                return g.duplicate(g.address(e), typ)
-            return g.let(f"call i64 @text_copy(i64 {read(g, e)})")
-    if op == "from_str" or op == "str_clone":
-        src_h = args[0] if op == "from_str" else obj
-        return g.let(f"call i64 @text_copy(i64 {src_h})")
-    if op == "push_str":
-        g.emit(f"call void @text_push(i64 {obj}, i64 {args[0]})")
-        return ""
-    if op in ("push_i64", "push_u64", "push_f64", "push_f32"):
-        g.emit(f"call i64 @text_{op[5:]}({g.ll_type(op[5:])} {args[0]}, i64 {obj})")
-        return ""
-    if op == "push_word":
-        g.emit(f"call void @text_push_word(i64 {obj}, i64 {args[0]})")
-        return ""
-    if op == "word_at":
-        return g.let(f"call i64 @text_word_at(i64 {obj}, i64 {args[0]})")
-    if op == "push_byte":
-        g.emit(f"call void @text_push_byte(i64 {obj}, i8 {args[0]})")
-        return ""
-    if op == "str_contains":
-        r = g.let(f"call i32 @text_contains(i64 {obj}, i64 {args[0]})")
-        return g.let(f"icmp ne i32 {r}, 0")
-    if op == "str_starts_with":
-        r = g.let(f"call i32 @text_starts_with(i64 {obj}, i64 {args[0]})")
-        return g.let(f"icmp ne i32 {r}, 0")
-    if op == "str_ends_with":
-        r = g.let(f"call i32 @text_ends_with(i64 {obj}, i64 {args[0]})")
-        return g.let(f"icmp ne i32 {r}, 0")
-    if op in ("str_find", "str_find_last"):
-        idx = g.let(f"call i64 @text_{op[4:]}(i64 {obj}, i64 {args[0]})")
-        miss = g.let(f"icmp slt i64 {idx}, 0")
-        tag = g.let(f"zext i1 {miss} to i32")
-        val = g.let(f"select i1 {miss}, i64 0, i64 {idx}")
-        return tagged(g, typ, tag, val)
-    if op in ("cmp", "eq"):
-        v = g.let(f"call i32 @text_cmp(i64 {obj}, i64 {args[0]})")
-        return v if op == "cmp" else g.let(f"icmp eq i32 {v}, 0")
-    if op == "map_new":
-        from codegen.glue import callbacks
-        d, c = callbacks(g, args_of(typ)[1])
-        return g.let(f"call i64 @table_new(i64 {args[0] if args else 0}, ptr {d}, ptr {c}, i32 {kind_of(g, typ)})")
-    return _lower_map(g, typ, op, recv, obj, args)
+    d, c = callbacks(g, args_of(typ)[1])
+    return g.let(f"call i64 @table_new(i64 {args[0] if args else 0}, ptr {d}, ptr {c}, i32 {kind_of(g, typ)})")
+
+
+def _cg_map(kind):
+    def handler(g, e, info, typ):
+        recv = info.get("receiver")
+        obj = read(g, e.obj)
+        args = g.lower_operands(getattr(e, "args", ()))
+        return _lower_map(g, typ, kind, recv, obj, args)
+    return handler
+
+
+# ---- explicit registry: every library kind has exactly one handler ----
+CODEGEN_LIB_OPS = {
+    **{f"lib_{kind}": _cg_lib_stdlib for kind in STDLIB_KINDS},
+    "lib_is_null": _cg_ffi("is_null"),
+    "lib_c_text": _cg_ffi("c_text"),
+    "lib_as_ptr": _cg_ffi("as_ptr"),
+    "lib_as_mut_ptr": _cg_ffi("as_mut_ptr"),
+    "lib_addr": _cg_ffi("addr"),
+    "lib_box_into_raw": _cg_ffi("box_into_raw"),
+    "lib_box_from_raw": _cg_ffi("box_from_raw"),
+    "lib_with_box_mut": _cg_ffi("with_box_mut"),
+    "lib_with_cstr": _cg_ffi("with_cstr"),
+    "lib_from_cstr": _cg_ffi("from_cstr"),
+    "lib_cptr_to_slice": _cg_slice_aggregate,
+    "lib_mutex_new": _cg_mutex_new,
+    "lib_into_inner": _cg_into_inner,
+    "lib_chan_new": _cg_channel("chan_new"),
+    "lib_chan_send": _cg_channel("chan_send"),
+    "lib_chan_receive": _cg_channel("chan_receive"),
+    "lib_chan_close": _cg_channel("chan_close"),
+    "lib_atomic_new": _cg_atomic("atomic_new"),
+    "lib_atomic_load": _cg_atomic("atomic_load"),
+    "lib_atomic_store": _cg_atomic("atomic_store"),
+    "lib_atomic_cmp": _cg_atomic("atomic_cmp"),
+    "lib_atomic_swap": _cg_atomic("atomic_swap"),
+    "lib_atomic_add": _cg_atomic("atomic_add"),
+    "lib_atomic_sub": _cg_atomic("atomic_sub"),
+    "lib_atomic_min": _cg_atomic("atomic_min"),
+    "lib_atomic_max": _cg_atomic("atomic_max"),
+    "lib_literal": _cg_literal,
+    "lib_try": _cg_try,
+    "lib_opt_is_some": _cg_variant_positive,
+    "lib_res_is_ok": _cg_variant_positive,
+    "lib_opt_is_none": _cg_variant_negative,
+    "lib_res_is_err": _cg_variant_negative,
+    "lib_unwrap_or": _cg_unwrap_or,
+    "lib_utf8": _cg_utf8,
+    "lib_text_fixed": _cg_text_fixed,
+    "lib_text_i64": _cg_text_number("text_i64"),
+    "lib_text_u64": _cg_text_number("text_u64"),
+    "lib_text_f64": _cg_text_number("text_f64"),
+    "lib_text_f32": _cg_text_number("text_f32"),
+    "lib_split": _cg_split,
+    "lib_trim": _cg_trim,
+    "lib_cut": _cg_cut,
+    "lib_hole": _cg_hole,
+    "lib_panic": _cg_panic,
+    "lib_box": _cg_box,
+    "lib_take": _cg_take,
+    "lib_str_parse_i64": _cg_str_parse("str_parse_i64", True),
+    "lib_str_parse_f64": _cg_str_parse("str_parse_f64", False),
+    "lib_rng_seed": _cg_rng_seed,
+    "lib_rng_u64": _cg_rng("rng_u64"),
+    "lib_rng_f64": _cg_rng("rng_f64"),
+    "lib_rng_range": _cg_rng("rng_range"),
+    "lib_sort_by": _cg_sort_by,
+    "lib_insert": _cg_insert,
+    "lib_set_new": _cg_set("set_new"),
+    "lib_set_clear": _cg_set("set_clear"),
+    "lib_set_keys": _cg_set("set_keys"),
+    "lib_set_insert": _cg_set("set_insert"),
+    "lib_set_remove": _cg_set("set_remove"),
+    "lib_set_contains": _cg_set("set_contains"),
+    "lib_len": _cg_lib_text("len"),
+    "lib_as_str": _cg_lib_text("as_str"),
+    "lib_as_bytes": _cg_slice_aggregate,
+    "lib_new": _cg_lib_text("new"),
+    "lib_copy": _cg_lib_text("copy"),
+    "lib_from_str": _cg_lib_text("from_str"),
+    "lib_str_clone": _cg_lib_text("str_clone"),
+    "lib_push_str": _cg_lib_text("push_str"),
+    "lib_push_i64": _cg_lib_text("push_i64"),
+    "lib_push_u64": _cg_lib_text("push_u64"),
+    "lib_push_f64": _cg_lib_text("push_f64"),
+    "lib_push_f32": _cg_lib_text("push_f32"),
+    "lib_push_word": _cg_lib_text("push_word"),
+    "lib_word_at": _cg_lib_text("word_at"),
+    "lib_push_byte": _cg_lib_text("push_byte"),
+    "lib_str_contains": _cg_lib_text("str_contains"),
+    "lib_str_starts_with": _cg_lib_text("str_starts_with"),
+    "lib_str_ends_with": _cg_lib_text("str_ends_with"),
+    "lib_str_find": _cg_lib_text("str_find"),
+    "lib_str_find_last": _cg_lib_text("str_find_last"),
+    "lib_cmp": _cg_lib_text("cmp"),
+    "lib_eq": _cg_lib_text("eq"),
+    "lib_map_new": _cg_map_new,
+    "lib_map_clear": _cg_map("map_clear"),
+    "lib_map_keys": _cg_map("map_keys"),
+    "lib_contains": _cg_map("contains"),
+    "lib_remove": _cg_map("remove"),
+    "lib_get": _cg_map("get"),
+    "lib_look": _cg_map("look"),
+}
+_LIB_KINDS = frozenset(kind for kind in BUILTIN_OPS if kind.startswith("lib_"))
+if set(CODEGEN_LIB_OPS) != _LIB_KINDS:
+    raise RuntimeError(f"codegen library registry drift: missing={sorted(_LIB_KINDS - set(CODEGEN_LIB_OPS))} extra={sorted(set(CODEGEN_LIB_OPS) - _LIB_KINDS)}")
 
 
 def _lower_set(g, e, typ, op, recv):
@@ -470,9 +670,11 @@ def _same_place(g, a, b) -> bool:
     return type(a) is type(b) and isinstance(a, (Field, TupleIndex)) and _same_place(g, a.obj, b.obj)
 
 
-def map_item(g, e, typ):
+def map_item(g, e, typ, slot=None):
     """(address, type) of the value that `m[key]` names."""
     from codegen.glue import boxed
+    if slot is None:
+        slot = g.tf.builtin_calls.get(e.node_id, {}).get("kind") == "map_slot"
     base, (k, typ) = typ, args_of(typ)
     key = e.index.obj if g.tf.builtin_calls.get(e.index.node_id, {}).get("kind") == "lib_as_str" else e.index
     at = g.vars.get(g.tf.resolved.get(key.node_id)) if isinstance(key, Var) else None
@@ -484,7 +686,7 @@ def map_item(g, e, typ):
     find = f"call i64 @table_lookup{int(k == 'String')}(i64 {table}, i64 {key})"
     at = g.let(find)
     missing = g.let(f"icmp eq i64 {at}, 0")
-    if g.tf.builtin_calls.get(e.node_id, {}).get("kind") == "map_slot":
+    if slot:
         old, new, done = g.current_label, g.fresh_label("new_key"), g.fresh_label("slot")
         g.terminate(f"br i1 {missing}, label %{new}, label %{done}")
         g.start_block(new)
