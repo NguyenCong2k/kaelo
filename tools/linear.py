@@ -534,11 +534,14 @@ def _certify_farkas_int(rows: list, lo: dict[int, int], hi: dict[int, int], y_in
     """100% exact Python-integer Farkas certificate verifier.
     Each row `(terms, c)` states `sum(k * x_a) + c <= 0`, and `lo[a] <= x_a <= hi[a]`.
     For any `y_int[i] >= 0`, summing `y_i * (row_i)` proves `net_c + sum(rc_a * x_a) <= 0`.
-    Lower-bounding every `rc_a * x_a` via `lo`/`hi` proves `0 >= bound`; if `bound > 0`, UNSAT."""
+    Lower-bounding every `rc_a * x_a` via `lo`/`hi` proves `0 >= bound`; if `bound > 0`, UNSAT.
+    A malformed certificate (wrong length or a negative multiplier) is rejected, never repaired."""
+    if len(y_int) != len(rows) or any(y < 0 for y in y_int):
+        return False
     net_c = 0
     rc: dict[int, int] = {}
     for yv, (terms, c) in zip(y_int, rows):
-        if yv <= 0:
+        if yv == 0:
             continue
         net_c += yv * c
         for a, k in terms:
