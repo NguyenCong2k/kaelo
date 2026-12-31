@@ -9,6 +9,7 @@ MAY_USE = {
     "core": (),
     "syntax": ("core",),
     "sema": ("core", "syntax"),
+    "mir": ("core", "syntax", "sema"),
     "runtime": ("core",),
     "interp": ("core", "syntax", "sema"),
     "codegen": ("core", "syntax", "sema", "runtime"),
@@ -45,7 +46,7 @@ class Architecture(unittest.TestCase):
     def test_the_core_knows_no_extension(self):
         names = [f.parent.name for f in (ROOT / "extensions").glob("*/plugin.py")]
         self.assertGreaterEqual(len(names), 2)
-        for file in sources("core", "syntax", "sema", "interp", "codegen", "tools"):
+        for file in sources("core", "syntax", "sema", "mir", "interp", "codegen", "tools"):
             text = file.read_text(encoding="utf-8")
             for name in names:
                 self.assertNotIn(name, text, f"{file.relative_to(ROOT)} names the extension {name}")
@@ -271,6 +272,24 @@ class Architecture(unittest.TestCase):
         }, set(GIVEN))
         self.assertEqual({"lib_into_inner", "lib_unwrap_or"}, set(TAKEN))
 
+    def test_mir_contract_is_explicit_and_isolated(self):
+        """MIR is a separate, verified typed-CFG layer; it never depends on downstream compilers."""
+        from dataclasses import fields
+        from mir import MirFunction, MirProgram, SCALAR_TYPES
+        from mir.ir import Block, Local
+        self.assertTrue({"name", "params", "return_type", "locals", "blocks", "entry"} <= {f.name for f in fields(MirFunction)})
+        self.assertTrue({"functions"} == {f.name for f in fields(MirProgram)})
+        self.assertTrue({"label", "instructions", "terminator"} <= {f.name for f in fields(Block)})
+        self.assertTrue({"name", "typ", "mutable", "kind"} <= {f.name for f in fields(Local)})
+        self.assertIn("bool", SCALAR_TYPES)
+        self.assertTrue("i64" in SCALAR_TYPES and "f64" not in SCALAR_TYPES)
+        for rel in ("mir/ir.py", "mir/lower.py", "mir/verify.py", "mir/interpret.py"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            for forbidden in ("from interp", "import interp", "from codegen", "import codegen",
+                              "from runtime", "import runtime", "from tools", "import tools",
+                              "from extensions", "import extensions"):
+                self.assertNotIn(forbidden, text, f"{rel} must not depend on downstream layer {forbidden}")
+
     def test_proof_walk_phase_state_is_explicit(self):
         """Proof phase state lives in WalkPhase/FloatFacts and is switched only through phase_scope."""
         from dataclasses import fields
@@ -312,7 +331,7 @@ class Architecture(unittest.TestCase):
         there = {f.name for f in ROOT.rglob("*") if f.is_file() and ".kaelo-cache" not in f.parts and ".git" not in f.parts}
         named = set(re.findall(r"`(?:[\w/]+/)?(\w+\.(?:py|c|cpp|klo|js|json|md))`", text))
         self.assertFalse(named - there, "ARCHITECTURE.md names files that are not there")
-        ours = {f.name for f in (*sources("core", "syntax", "sema", "interp", "codegen", "tools"), *(ROOT / "runtime").glob("*.c*"), *(ROOT / "std").glob("*.klo"))} - {"__init__.py"}
+        ours = {f.name for f in (*sources("core", "syntax", "sema", "mir", "interp", "codegen", "tools"), *(ROOT / "runtime").glob("*.c*"), *(ROOT / "std").glob("*.klo"))} - {"__init__.py"}
         self.assertFalse(ours - named, "ARCHITECTURE.md does not say what these are for")
 
 
