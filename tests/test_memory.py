@@ -389,6 +389,27 @@ fn main() { print(apply(passer())) }
         self.assertTrue(busy.exists(), "a live owner keeps its temp folder")
         self.assertFalse(stale.exists(), "an invalid or dead lease is still cleaned after an hour")
 
+    def test_workdir_prefix_and_daily_lease(self):
+        """The one-hour sweep covers kaelo-work-* as well as tmp*, and the daily sweep respects live leases."""
+        path = self.folder.path
+        live, dead = path / "kaelo-work-live", path / "kaelo-work-dead"
+        for folder, owner in ((live, os.getpid()), (dead, 0)):
+            folder.mkdir()
+            (folder / ".kaelo-active").write_text(str(owner), encoding="ascii")
+            os.utime(folder, (time.time() - start.STALE_TMP - 60,) * 2)
+        start.sweep(str(path))
+        self.assertTrue(live.exists())
+        self.assertFalse(dead.exists())
+        long_live, long_dead = path / "cache-live", path / "cache-dead"
+        for folder, owner in ((long_live, os.getpid()), (long_dead, 0)):
+            folder.mkdir()
+            (folder / ".kaelo-active").write_text(str(owner), encoding="ascii")
+            os.utime(folder, (time.time() - start.KEPT - 60,) * 2)
+        (path / "swept").unlink(missing_ok=True)
+        start.sweep(str(path))
+        self.assertTrue(long_live.exists(), "daily sweep must not delete a live lease")
+        self.assertFalse(long_dead.exists(), "daily sweep removes old dead entries")
+
 
 if __name__ == "__main__":
     unittest.main()

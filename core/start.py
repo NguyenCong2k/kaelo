@@ -170,7 +170,7 @@ def sweep(here: str):
     try:
         with os.scandir(here) as found:
             stale = [f.path for f in found
-                     if f.name.startswith("tmp") and f.is_dir(follow_symlinks=False)
+                     if f.name.startswith(("tmp", "kaelo-work-")) and f.is_dir(follow_symlinks=False)
                      and now - f.stat().st_mtime > STALE_TMP and not _lease_held(f.path)]
     except OSError:
         stale = []
@@ -180,7 +180,7 @@ def sweep(here: str):
         if os.path.exists(mark) and now - os.stat(mark).st_mtime < DAY:
             return
         with open(mark, "w"), os.scandir(here) as found:
-            old = [f.path for f in found if now - f.stat().st_mtime > KEPT]
+            old = [f.path for f in found if now - f.stat().st_mtime > KEPT and not _lease_held(f.path)]
     except OSError:
         return
     for path in old:
