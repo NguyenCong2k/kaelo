@@ -283,6 +283,26 @@ class Architecture(unittest.TestCase):
         self.assertTrue(plan.promised(tf, "release"))
         self.assertEqual(before, snapshot(typed))
 
+    def test_sealed_hole_and_required_plan(self):
+        from codegen import generate
+        from core.config import BuildConfig
+        from sema import check_program
+        from syntax.parser import parse_source
+
+        typed, errors = check_program(parse_source("fn f(a: int) -> int { ??? }", "draft.klo"))
+        self.assertEqual([], [d.message for d in errors])
+        hole = next(iter(typed.functions["f"].holes.values()))
+        self.assertEqual(["a"], hole.to_dict(typed)["fits"])
+        with self.assertRaises(AttributeError):
+            hole.names.clear()
+        with self.assertRaises(AttributeError):
+            hole.wants = "bool"
+
+        typed, errors = check_program(parse_source("fn main() require false {}", "main.klo"))
+        self.assertEqual([], [d.message for d in errors])
+        with self.assertRaisesRegex(ValueError, "contract_plan"):
+            generate(typed, BuildConfig(keep_contracts=True))
+
     def test_builtin_ops_contract(self):
         """BUILTIN_OPS is the single inventory, dispatch table source, and semantic metadata source for builtins."""
         from codegen.builtins import CODEGEN_BUILTIN_OPS, lower_builtin, lower_slice_builtin

@@ -98,7 +98,7 @@ class CallSite(NamedTuple):
 
 
 def _freeze_value(value):
-    """Deeply read-only view of plain metadata containers; open objects (AST nodes, Hole) stay as they are."""
+    """Deeply read-only view of plain metadata containers; AST nodes and frozen Hole records need no conversion."""
     if isinstance(value, dict):
         return MappingProxyType({k: _freeze_value(v) for k, v in value.items()})
     if isinstance(value, (list, tuple)):

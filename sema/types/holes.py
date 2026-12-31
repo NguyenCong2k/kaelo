@@ -8,15 +8,15 @@ from core.tree import HOLE, Call, render, walk
 from syntax.display import readable
 
 
-@dataclass
+@dataclass(frozen=True)
 class Hole:
     span: object
     function: str
     wants: str | None      # the type; None while nothing says it
-    names: list            # (name, type, may it be changed, its declaration), the innermost first
+    names: tuple            # (name, type, may it be changed, its declaration), the innermost first
     require: tuple = ()
     ensure: tuple = ()
-    gone: frozenset = frozenset()  # declarations whose value was given away before; sema/owners/ownership.py writes this
+    gone: frozenset = frozenset()  # declarations already moved at this point
 
     def to_dict(self, typed) -> dict:
         there = [(n, t, m) for n, t, m, decl in self.names if decl not in self.gone]
@@ -44,7 +44,7 @@ def check_hole(c, e, scopes, wants) -> str:
         for v in reversed(scope.values()):
             if v.name[:2] != "__" and "$" not in v.name and "?" not in v.type:
                 seen.setdefault(v.name, (v.name, v.type, v.mutable, v.decl_id))
-    c.tf.holes[e.node_id] = Hole(e.span, fn.name, wants, list(seen.values()), tuple(map(render, fn.requires)), tuple(map(render, fn.ensures)))
+    c.tf.holes[e.node_id] = Hole(e.span, fn.name, wants, tuple(seen.values()), tuple(map(render, fn.requires)), tuple(map(render, fn.ensures)))
     c.tf.builtin_calls[e.node_id] = {"kind": "lib_hole"}
     return c._store(e, wants or "?")
 

@@ -42,6 +42,8 @@ class FunctionEmitter(BaseMixin, ClearMixin, CMixin, ExpressionsMixin, Container
 def generate(typed: TypedProgram, config: BuildConfig | None = None,
              contract_plan: ContractPlan | None = None) -> tuple[str | None, list[Diagnostic], CodegenResult]:
     cfg = config or typed.build
+    if cfg.keep_contracts and cfg.profile != "debug" and contract_plan is None:
+        raise ValueError("release codegen with keep_contracts requires an explicit contract_plan")
     plan = contract_plan or ContractPlan()
     result = CodegenResult()
     result.debug_info = DebugInfoBuilder(typed.ast.span.file, target=cfg.target) if cfg.profile == "debug" else None

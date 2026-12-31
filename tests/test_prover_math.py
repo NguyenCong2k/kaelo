@@ -76,6 +76,11 @@ def _finite_result(op: str, a: float, b: float, typ: str) -> float:
          "-": lambda: Fraction(a) - Fraction(b),
          "*": lambda: Fraction(a) * Fraction(b),
          "/": lambda: Fraction(a) / Fraction(b)}[op]()
+    # Fraction has no negative zero. Preserve the IEEE sign for exact zero results.
+    if q == 0:
+        if op in ("*", "/"):
+            return math.copysign(0.0, math.copysign(1.0, a) * math.copysign(1.0, b))
+        return a + b if op == "+" else a - b
     return _nearest(q, typ)
 
 
@@ -185,6 +190,13 @@ def _eval_formula(f, at: dict[int, int]) -> bool:
 class ProverMathOracles(unittest.TestCase):
     def test_float_intervals_against_independent_ieee_oracle(self):
         """Directed-rounding intervals contain independently computed IEEE results on f32/f64 corners, NaN and random values."""
+        for typ in ("f32", "f64"):
+            for op, x, y, sign in (("*", -0.0, 1.0, -1), ("/", 0.0, -1.0, -1),
+                                   ("+", -0.0, -0.0, -1), ("-", -0.0, 0.0, -1),
+                                   ("-", -1.0, -1.0, 1)):
+                value = _oracle_op(op, x, y, typ)
+                self.assertEqual(0.0, value)
+                self.assertEqual(sign, math.copysign(1.0, value), (typ, op, x, y))
         rng = random.Random(20261231)
         checked = 0
         for _ in range(500):
@@ -202,7 +214,7 @@ class ProverMathOracles(unittest.TestCase):
                                     (typ, op, ia, ib, nan_a, nan_b, x, y, result))
                 checked += 1
             # Methods: abs and min/max are exact; sqrt is checked against exact squared bounds;
-            # sin/cos/exp only have range/NaN facts in the prover.
+            # sin/cos/exp use host libm samples to check containment, not exact rounding.
             for name in ("abs", "sqrt", "sin", "cos", "exp"):
                 result = fl.method(name, a)
                 for _ in range(3):
@@ -226,11 +238,20 @@ class ProverMathOracles(unittest.TestCase):
                             self.assertTrue(result.may_nan)
                         else:
                             self.assertTrue(-1.0 <= result.lo <= result.hi <= 1.0)
+                            y = math.sin(x) if name == "sin" else math.cos(x)
+                            self.assertTrue(_contains(result, _f32(y) if typ == "f32" else y),
+                                            (typ, name, ia, x, result))
                     else:
                         if math.isnan(x):
                             self.assertTrue(result.may_nan)
                         else:
                             self.assertGreaterEqual(result.lo, 0.0)
+                            try:
+                                y = math.exp(x)
+                            except OverflowError:
+                                y = math.inf
+                            self.assertTrue(_contains(result, _f32(y) if typ == "f32" else y),
+                                            (typ, name, ia, x, result))
                 checked += 1
             for name in ("min", "max"):
                 result = fl.method(name, a, b)
@@ -264,6 +285,8 @@ class ProverMathOracles(unittest.TestCase):
                         self.assertIsNone(refined)
                         continue
                     if refined is None:
+                        self.assertFalse(any(_finite_op_oracle(op, x, y) == truth for x, y in pairs),
+                                         (typ, op, truth, ia, ib, pairs))
                         continue
                     ra, rb = refined
                     for x, y in pairs:
@@ -443,13 +466,16 @@ class ProverMathOracles(unittest.TestCase):
                         s = lin.plus(s, lin.times(lin.atom(v), k))
             return lin.le(s, lin.number(0))
 
-        def clause(vs, depth=0):
+        def clause(vs, depth=0, *, nested=False):
+            if nested:
+                # Keep the inner OR intact when either() flattens its arguments.
+                return lin.either(literal(vs), lin.both(literal(vs), clause(vs, depth + 1)))
             if depth < 1 and rng.random() < 0.35:
                 return lin.either(clause(vs, depth + 1), clause(vs, depth + 1))
             return lin.either(*(literal(vs) for _ in range(rng.choice((2, 2, 3, 4)))))
 
         unsat_hits = sat_hits = tested = 0
-        for case in range(280):
+        for case in range(360):
             nvars = rng.randint(2, 4)
             variables = list(range(1, nvars + 1))
             lo, hi = rng.randint(-3, 0), rng.randint(1, 3)
@@ -457,7 +483,7 @@ class ProverMathOracles(unittest.TestCase):
                    + [lin.le(lin.atom(v), lin.number(hi)) for v in variables])
             formulas = [*box,
                         *[literal(variables) for _ in range(rng.randint(0, 2))],
-                        *[clause(variables) for _ in range(rng.randint(3, 7))]]
+                        *[clause(variables, nested=case >= 280) for _ in range(rng.randint(3, 7))]]
             points = itertools.product(range(lo, hi + 1), repeat=nvars)
             witness = any(all(_eval_formula(f, dict(zip(variables, pt))) for f in formulas) for pt in points)
             fuel = lin.Fuel(300_000)

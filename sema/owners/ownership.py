@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from sema.names.namespace import ResolutionError
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from core.tree import (
     AssignStmt, Binary, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare, CompoundAssignStmt, ContinueStmt, DeferStmt, EnumInit,
@@ -534,7 +534,7 @@ class FunctionOwnership:
         if bi:
             kind = bi.get("kind")
             if kind == "lib_hole":
-                self.tf.holes[e.node_id].gone = frozenset(state["moved"])
+                self.tf.holes[e.node_id] = replace(self.tf.holes[e.node_id], gone=frozenset(state["moved"]))
                 return
             if kind == "lib_box":
                 return self._expr(e.args[0], "move", state, active_iters)
