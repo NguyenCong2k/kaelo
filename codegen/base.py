@@ -471,15 +471,9 @@ class BaseMixin:
             return r
         return self.lower_expr(clause)
 
-    def _emit_debug_requires(self):
-        is_export = any(a.name == "export_c" for a in self.fn.attributes)
-        check_entry = self.typed.check_entry_contracts and is_export
-        all_reqs = self.profile == "debug" or check_entry
-        if not all_reqs and not (getattr(self.typed, "keep_contracts", False) and self.tf.kept_requires):
-            return
-        for i, (req, written) in enumerate(zip(self.fn.requires, self.tf.requires)):
-            if not all_reqs and i not in self.tf.kept_requires:
-                continue
+    def _emit_requires(self):
+        for i in self.typed.checked_requires(self.tf):
+            req, written = self.fn.requires[i], self.tf.requires[i]
             self._cur_node = req
             ok_v = self._lower_contract_bool(req)
             self.guard_ok_if(ok_v, f"'require {written}' does not hold", req)
@@ -710,7 +704,7 @@ class BaseMixin:
         self.lines.extend("  " + a for a in self.allocas)
         self.emit_param_stores()
         self.drop_scopes, self.defer_scopes = [[]], [[]]
-        self._emit_debug_requires()
+        self._emit_requires()
         self._remember_old()  # these live until 'ensure' is checked: see leave()
         self.drop_scopes.append([])
         self.defer_scopes.append([])

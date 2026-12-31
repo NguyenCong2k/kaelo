@@ -67,6 +67,10 @@ class Asked(unittest.TestCase):
         self.file.write_text(self.file.read_text(encoding="utf-8").replace("a + b", "a + c"), encoding="utf-8")  # somebody else changes it
         self.assertIn("there is no 'c' here", self.tool("check", ok=False, file=path))
 
+    def test_require_from_main(self):
+        self.file.write_text("fn need(n: int) require n > 0 {}\nfn wrap(n: int) { need(n) }\nfn main() { wrap(0) }\n", encoding="utf-8")
+        self.assertIn("wrong for main()", self.tool("check", ok=False, file=str(self.file)))
+
     def test_trace_nested_calls(self):
         self.file.write_text("""fn descend(n: int) -> int { if n == 0 { 1 } else { 1 + descend(n - 1) } }
 fn walk(n: int) -> int {

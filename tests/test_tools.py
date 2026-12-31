@@ -325,6 +325,87 @@ fn main() { print(shelf_width(30)) }
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("'require side > 0 and width > 2 * side' does not hold", ran.stdout + ran.stderr)
 
+    def test_require_reached_from_main(self):
+        text = """fn width(w: int, side: int = 18) -> int
+  require w > 2 * side
+  ensure result > 0
+{ w - 2 * side }
+fn shelf(w: int) -> int { width(w) }
+fn main() { print(shelf(30)) }
+"""
+        source = self.write("width.klo", text)
+        report = self.json("check", source, ok=False)
+        self.assertTrue(report["broken"])
+        calls = next(f["calls"] for f in report["functions"] if f["name"] == "shelf")
+        self.assertEqual((calls[0]["line"], calls[0]["wrong_for"]["call"]), (5, "main()"))
+        self.assertTrue(calls[0]["wrong_for"]["certain"])
+        built = self.json("build", source, "-o", self.tmp / "ordinary.exe")
+        self.assertEqual([(p["line"], p["checked"]) for p in built["unproven_calls"]], [(5, False)])
+        exe, kept = self.build(source, "safe.exe", "--keep-contracts")
+        self.assertTrue(kept["unproven_calls"][0]["checked"])
+        ran = subprocess.run([exe], capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("'require w > 2 * side' does not hold", ran.stdout + ran.stderr)
+        # An input generated for shelf alone is not a failing run of main.
+        safe = self.write("width.klo", text.replace("shelf(30)", "shelf(1200)"))
+        self.assertFalse(self.json("check", safe)["broken"])
+
+    def test_same_line_calls_have_separate_evidence(self):
+        source = self.write("two.klo", """fn need(n: int) -> int require n > 0 { n }
+fn pair(n: int) -> int { need(n) + need(n - 1) }
+fn main() { print(pair(1)) }
+""")
+        report = self.json("check", source, ok=False)
+        calls = next(f["calls"] for f in report["functions"] if f["name"] == "pair")
+        self.assertEqual([c["wrong_for"]["certain"] for c in calls], [False, True])
+        self.assertEqual(calls[1]["wrong_for"]["call"], "main()")
+
+    def test_unreached_helper_is_not_an_entry_point(self):
+        source = self.write("dead.klo", """fn need(n: int) require n > 0 {}
+fn unused() { need(0) }
+fn main() { need(1) }
+""")
+        data = self.json("check", source)
+        self.assertFalse(data["broken"])
+        helper = next(f for f in data["functions"] if f["name"] == "unused")
+        self.assertFalse(helper["calls"][0]["wrong_for"]["certain"])
+
+    def test_contract_checks_follow_the_live_call_and_clause(self):
+        source = self.write("bounds.klo", """fn need(n: int) -> int
+  require n > 0
+  require n < 10
+{ n }
+fn main() { print(need(12)) }
+""")
+        for flags in ([], ["--fast"]):
+            ll, report = self.build(source, "bounds.ll", "--keep-contracts", *flags)
+            body = ll.read_text(encoding="utf-8").split("; function need", 1)[1].split("; function main", 1)[0]
+            self.assertEqual("icmp sgt i64" in body, bool(flags))
+            self.assertIn("icmp slt i64", body)
+            self.assertTrue(all(p["checked"] for p in report["unproven_calls"]))
+
+    def test_contract_checks_survive_function_references(self):
+        source = self.write("indirect.klo", """fn need(n: int) -> int require n > 0 { n }
+fn apply(f: fn(int) -> int) -> int { f(0) }
+fn main() { print(need(1), apply(need)) }
+""")
+        exe, _ = self.build(source, "indirect.exe", "--keep-contracts")
+        ran = subprocess.run([exe], capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("'require n > 0' does not hold", ran.stdout + ran.stderr)
+
+    def test_entry_replay_stops_before_io(self):
+        mark = self.tmp / "mark.txt"
+        source = self.write("io.klo", """fn need(n: int) require n > 0 {}
+fn wrap(n: int) { need(n) }
+fn main() {
+  let _ = fs.write_file(PATH, "x")
+  wrap(0)
+}
+""".replace("PATH", json.dumps(str(mark))))
+        self.assertFalse(self.json("check", source)["broken"])
+        self.assertFalse(mark.exists())
+
     def test_text_byte_len_and_char_count(self):
         """`.byte_len` and `.char_count()` distinguish UTF-8 bytes from Unicode scalar values without allocating."""
         source = self.write("txt.klo", """fn main() {

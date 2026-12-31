@@ -14,7 +14,7 @@ Read this before you rely on it. What is not here, and does not work, is a bug: 
 - `not proven` is not a proof that something is wrong, and `kaelo test` finding nothing is not a proof that it is right.
 - The compiler that proves, and the one that builds, are programs too. Tests compare them with the interpreter on thousands of random programs, but nobody has proven them.
 
-A finished program does not check a promise that is not proven. `kaelo build` names each of them; `--keep-ensure` makes the program check them.
+A default release can still run with an unmet internal precondition. Use `--keep-contracts` to retain unproven preconditions and postconditions. `--keep-ensure` covers postconditions only. A bounded check cannot follow every path or run through external I/O.
 
 ## When a Kaelo function stops inside Python or C#
 

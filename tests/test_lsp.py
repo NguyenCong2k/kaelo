@@ -86,6 +86,13 @@ class Edited(unittest.TestCase):
         self.assertIn("has to be int", self.marks("fn main() {\n  let n: int = ???\n  print(n)\n}\n")[0][3])
         self.assertEqual(self.file.read_text(encoding="utf-8"), "fn main() {}\n")
 
+    def test_require_from_main(self):
+        text = "fn need(n: int) require n > 0 {}\nfn wrap(n: int) { need(n) }\nfn main() { wrap(0) }\n"
+        wrong = self.marks(text, "didOpen")
+        self.assertEqual([(line, level) for line, _, level, _ in wrong], [(1, 1)])
+        self.assertIn("wrong for main()", wrong[0][3])
+        self.assertFalse(any(m[2] == 1 for m in self.marks(text.replace("wrap(0)", "wrap(1)"))))
+
     def test_a_mistake_in_an_imported_file(self):
         other = self.file.with_name("shop.klo")
         other.write_text("pub fn price() -> int { true }\n", encoding="utf-8")

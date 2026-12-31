@@ -33,17 +33,15 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
         wrong = refuted(checked.typed, checked.program.span.file, prover, [n for n, _ in own])
     else:
         wrong = {}
-    def is_certain(name, f):
-        tf = checked.typed.functions[name]
-        return bool(f.certain or (not tf.ast.params and not tf.ast.requires))
 
-    broken = any(is_certain(name, f) for name, found in wrong.items() for _, f in found)
+    broken = any(f.certain for found in wrong.values() for _, f in found)
 
     def told(name, promise):
         """The promise, and a call that breaks it if one was found."""
         f = next((f for p, f in wrong.get(name, ()) if p is promise), None)
         reason = "counterexample" if f is not None else (promise.reason or ("proven" if promise.proven else "not_proven"))
-        return {**promise._asdict(), "reason": reason, "wrong_for": f and {"call": f.call, "problem": f.problem, "certain": is_certain(name, f)}}
+        return {"line": promise.line, "text": promise.text, "proven": promise.proven, "reason": reason,
+                "wrong_for": f and {"call": f.call, "problem": f.problem, "certain": f.certain}}
     return {"ok": not broken and not holes, "broken": broken, "file": checked.path, "holes": holes, "functions": [
         {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
          "require": list(tf.requires), "ensure": [told(n, p) for p in promises[n][0]], "calls": [told(n, p) for p in promises[n][1]]} for n, tf in own],

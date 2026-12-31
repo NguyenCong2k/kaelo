@@ -9,6 +9,7 @@ from __future__ import annotations
 from core.layout import INT_TYPES
 from core.types import args_of, is_a, list_elem, split_tuple_types
 from sema.common import int_range
+from sema.facts.effects import reached, what_runs
 from tools.autotest import AutoTest, Finding, Struct, Variant, on_deep_stack
 from tools.floats import FVal
 from tools.prove import Obj, Promise, Prover
@@ -118,26 +119,45 @@ def hints(typed):
 def refuted(typed, path, prover: Prover, names) -> dict[str, list[tuple[Promise, Finding]]]:
     """{function: the promises that a call really broke, each with that call}"""
     test = AutoTest(typed, path, seconds=60.0, steps=CALL, patience=10.0, only_looks=True)
-    found = {}
+    found, own = {}, set(names)
 
-    def breaks(promise):
-        """A call that broke it: the promise of this function, or the `require` that this very line has to keep."""
-        return next((f for f in test.findings if f.clause == f"ensure {promise.text}" or f.clause == promise.text and f.call_line == promise.line), None)
+    def entry_in_doubt():
+        if "main" not in own:
+            return False
+        for name in own & reached({"main"}, what_runs(typed)):
+            ensures, calls = prover.promises(name)
+            if any(not p.proven for p in calls) or name == "main" and any(not p.proven for p in ensures):
+                return True
+        return False
 
     def work():
+        # main has no generated arguments. A violation reached here is a real failing run,
+        # even if the offending call belongs to a helper several frames below main.
+        entry = test.findings.pop() if entry_in_doubt() and test.look([("main", [])], True) else None
         for name in names:
             tf, open_ = typed.functions[name], in_doubt(prover, name)
-            if not open_ or not test.usable(tf):
+            if not open_:
                 continue
-            kinds = test.kinds(tf)
-            for args in inputs(prover, name, test.values) or [[]] * (not kinds):
-                if test.spent > ALL or all(map(breaks, open_)):
-                    break
-                test.look([(name, args)], False)
-            for size in range(MADE_UP * bool(kinds)):
-                if test.spent > ALL or all(map(breaks, open_)):
-                    break
-                test.look([(name, [test.values.make(k, min(size, 6)) for k in kinds])], False)
+
+            def breaks(promise):
+                if promise.call_site is not None:
+                    if entry and entry.call_site == promise.call_site:
+                        return entry
+                    return next((f for f in test.findings if f.call_site == promise.call_site), None)
+                return next((f for f in test.findings if f.clause == f"ensure {promise.text}"), None)
+
+            if name == "main" and entry:
+                test.findings.append(entry)
+            if name != "main" and test.usable(tf):
+                kinds = test.kinds(tf)
+                for args in inputs(prover, name, test.values) or [[]] * (not kinds):
+                    if test.spent > ALL or all(map(breaks, open_)):
+                        break
+                    test.look([(name, args)], False)
+                for size in range(MADE_UP * bool(kinds)):
+                    if test.spent > ALL or all(map(breaks, open_)):
+                        break
+                    test.look([(name, [test.values.make(k, min(size, 6)) for k in kinds])], False)
             found[name] = [(p, breaks(p)) for p in open_ if breaks(p)]
             test.findings.clear()
     on_deep_stack(work)

@@ -28,7 +28,7 @@ from core.types import LIVE, args_of, is_a, list_elem, split_tuple_types, vec_el
 from interp.machine import ContractViolation, EnumValue, Interpreter, _KaeloVec
 from interp.library import Table, Text
 from syntax.display import plain_name, readable
-from sema.common import int_range
+from sema.common import CallSite, int_range
 from sema.forms.json import DATES
 from sema.names.library import is_map
 from sema.names.prelude import UNIT
@@ -67,7 +67,7 @@ class _Machine(Interpreter):
         self.steps, self.depth, self.end, self.most = 0, 0, end, most
         self.may_reach_out = may_reach_out
         self.clause = None   # (function, "require" or "ensure", its text, how deep the call is)
-        self.call_line = 0   # where the call stands whose `require` does not hold
+        self.call_site = None  # innermost caller and call node that broke a `require`
 
     def reach_out(self, what):
         if not self.may_reach_out or what in ("exit", "ffi"):
@@ -84,8 +84,8 @@ class _Machine(Interpreter):
         try:
             return super()._invoke(name, nodes, e, tf, env)
         except ContractViolation as found:
-            if found.kind == "require":
-                self.call_line = self.call_line or e.span.line
+            if found.kind == "require" and self.call_site is None:
+                self.call_site = tf.call_site(e, name, found.diagnostic.node_id)
             raise
 
     def exec_stmt(self, stmt, tf, env):
@@ -392,10 +392,13 @@ class Finding:
     certain: bool  # a broken promise; otherwise something that may be meant
     fix: str
     clause: str = ""  # the contract that does not hold, or that cannot be computed; "name: " in front if it is of another function
-    call_line: int = 0  # where a function is called against its `require`
+    call_site: CallSite | None = None
 
     def to_dict(self):
-        return dataclasses.asdict(self)
+        result = dataclasses.asdict(self)
+        site = result.pop("call_site")
+        result["call_line"] = site.line if site else 0
+        return result
 
 
 @dataclasses.dataclass
@@ -406,14 +409,14 @@ class Trouble:
     problem: str
     certain: bool = False
     clause: str = ""
-    call_line: int = 0
+    call_site: CallSite | None = None
 
     def same(self, other) -> bool:
         return other is not None and self.key == other.key
 
     @property
     def key(self):
-        return self.code, self.span.line if self.span else 0, self.clause, self.call_line
+        return self.code, self.span.line if self.span else 0, self.clause, self.call_site
 
 
 def _literals(tree, numbers, words):
@@ -480,7 +483,7 @@ class AutoTest:
             says, why = f"{kind} {text}", f" ({found.why})" if found.why else ""
             clause = says if depth == 1 else f"{fn}: {says}"
             if kind == "require":
-                return self.bad(found, f"calls '{plain_name(fn)}' against its '{says}'{why}", False, clause, vm.call_line)
+                return self.bad(found, f"calls '{plain_name(fn)}' against its '{says}'{why}", False, clause, vm.call_site)
             return self.bad(found, f"'{says}' does not hold{why}", True, clause)
         except _Endless as found:
             return Trouble("endless", found.span, found.what)
@@ -510,8 +513,8 @@ class AutoTest:
         return None
 
     @staticmethod
-    def bad(found, problem, certain, clause="", call_line=0):
-        return Trouble(found.diagnostic.code, found.diagnostic.span, problem, certain, clause, call_line)
+    def bad(found, problem, certain, clause="", call_site=None):
+        return Trouble(found.diagnostic.code, found.diagnostic.span, problem, certain, clause, call_site)
 
     def open_fields(self, typ):
         """[(name, type)] of the fields that whoever makes the structure has to give."""
@@ -705,7 +708,7 @@ class AutoTest:
             return False  # it is long because it was asked to be
         fn = self.typed.functions[steps[-1][0]].ast
         self.findings.append(Finding(plain_name(fn.name), self.written(steps), found.problem, found.span.file if found.span else self.path,
-                                     found.span.line if found.span else fn.span.line, found.certain or tested, "", found.clause, found.call_line))
+                                     found.span.line if found.span else fn.span.line, found.certain or tested, "", found.clause, found.call_site))
         return True
 
     def written(self, steps) -> str:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
-from typing import Any
+from typing import Any, NamedTuple
 
 from core.layout import INT_TYPES, PRIM_SIZES, SIGNED_INTS, in_memory
 from core.tree import Binary, BlockExpr, Call, Cast, IfExpr, Lit, Match, Var, operands
@@ -84,6 +84,15 @@ def affine_index(e, is_index) -> tuple[int, int] | None:
     return None
 
 
+class CallSite(NamedTuple):
+    """A particular precondition at a particular call, shared by proof and replay."""
+    caller: str
+    node_id: int
+    line: int
+    callee: str
+    require_id: int
+
+
 @dataclass
 class TypedFunction:
     """A function with what the checker found out about it. The keys are ids of nodes; a variable has the id of where it is declared."""
@@ -133,6 +142,9 @@ class TypedFunction:
         """Changes when the name, the types or the promises do."""
         from sema.types.contracts import compute_contract_hash
         return compute_contract_hash(self.ast)
+
+    def call_site(self, call, callee: str, require_id: int) -> CallSite:
+        return CallSite(self.canonical_name or self.ast.name, call.node_id, call.span.line, callee, require_id)
 
     def mutates_receiver(self, call) -> bool:
         return (self.builtin_calls.get(call.node_id, {}).get("kind") in MUTATING_KINDS
@@ -215,7 +227,7 @@ class TypedProgram:
     sanitize: str | None = None  # "address" or "thread": clang puts checks around every use of memory
     heap_stats: bool = True
     check_entry_contracts: bool = False # also in a release, where C calls an @export_c function
-    keep_contracts: bool = False        # also check every `require` and unproven `ensure` in release builds
+    keep_contracts: bool = False        # keep required entry checks and unproven postconditions in release
     clang_flags: list[str] = field(default_factory=lambda: ["-mavx2"])
     gpu: bool = False                   # the loops of @gpu functions run on a graphics card if there is one
     # What codegen finds out on the way.
@@ -228,6 +240,12 @@ class TypedProgram:
     literals: list[str] = field(default_factory=list)
     constant_lists: dict = field(default_factory=dict)
     symbol_uses: dict = field(default_factory=dict)
+
+    def checked_requires(self, tf):
+        """The exact entry checks seen by code generation and GPU residency analysis."""
+        if self.profile == "debug" or self.check_entry_contracts and any(a.name == "export_c" for a in tf.ast.attributes):
+            return range(len(tf.requires))
+        return tf.kept_requires if self.keep_contracts else ()
 
     def lies_in_memory(self, t) -> bool:
         """Whether a list of fixed length lies in the values of this type: for a machine they are addresses, see codegen/base.py."""

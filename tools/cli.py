@@ -72,7 +72,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--emit", choices=("exe", "dll", "so", "obj", "ll"), help="what to make, if the ending does not say it")
     p.add_argument("--debug", action="store_true", help="for a debugger: not optimized, and every contract is checked")
     p.add_argument("--keep-ensure", action="store_true", help="the finished program checks each 'ensure' that is not proven")
-    p.add_argument("--keep-contracts", action="store_true", help="the finished program checks every 'require' and each 'ensure' that is not proven")
+    p.add_argument("--keep-contracts", action="store_true", help="also keep 'require' checks unless all callers are proven safe, includes --keep-ensure")
     p.add_argument("--fast", action="store_true", help="+ - * wrap around instead of stopping the program when a result does not fit")
     p.add_argument("--sanitize", choices=("address", "thread"), help="stop where memory is used wrongly, or where two threads use the same memory at once: "
                                                                      "for programs that call C, and to test Kaelo itself")

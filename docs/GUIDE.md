@@ -470,7 +470,13 @@ fn main() {
 70
 ```
 
-`run`, `test` and `build --debug` check all of it. A finished program leaves these checks out, to be fast; what must be checked even there is written `assert(x > 0)`. `kaelo build` names each `ensure` that is not proven. With `--keep-ensure` the finished program checks exactly those, and what is proven costs nothing.
+`run`, `test` and `build --debug` check all contracts. A release build normally leaves them out, except for entry checks on `@export_c`. Use `assert(x > 0)` for a check that must always run.
+
+- `kaelo build` warns about unproven promises and direct calls whose preconditions are unproven and unchecked. In `--json`, see `not_proven` and `unproven_calls`. The `checked` field tells you whether the program will check that condition.
+- `--keep-ensure` keeps unproven postconditions. It does not enable internal precondition checks.
+- `--keep-contracts` includes `--keep-ensure` and keeps each `require` unless all direct callers satisfy it. Checks stay on functions passed as values, exported functions and public library entry points. With `--fast`, these options retain all the corresponding user checks because arithmetic can wrap.
+
+For a direct call with an unproven `require`, `kaelo check` can try a bounded run from `main()`, including calls through helpers. It stops before external I/O. A violation reproduced from `main()` gives exit code 1. A generated input that violates a helper's callee precondition alone is a warning.
 
 `kaelo check` also reads the function and tries to prove each `ensure`. There are three answers:
 

@@ -16,7 +16,7 @@ every number; so a `forall` that is counted on may stand only where `each_alike`
 from __future__ import annotations
 
 from core.layout import FLOAT_TYPES, INT_TYPES
-from collections import namedtuple
+from typing import NamedTuple
 from itertools import count, islice
 
 from core.tree import (
@@ -26,7 +26,7 @@ from core.tree import (
     UnsafeStmt, Var, WhileStmt, operands, walk,
 )
 from core.types import args_of, is_a, list_elem, slice_elem, vec_elem
-from sema.common import int_bits, int_range
+from sema.common import CallSite, int_bits, int_range
 from sema.owners.places import owner, steps
 from tools import floats as fl
 from tools.floats import FVal
@@ -53,7 +53,13 @@ SHORTER = {"vec_pop", "vec_try_pop", "vec_swap_remove"}
 NEVER_STOPS = LOOKS - {"lib_cut"} | {"vec_resize", "vec_push"}  # what a contract may use without a proof that it can be computed
 REORDER = {"vec_swap", "vec_sort", "vec_reverse"}
 
-Promise = namedtuple("Promise", "line text proven reason", defaults=("",))  # `text` as it is written; of a function that is called, with its name in front
+
+class Promise(NamedTuple):
+    line: int
+    text: str
+    proven: bool
+    reason: str = ""
+    call_site: CallSite | None = None
 
 
 def _giveup_reason(exc: Exception) -> str:
@@ -161,17 +167,19 @@ class Prover:
             self.done[name] = own, calls
         return self.done[name]
 
-    def _unproven_calls(self, tf, reason: str = "unsupported") -> list[Promise]:
-        """Every `require` of a function called inside `tf` when the body was not followed."""
-        out = []
-        for n in walk(tf.ast.body):
-            cname = _callee(tf.call_targets.get(n.node_id) or tf.method_calls.get(n.node_id))
-            callee = self.typed.functions.get(cname) if cname else None
+    def required_calls(self, tf):
+        """The calls still in the typed tree. Rewriting an expression can leave the old
+        node in call_targets as well as the new one, e.g. in print(f(x))."""
+        for n in walk((tf.ast.requires, tf.ast.body, tf.ast.ensures)):
+            name = _callee(tf.call_targets.get(n.node_id) or tf.method_calls.get(n.node_id))
+            callee = self.typed.functions.get(name)
             if callee and callee.requires:
-                line = n.span.line if getattr(n, "span", None) else tf.ast.span.line
-                for req in callee.requires:
-                    out.append(Promise(line, f"{callee.ast.name}: require {req}", False, reason))
-        return out
+                for clause, req in zip(callee.ast.requires, callee.requires, strict=True):
+                    yield tf.call_site(n, name, clause.node_id), f"{callee.ast.name}: require {req}"
+
+    def _unproven_calls(self, tf, reason: str = "unsupported") -> list[Promise]:
+        """Every direct obligation when the body was not followed."""
+        return [Promise(site.line, text, False, reason, site) for site, text in self.required_calls(tf)]
 
     def shown(self, name, trust):
         """What one walk through the function shows. If that is not all, and it calls short functions that promise nothing, a second
@@ -218,7 +226,7 @@ class _Walk(LoopProofs):
         self.fuel, self.ways, self.numbers, self.ranges = Fuel(STEPS), 0, count(1), {}
         self.known = {}      # a sum -> the atom for its half, its rest ...
         self.exits = []      # (state, "return" or "break" or "continue", value or label)
-        self.calls = {}      # (call, number of the require) -> (line, its text, doubts)
+        self.calls = {}      # CallSite -> (its text, doubts)
         self.own = []        # the doubts about each `ensure`: what is true on a way where it is not shown
         self.at_one = False  # `self.at` is an element that a `forall` speaks about right now
         self.inside = (name,)  # the functions whose body is followed now
@@ -279,12 +287,12 @@ class _Walk(LoopProofs):
                     self._active_reds = ()
         return ([Promise(c.span.line, text, not doubts, (vacuous or "proven") if not doubts else ("fuel_exhausted" if hit else "not_proven"))
                  for c, text, doubts, hit in zip(fn.ensures, tf.ensures, own, own_fuel)],
-                {key: Promise(line, text, not doubts, "proven" if not doubts else ("fuel_exhausted" if self.call_fuel.get(key) else "not_proven"))
-                 for key, (line, text, doubts) in self.calls.items()})
+                {site: Promise(site.line, text, not doubts, "proven" if not doubts else ("fuel_exhausted" if self.call_fuel.get(site) else "not_proven"), site)
+                 for site, (text, doubts) in self.calls.items()})
 
     def where_in_doubt(self, tries):
         """What the unknowns may be where something was not shown, a few answers for each such place. It may still hold there."""
-        for facts in (f for doubts in (*self.own, *(c[2] for c in self.calls.values())) for f in doubts[:DOUBTS]):
+        for facts in (f for doubts in (*self.own, *(c[1] for c in self.calls.values())) for f in doubts[:DOUBTS]):
             try:
                 yield from islice(solutions(self.limited(facts, wide=True), Fuel(QUESTION)), tries)
             except (GiveUp, RecursionError):
@@ -498,8 +506,8 @@ class _Walk(LoopProofs):
 
     def met(self, key, found):
         """A call keeps a `require` only if it does so on every way."""
-        line, text, doubts = found
-        self.calls[key] = line, text, [*(self.calls[key][2] if key in self.calls else ()), *doubts]
+        text, doubts = found
+        self.calls[key] = text, [*(self.calls[key][1] if key in self.calls else ()), *doubts]
 
     def goes_on(self, state, *formulas):
         """The state after a step that stops the program unless they are true; None when it certainly stops."""
@@ -1227,10 +1235,11 @@ class _Walk(LoopProofs):
             for i, clause in enumerate(callee.ast.requires):
                 self.fuel_hit = False
                 doubts = self.doubts(clause, before)
+                site = kept[0].call_site(e, name, clause.node_id)
                 if self.fuel_hit:
-                    self.call_fuel[(e.node_id, i)] = True
+                    self.call_fuel[site] = True
                 meets = meets and not doubts
-                self.met((e.node_id, i), (e.span.line, f"{callee.ast.name}: require {callee.requires[i]}", doubts))
+                self.met(site, (f"{callee.ast.name}: require {callee.requires[i]}", doubts))
         finally:
             self.tf, self.entry = kept
         if self.contract and name in self.prover.same_lists and len(self.inside) == 1 and all(isinstance(v, Obj) and list_elem(v.typ) in (*INT_TYPES, *FLOAT_TYPES) for v in values):

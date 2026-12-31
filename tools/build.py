@@ -11,7 +11,6 @@ from codegen import generate
 from codegen.c_abi import shims
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import TRIPLES
-from core.tree import Var, walk
 from core.clang import cache_dir, clang, digest, ensure_llvm_path, keep, run_clang
 from runtime.cache import can_lto, linker_flags
 from sema.names.prelude import of_library
@@ -70,7 +69,7 @@ def races_object() -> str:
 
 
 def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu: str | None = None, profile="release", quick=False, fast=False,
-                    test_runner=False, heap_stats=True, check_entry=True, keep_contracts=False, debug_traps=False, with_bindings=False, sanitize=None,
+                    test_runner=False, heap_stats=True, check_entry=True, keep_contracts=False, keep_ensure=False, debug_traps=False, with_bindings=False, sanitize=None,
                     link=((), (), ())) -> dict:
     """Write `out`; returns what there is to say about it."""
     typed, arm, debug = checked.typed, target.endswith("arm64"), profile == "debug"
@@ -91,6 +90,7 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     typed.lto = kind in ("exe", "dll") and not debug and not test_runner and not sanitize and can_lto(target)
     typed.sanitize = sanitize
     typed.heap_stats, typed.check_entry_contracts, typed.keep_contracts = heap_stats, check_entry, keep_contracts
+    doubts, calls = ([], []) if debug else plan_contracts(typed, kind, fast, keep_ensure or keep_contracts)
     text, wrong = generate(typed)
     checked.stop_for(wrong)
     text = checked.stage("on_ir", text)
@@ -99,6 +99,7 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
         text += abi_metadata_ir(typed, abi_session)
     out.parent.mkdir(parents=True, exist_ok=True)
     made = {"clang_flags": flags, "runtime_object": typed.runtime_object, **(checked.context.metadata.get("build_info") or {})}
+    made.update(not_proven=doubts, unproven_calls=calls)
     if kind == "ll":
         out.write_text(text, encoding="utf-8", newline="\n")
         return made
@@ -138,46 +139,44 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     return made
 
 
-def not_proven(typed, prover: Prover | None = None) -> dict[str, list]:
-    """{function: [(which, where, its text)]} for each `ensure` in the program that is not proven."""
-    prover, found = prover or Prover(typed), {}
+def plan_contracts(typed, kind, fast, keep_ensure):
+    """Select release checks before lowering. Only an explicit proof at every direct call
+    can remove a precondition. A reference, an external caller or wrapping arithmetic
+    makes that proof insufficient."""
+    prover, needed, indirect = Prover(typed), set(), set()
+    doubts, open_calls = [], []
     for name, tf in typed.functions.items():
-        if tf.ensures and not of_library(tf.ast.span):
-            open_ = [(i, clause.span, text) for i, (clause, text, p) in enumerate(zip(tf.ast.ensures, tf.ensures, prover.promises(name)[0], strict=True)) if not p.proven]
-            if open_:
-                found[name] = open_
-    return found
+        tf.kept = tf.kept_requires = ()
+        if typed.keep_contracts:
+            indirect.update(info["canonical"] for info in tf.fn_ptr_calls.values() if info["kind"] == "fn_ref")
+        if not prover.has(name):
+            continue
+        calls = []
+        if not of_library(tf.ast.span):
+            ensures, calls = prover.promises(name)
+            if keep_ensure:
+                tf.kept = tuple(i for i, p in enumerate(ensures) if fast or not p.proven)
+            for clause, p in zip(tf.ast.ensures, ensures, strict=True):
+                if not p.proven:
+                    doubts.append({"file": clause.span.file, "line": p.line, "ensure": p.text, "checked": keep_ensure})
+            open_calls.extend((tf.ast.span.file, p) for p in calls if not p.proven)
+        if typed.keep_contracts:
+            proven = {p.call_site for p in calls if p.proven}
+            needed.update((site.callee, site.require_id) for site, _ in prover.required_calls(tf) if site not in proven)
 
+    if typed.keep_contracts:
+        for name, tf in typed.functions.items():
+            if not tf.requires or of_library(tf.ast.span):
+                continue
+            all_checks = fast or name in indirect or (kind != "exe" and tf.is_pub) or any(a.name == "export_c" for a in tf.ast.attributes)
+            tf.kept_requires = tuple(i for i, req in enumerate(tf.ast.requires) if all_checks or (name, req.node_id) in needed)
 
-def unproven_requires(typed, prover: Prover, kind: str, fast: bool) -> dict[str, tuple[int, ...]]:
-    """Sound gradual verification: {function: indices of `require` clauses that still need a runtime check}.
-    A `require` is omitted in `--keep-contracts` release builds ONLY when the prover proved every caller satisfies it,
-    the function is neither exported nor taken as a first-class function value, and arithmetic is checked (`not fast`)."""
-    # Collect names that may be invoked indirectly through function pointers / closures.
-    indirect: set[str] = set()
-    for tf in typed.functions.values():
-        for n in walk(tf.ast.body):
-            if isinstance(n, Var) and tf.expr_types.get(n.node_id, "").startswith("fn("):
-                indirect.add(n.name)
-    open_call_texts: set[str] = set()
-    for name, tf in typed.functions.items():
-        if of_library(tf.ast.span) or not prover.has(name):
-            continue
-        for p in prover.promises(name)[1]:
-            if not p.proven:
-                open_call_texts.add(p.text)
-    needed: dict[str, tuple[int, ...]] = {}
-    for name, tf in typed.functions.items():
-        if not tf.requires or of_library(tf.ast.span):
-            continue
-        is_export = any(a.name == "export_c" for a in tf.ast.attributes)
-        if fast or is_export or (kind != "exe" and tf.is_pub) or tf.ast.name in indirect or name in indirect:
-            needed[name] = tuple(range(len(tf.requires)))
-            continue
-        keep_idx = tuple(i for i, req in enumerate(tf.requires) if f"{tf.ast.name}: require {req}" in open_call_texts)
-        if keep_idx:
-            needed[name] = keep_idx
-    return needed
+    calls = []
+    for file, p in open_calls:
+        callee = typed.functions[p.call_site.callee]
+        checked = any(callee.ast.requires[i].node_id == p.call_site.require_id for i in typed.checked_requires(callee))
+        calls.append({"file": file, "line": p.line, "require": p.text, "checked": checked})
+    return doubts, calls
 
 
 def build(ns) -> int:
@@ -200,22 +199,10 @@ def build(ns) -> int:
     if holes := profile == "release" and holes_of(checked.typed, checked.program):
         refuse(f"{checked.path}:{holes[0]['line']}: this part is not written yet", "'kaelo check' says what belongs there; 'kaelo build --debug' builds it all the same",
                code=ErrorCode.E236_NOT_WRITTEN_YET)
-    checked.typed.checked = profile == "debug" or not ns.fast
     is_program = "main" in checked.typed.functions
     kind = ns.emit or (KINDS.get(out.suffix) if ns.out else None) or (project.emit if project else "exe" if is_program else "dll")
     if kind == "exe" and not is_program:
         refuse("a program needs a 'main'", "write 'fn main() { ... }', or build a library with --emit=dll")
-    prover = None if profile == "debug" else Prover(checked.typed)
-    doubts = {} if profile == "debug" else not_proven(checked.typed, prover)
-    keep_contracts = bool(getattr(ns, "keep_contracts", False))
-    keep_ensure = bool(ns.keep_ensure or keep_contracts)
-    if keep_ensure and profile == "release":
-        for name, tf in checked.typed.functions.items():  # what is proven counts on numbers that never wrap around
-            tf.kept = tuple(range(len(tf.ensures))) if ns.fast and not of_library(tf.ast.span) else tuple(i for i, *_ in doubts.get(name, ()))
-    if keep_contracts and profile == "release":
-        req_needed = unproven_requires(checked.typed, prover, kind, ns.fast)
-        for name, tf in checked.typed.functions.items():
-            tf.kept_requires = req_needed.get(name, ())
     out = out or Path(front.path).with_suffix(suffix(kind, target))
     languages = [x for x in ("cs", "py") if x in (ns.bindgen.split(",") if ns.bindgen else project.bindgen_targets if project else ())]
     if ns.bindgen and len(languages) != len(set(ns.bindgen.split(","))):
@@ -225,7 +212,8 @@ def build(ns) -> int:
     heap_stats = ns.sanitize == "address" or not ns.no_heap_stats and (counted if counted is not None else kind != "exe" or profile == "debug")
     try:
         made = compile_program(checked, out, kind, target=target, cpu=cpu, profile=profile, fast=ns.fast, heap_stats=heap_stats, sanitize=ns.sanitize,
-                               check_entry=not ns.unchecked_entry, keep_contracts=keep_contracts, debug_traps=ns.debug_traps,
+                               check_entry=not ns.unchecked_entry, keep_contracts=ns.keep_contracts, keep_ensure=ns.keep_ensure,
+                               debug_traps=ns.debug_traps,
                                with_bindings=bool(languages),
                                link=(ns.search_dirs, ns.libs, ns.link_files))
         if languages:
@@ -244,7 +232,6 @@ def build(ns) -> int:
         "gpu": context.metadata.get("gpu_info"), "extensions": {"active": [e.name for e in checked.active], "hook_trace": context.hook_trace},
         "functions": [{"name": n, "signature": f.signature_text, "contract_hash": f.contract_hash} for n, f in checked.own_functions()],
         "diagnostics": [],
-        "not_proven": [{"file": span.file, "line": span.line, "ensure": text, "checked": keep_ensure} for found in doubts.values() for _, span, text in found],
     }
     if ns.cert:
         from tools.cert import write
@@ -253,11 +240,13 @@ def build(ns) -> int:
         from tools.cert import sources
         print_json(answer | {"sources": [str(Path(f).resolve()) for f in sources(checked, ns)]})
         return 0
-    seen = dict.fromkeys((span.file, span.line, text) for found in doubts.values() for _, span, text in found)  # a generic function has it once for each type
-    for file, line, text in seen if not keep_ensure else ():
-        print(f"{file}:{line}: warning: not proven, and nothing checks it in this build: ensure {text}")
-    if seen and not keep_ensure:
-        print("  'kaelo test' tries it with many inputs; with --keep-ensure the finished program checks it")
+    for key, field, flag in (("not_proven", "ensure", "--keep-ensure"), ("unproven_calls", "require", "--keep-contracts")):
+        seen = dict.fromkeys((p["file"], p["line"], p[field]) for p in made[key] if not p["checked"])
+        for file, line, text in seen:
+            detail = f"ensure {text}" if field == "ensure" else text
+            print(f"{file}:{line}: warning: not proven, and nothing checks it in this build: {detail}")
+        if seen:
+            print(f"  'kaelo test' tries it with many inputs. Use {flag} to keep these checks in the finished program.")
     print(f"wrote {out}")
     if ns.cert:
         print(f"  what it uses and what is proven of it: {answer['cert']}")
