@@ -6,7 +6,9 @@ from contextlib import nullcontext
 from core.tree import Call, Field, Index, TupleIndex, Var
 from core.layout import is_pointer
 from core.types import args_of, is_a, list_elem, made, slice_elem, stored_key, vec_elem
-from sema.names.library import is_map
+from sema.names.library import APIS, is_map
+
+STDLIB_KINDS = frozenset(entry[3] for entry in APIS.values())
 from .base import EMPTY, VarLoc
 
 PLAIN_CALLS = {  # library function -> what the runtime returns, its name and what it takes
@@ -71,6 +73,8 @@ def tagged(g, typ, tag, word):
 def lower(g, e, info, typ):
     op = info["kind"][4:]
     recv = info.get("receiver")
+    if op in STDLIB_KINDS:
+        return CODEGEN_OPS[op](g, e, info, typ, op, recv)
     if op.startswith("set_"):
         return _lower_set(g, e, typ, op, recv)
     if op in ("is_null", "c_text", "as_mut_ptr", "as_ptr", "addr", "box_into_raw", "box_from_raw",
@@ -117,25 +121,11 @@ def lower(g, e, info, typ):
         return g.let(f"call i64 @text_fixed(double {value}, i64 {digits}, i64 0)")
     if op in ("text_u64", "text_i64", "text_f64", "text_f32"):
         return g.let(f"call i64 @{op}({g.ll_type(op[5:])} {g.lower_expr(e.args[0])}, i64 0)")
-    if op == "env_var":
-        v = g.let(f"call i64 @env_var(i64 {g.lower_expr(e.args[0])})")
-        missing = g.let(f"icmp eq i64 {v}, 0")
-        return tagged(g, typ, g.let(f"zext i1 {missing} to i32"), v)
-    if op == "eprintln":
-        g.emit(f"call void @eprintln(i64 {g.lower_expr(e.args[0])})")
-        return ""
-    if op in ("split", "env_args"):
+    if op == "split":
         slot = g.scratch(typ, EMPTY)
-        if op == "split":
-            h = read(g, e.obj)
-            g.emit(f"call void @text_split(i64 {h}, i64 {separator(g, g.lower_expr(e.args[0]), e)}, ptr {slot})")
-        else:
-            g.emit(f"call void @env_args(ptr {slot})")
+        h = read(g, e.obj)
+        g.emit(f"call void @text_split(i64 {h}, i64 {separator(g, g.lower_expr(e.args[0]), e)}, ptr {slot})")
         return g.get(typ, slot)
-    if op == "read_line":
-        v = g.let("call i64 @read_line()")
-        missing = g.let(f"icmp eq i64 {v}, 0")
-        return tagged(g, typ, g.let(f"zext i1 {missing} to i32"), v)
     if op in ("trim", "cut"):
         slot = g.fresh_tmp("trim")
         g.add_entry_alloca(f"{slot} = alloca [3 x i64], align 8")
@@ -146,8 +136,6 @@ def lower(g, e, info, typ):
             g.guard_fail_if(g.let(f"icmp eq i64 {part}, 0"), "text slice out of range or inside a character", e)
             return part
         return g.let(f"call i64 @text_trim(i64 {read(g,e.obj)}, ptr {slot})")
-    if op.startswith(("read_", "write_", "fs_", "proc_", "print")) or op == "clock_ns":
-        return _lower_io(g, e, typ, op)
     if op == "hole":
         g.emit_trap("this part is not written yet", e)
         g.start_block(g.fresh_label("dead"))
@@ -165,13 +153,6 @@ def lower(g, e, info, typ):
         value = g.get(typ, place)
         g.put(typ, EMPTY, place)
         return value
-    if op in PLAIN_CALLS:
-        returns, name, types = PLAIN_CALLS[op]
-        given = ", ".join(f"{t} {g.lower_expr(a)}" for t, a in zip(types, e.args))
-        if returns != "void":
-            return g.let(f"call {returns} @{name}({given})")
-        g.emit(f"call void @{name}({given})")
-        return ""
     if op == "str_parse_i64":
         s_v = read(g, e.obj) if hasattr(e, "obj") else g.lower_expr(e.args[0])
         outp = g.fresh_tmp("pi64")
@@ -451,36 +432,6 @@ def _lower_panic(g, e):
     return ""
 
 
-def _lower_io(g, e, typ, op):
-    if op == "clock_ns":
-        return g.let("call i64 @kaelort_clock_ns()")
-    first = g.lower_expr(e.args[0])
-    if op in ("println_str", "print_str"):
-        g.emit(f"call void @kaelort_{op}(i64 {first})")
-        return ""
-    if op in ("fs_exists", "fs_is_folder", "fs_is_link"):
-        return g.let(f"icmp ne i32 {g.let(f'call i32 @{op}(i64 {first})')}, 0")
-    # Whatever may fail gives 0 and writes what it has made, or gives the number of what went wrong.
-    given = [f"i64 {first}"]
-    for a in e.args[1:]:
-        if slice_elem(g.tf.expr_types[a.node_id]) or list_elem(g.tf.expr_types[a.node_id]):
-            given += [f"{t} {v}" for t, v in zip(("ptr", "i64"), g.lower_slice_value(a))]
-        else:
-            given.append(f"i64 {g.lower_expr(a)}")
-    slot = g.scratch(typ, EMPTY)
-    payload = g.payload(typ, slot)
-    wrong = g.let(f"call i32 @{op}({', '.join(given)}, ptr {payload})")
-    failed = g.let(f"icmp ne i32 {wrong}, 0")
-    g.store("i32", g.let(f"zext i1 {failed} to i32"), slot, 4)
-    bad, done = g.fresh_label("bad"), g.fresh_label("done")
-    g.terminate(f"br i1 {failed}, label %{bad}, label %{done}")
-    g.start_block(bad)
-    g.store("i32", wrong, payload, 4)
-    g.terminate(f"br label %{done}")
-    g.start_block(done)
-    return g.get(typ, slot)
-
-
 def _lower_sort(g, e, info):
     items, clo = e.args[0].expr, e.args[1]
     elem, p_decls = info["elem"], info["params"]
@@ -604,3 +555,111 @@ def _lower_map(g, typ, op, recv, obj, args):
         g.start_block(done)
         return g.get(typ, slot)
     return tagged(g, typ, tag, value)
+
+# ---- standard-library operation handlers (one registry keyed by APIS operation kind) ----
+
+def _cg_plain(g, e, info, typ, op, recv):
+    returns, name, types = PLAIN_CALLS[op]
+    given = ", ".join(f"{t} {g.lower_expr(a)}" for t, a in zip(types, e.args))
+    if returns != "void":
+        return g.let(f"call {returns} @{name}({given})")
+    g.emit(f"call void @{name}({given})")
+    return ""
+
+
+def _cg_print(g, e, info, typ, op, recv):
+    g.emit(f"call void @kaelort_{op}(i64 {g.lower_expr(e.args[0])})")
+    return ""
+
+
+def _cg_ask(g, e, info, typ, op, recv):
+    return g.let(f"icmp ne i32 {g.let(f'call i32 @{op}(i64 {g.lower_expr(e.args[0])})')}, 0")
+
+
+def _cg_env_var(g, e, info, typ, op, recv):
+    v = g.let(f"call i64 @env_var(i64 {g.lower_expr(e.args[0])})")
+    missing = g.let(f"icmp eq i64 {v}, 0")
+    return tagged(g, typ, g.let(f"zext i1 {missing} to i32"), v)
+
+
+def _cg_eprintln(g, e, info, typ, op, recv):
+    g.emit(f"call void @eprintln(i64 {g.lower_expr(e.args[0])})")
+    return ""
+
+
+def _cg_env_args(g, e, info, typ, op, recv):
+    slot = g.scratch(typ, EMPTY)
+    g.emit(f"call void @env_args(ptr {slot})")
+    return g.get(typ, slot)
+
+
+def _cg_read_line(g, e, info, typ, op, recv):
+    v = g.let("call i64 @read_line()")
+    missing = g.let(f"icmp eq i64 {v}, 0")
+    return tagged(g, typ, g.let(f"zext i1 {missing} to i32"), v)
+
+
+def _cg_clock_ns(g, e, info, typ, op, recv):
+    return g.let("call i64 @kaelort_clock_ns()")
+
+
+def _cg_work(g, e, info, typ, op, recv):
+    first = g.lower_expr(e.args[0])
+    # Whatever may fail gives 0 and writes what it has made, or gives the number of what went wrong.
+    given = [f"i64 {first}"]
+    for a in e.args[1:]:
+        if slice_elem(g.tf.expr_types[a.node_id]) or list_elem(g.tf.expr_types[a.node_id]):
+            given += [f"{t} {v}" for t, v in zip(("ptr", "i64"), g.lower_slice_value(a))]
+        else:
+            given.append(f"i64 {g.lower_expr(a)}")
+    slot = g.scratch(typ, EMPTY)
+    payload = g.payload(typ, slot)
+    wrong = g.let(f"call i32 @{op}({', '.join(given)}, ptr {payload})")
+    failed = g.let(f"icmp ne i32 {wrong}, 0")
+    g.store("i32", g.let(f"zext i1 {failed} to i32"), slot, 4)
+    bad, done = g.fresh_label("bad"), g.fresh_label("done")
+    g.terminate(f"br i1 {failed}, label %{bad}, label %{done}")
+    g.start_block(bad)
+    g.store("i32", wrong, payload, 4)
+    g.terminate(f"br label %{done}")
+    g.start_block(done)
+    return g.get(typ, slot)
+
+
+CODEGEN_OPS = {
+    "env_args": _cg_env_args,
+    "env_var": _cg_env_var,
+    "println_str": _cg_print,
+    "print_str": _cg_print,
+    "eprintln": _cg_eprintln,
+    "read_line": _cg_read_line,
+    "fs_read": _cg_work,
+    "fs_write": _cg_work,
+    "fs_append": _cg_work,
+    "fs_list": _cg_work,
+    "fs_make_folder": _cg_work,
+    "fs_remove": _cg_work,
+    "fs_move": _cg_work,
+    "fs_copy": _cg_work,
+    "fs_size": _cg_work,
+    "fs_modified": _cg_work,
+    "fs_is_link": _cg_ask,
+    "fs_temp_folder": _cg_work,
+    "fs_is_folder": _cg_ask,
+    "read_bytes": _cg_work,
+    "write_bytes": _cg_work,
+    "fs_exists": _cg_ask,
+    "clock_ns": _cg_clock_ns,
+    "clock_unix": _cg_plain,
+    "clock_local": _cg_plain,
+    "now": _cg_plain,
+    "sleep": _cg_plain,
+    "proc_run": _cg_work,
+    "exit": _cg_plain,
+    "random_unit": _cg_plain,
+    "random_between": _cg_plain,
+    "secret_differ": _cg_plain,
+    "secret_wipe": _cg_plain,
+}
+if set(CODEGEN_OPS) != STDLIB_KINDS:
+    raise RuntimeError(f"codegen stdlib registry drift: missing={sorted(STDLIB_KINDS - set(CODEGEN_OPS))} extra={sorted(set(CODEGEN_OPS) - STDLIB_KINDS)}")

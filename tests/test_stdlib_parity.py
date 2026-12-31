@@ -132,6 +132,13 @@ def run_both(source: str, *, env_extra=None, stdin=subprocess.DEVNULL):
 
 
 class StdlibParity(unittest.TestCase):
+    def test_registry_tables_match_apis_exactly(self):
+        """Interpreter and codegen dispatch tables are keyed by APIS operation kinds; import fails on drift."""
+        from codegen.library import CODEGEN_OPS
+        from interp.library import INTERP_OPS
+        self.assertEqual(ALL_OPS, set(INTERP_OPS))
+        self.assertEqual(ALL_OPS, set(CODEGEN_OPS))
+
     def test_every_api_operation_is_reachable_and_typed(self):
         self.assertEqual(33, len(ALL_OPS))
         self.assertEqual(ALL_OPS, set(PROBES))

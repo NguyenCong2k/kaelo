@@ -330,6 +330,8 @@ def _near(x, n):
 
 REACHES_OUT = {kind for effect, _, _, kind in APIS.values() if effect in ("fs", "env", "proc")} | {"read_line", "sleep"}
 
+STDLIB_KINDS = frozenset(entry[3] for entry in APIS.values())
+
 
 def evaluate(vm, e, tf, env, bi):
     from interp.machine import EnumValue, SliceView, _KaeloVec, _ReturnSignal
@@ -337,6 +339,8 @@ def evaluate(vm, e, tf, env, bi):
     typ = tf.expr_types[e.node_id]
     if op in REACHES_OUT:
         vm.reach_out(op)
+    if op in STDLIB_KINDS:
+        return INTERP_OPS[op](vm, e, tf, env, bi)
     if op == "c_text":
         return raw(vm.eval_expr(e.args[0], tf, env)) + b"\0"
     if op == "box":
@@ -456,35 +460,13 @@ def evaluate(vm, e, tf, env, bi):
         raise vm._runtime_error("this part is not written yet", e)
     if op == "panic":
         raise vm._runtime_error("panic: " + raw(args[0]).decode("utf-8", "replace"), e)
-    if op == "read_line":
-        import sys
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return EnumValue(typ, "None", [])
-        return EnumValue(typ, "Some", [Text(vm, system.text_lossy(line.removesuffix(b"\n").removesuffix(b"\r")).encode())])
-    if op in ("split", "env_args"):
-        if op == "split":
-            if not raw(args[0]):
-                raise vm._runtime_error("split() needs a separator that is not empty", e)
-            parts = raw(obj).split(raw(args[0]))
-        else:
-            parts = [x.encode() for x in getattr(vm, "argv", ())]
+    if op == "split":
+        if not raw(args[0]):
+            raise vm._runtime_error("split() needs a separator that is not empty", e)
+        parts = raw(obj).split(raw(args[0]))
         v = _KaeloVec("String", len(parts))
         v.data = [Text(vm, part) for part in parts]
         return vm._resize(v, e)
-    if op == "env_var":
-        import os
-        key = raw(args[0]).decode(errors="replace")
-        if key not in os.environ:
-            return EnumValue(typ, "None", [])
-        return EnumValue(typ, "Some", [Text(vm, os.environ[key].encode())])
-    if op == "eprintln":
-        import sys
-        if vm.verbose:
-            print(raw(args[0]).decode(errors="replace"), file=sys.stderr)
-        return None
-    if op.startswith(("read_", "write_", "fs_", "proc_", "print", "random_", "secret_")) or op in ("clock_ns", "clock_unix", "clock_local", "now", "sleep", "exit"):
-        return _eval_io(vm, e, op, typ, args)
     if op in ("str_parse_i64", "str_parse_f64"):
         return _eval_parse(op, typ, obj, args)
     if op == "rng_seed":
@@ -596,33 +578,6 @@ def _as_value(vm, x, e):
     return vm._resize(made, e)
 
 
-def _eval_io(vm, e, op, typ, args):
-    from interp.machine import EnumValue
-    if op in ("println_str", "print_str"):
-        vm.write(raw(args[0]).decode("utf-8", errors="replace"), line=op == "println_str")
-        return None
-    if op in ("fs_exists", "fs_is_folder", "fs_is_link"):
-        return system.asks(op, raw(args[0]))
-    if op in system.WORK:
-        well, made = system.work(op, [[raw(w).decode() for w in vm._items(x)] if op == "proc_run" and i else bytes(vm._items(raw(x)))
-                                      for i, x in enumerate(args)])
-        return EnumValue(typ, "Ok" if well else "Err", [_as_value(vm, made, e)])
-    if op == "secret_differ":
-        return int(raw(args[0]) != raw(args[1]))
-    if op == "secret_wipe":
-        return None
-    import time
-    if op == "exit":
-        raise SystemExit(int(args[0]))
-    if op == "sleep" and vm.slept is not None:
-        vm.slept += max(args[0], 0) + 1e-6  # a little longer, as always: so no rounding makes it shorter
-        return None
-    ahead = vm.slept or 0
-    return {"now": lambda: time.monotonic() + ahead, "clock_ns": lambda: time.monotonic_ns() + int(ahead * 1e9),
-            "clock_unix": lambda: int(time.time() + ahead), "clock_local": lambda: system.on_the_wall(time.time() + ahead),
-            "sleep": lambda s: time.sleep(max(s, 0)), "random_unit": vm.random.random, "random_between": vm.random.randint}[op](*args)
-
-
 def _eval_parse(op, typ, obj, args):
     from interp.machine import EnumValue
     if op == "str_parse_i64":
@@ -724,3 +679,168 @@ def _eval_map(vm, e, op, typ, obj, args):
     pair = obj.items.get(raw(args[0]))
     if pair is None: return EnumValue(typ, "None", [])
     return EnumValue(typ, "Some", [pair[1] if op == "look" else vm.duplicate(pair[1], e)])
+
+# ---- standard-library operation handlers (one registry keyed by APIS operation kind) ----
+
+def _op_eval_args(vm, e, tf, env):
+    on = (e.obj,) if hasattr(e, "obj") else ()
+    vals = vm.eval_all((*on, *getattr(e, "args", ())), tf, env)
+    obj = vals.pop(0) if on else None
+    return obj, vals
+
+
+def _op_env_args(vm, e, tf, env, bi):
+    from interp.machine import _KaeloVec
+    typ = tf.expr_types[e.node_id]
+    parts = [x.encode() for x in getattr(vm, "argv", ())]
+    v = _KaeloVec("String", len(parts))
+    v.data = [Text(vm, part) for part in parts]
+    return vm._resize(v, e)
+
+
+def _op_env_var(vm, e, tf, env, bi):
+    import os
+    from interp.machine import EnumValue
+    typ = tf.expr_types[e.node_id]
+    _, args = _op_eval_args(vm, e, tf, env)
+    key = raw(args[0]).decode(errors="replace")
+    if key not in os.environ:
+        return EnumValue(typ, "None", [])
+    return EnumValue(typ, "Some", [Text(vm, os.environ[key].encode())])
+
+
+def _op_read_line(vm, e, tf, env, bi):
+    import sys
+    from interp.machine import EnumValue
+    typ = tf.expr_types[e.node_id]
+    line = sys.stdin.buffer.readline()
+    if not line:
+        return EnumValue(typ, "None", [])
+    return EnumValue(typ, "Some", [Text(vm, system.text_lossy(line.removesuffix(b"\n").removesuffix(b"\r")).encode())])
+
+
+def _op_eprintln(vm, e, tf, env, bi):
+    import sys
+    _, args = _op_eval_args(vm, e, tf, env)
+    if vm.verbose:
+        print(raw(args[0]).decode(errors="replace"), file=sys.stderr)
+    return None
+
+
+def _op_print(vm, e, tf, env, bi):
+    op = bi["kind"][4:]
+    _, args = _op_eval_args(vm, e, tf, env)
+    vm.write(raw(args[0]).decode("utf-8", errors="replace"), line=op == "println_str")
+    return None
+
+
+def _op_ask(vm, e, tf, env, bi):
+    op = bi["kind"][4:]
+    _, args = _op_eval_args(vm, e, tf, env)
+    return system.asks(op, raw(args[0]))
+
+
+def _op_work(vm, e, tf, env, bi):
+    from interp.machine import EnumValue
+    op = bi["kind"][4:]
+    typ = tf.expr_types[e.node_id]
+    _, args = _op_eval_args(vm, e, tf, env)
+    well, made = system.work(op, [[raw(w).decode() for w in vm._items(x)] if op == "proc_run" and i else bytes(vm._items(raw(x)))
+                                  for i, x in enumerate(args)])
+    return EnumValue(typ, "Ok" if well else "Err", [_as_value(vm, made, e)])
+
+
+def _op_secret_differ(vm, e, tf, env, bi):
+    _, args = _op_eval_args(vm, e, tf, env)
+    return int(raw(args[0]) != raw(args[1]))
+
+
+def _op_secret_wipe(vm, e, tf, env, bi):
+    return None
+
+
+def _op_exit(vm, e, tf, env, bi):
+    _, args = _op_eval_args(vm, e, tf, env)
+    raise SystemExit(int(args[0]))
+
+
+def _op_sleep(vm, e, tf, env, bi):
+    import time
+    _, args = _op_eval_args(vm, e, tf, env)
+    if vm.slept is not None:
+        vm.slept += max(args[0], 0) + 1e-6  # a little longer, as always: so no rounding makes it shorter
+        return None
+    time.sleep(max(args[0], 0))
+    return None
+
+
+def _op_now(vm, e, tf, env, bi):
+    import time
+    ahead = vm.slept or 0
+    return time.monotonic() + ahead
+
+
+def _op_clock_ns(vm, e, tf, env, bi):
+    import time
+    ahead = vm.slept or 0
+    return time.monotonic_ns() + int(ahead * 1e9)
+
+
+def _op_clock_unix(vm, e, tf, env, bi):
+    import time
+    ahead = vm.slept or 0
+    return int(time.time() + ahead)
+
+
+def _op_clock_local(vm, e, tf, env, bi):
+    import time
+    ahead = vm.slept or 0
+    return system.on_the_wall(time.time() + ahead)
+
+
+def _op_random_unit(vm, e, tf, env, bi):
+    return vm.random.random()
+
+
+def _op_random_between(vm, e, tf, env, bi):
+    _, args = _op_eval_args(vm, e, tf, env)
+    return vm.random.randint(*args)
+
+
+INTERP_OPS = {
+    "env_args": _op_env_args,
+    "env_var": _op_env_var,
+    "println_str": _op_print,
+    "print_str": _op_print,
+    "eprintln": _op_eprintln,
+    "read_line": _op_read_line,
+    "fs_read": _op_work,
+    "fs_write": _op_work,
+    "fs_append": _op_work,
+    "fs_list": _op_work,
+    "fs_make_folder": _op_work,
+    "fs_remove": _op_work,
+    "fs_move": _op_work,
+    "fs_copy": _op_work,
+    "fs_size": _op_work,
+    "fs_modified": _op_work,
+    "fs_is_link": _op_ask,
+    "fs_temp_folder": _op_work,
+    "fs_is_folder": _op_ask,
+    "read_bytes": _op_work,
+    "write_bytes": _op_work,
+    "fs_exists": _op_ask,
+    "clock_ns": _op_clock_ns,
+    "clock_unix": _op_clock_unix,
+    "clock_local": _op_clock_local,
+    "now": _op_now,
+    "sleep": _op_sleep,
+    "proc_run": _op_work,
+    "exit": _op_exit,
+    "random_unit": _op_random_unit,
+    "random_between": _op_random_between,
+    "secret_differ": _op_secret_differ,
+    "secret_wipe": _op_secret_wipe,
+}
+if set(INTERP_OPS) != STDLIB_KINDS:
+    raise RuntimeError(f"interp stdlib registry drift: missing={sorted(STDLIB_KINDS - set(INTERP_OPS))} extra={sorted(set(INTERP_OPS) - STDLIB_KINDS)}")
