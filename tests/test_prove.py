@@ -2054,10 +2054,17 @@ fn par_cond_count(a: [int]) -> int
         # No surviving state: covered only when start is impossible.
         self.assertFalse(ProofsStub(possible=True)._covers_start(start, [], 0))
         self.assertTrue(ProofsStub(possible=False)._covers_start(start, [], 0))
-        # Single state with an empty fact delta but changed fbounds must not claim coverage.
+        # Any surviving state with an empty fact delta but changed fbounds must not claim coverage,
+        # even when other states survived (the old len(ran)==1 guard missed this).
         fb = {("atom", 1): fl.unknown("f64", 1)}
+        start_fb = State({}, facts=(fact,), fbounds={})
         self.assertFalse(ProofsStub(prove=True)._covers_start(
-            State({}, facts=(fact,), fbounds={}), [State({}, facts=(fact,), fbounds=fb)], 1))
+            start_fb, [State({}, facts=(fact,), fbounds=fb)], 1))
+        self.assertFalse(ProofsStub(prove=True)._covers_start(
+            start_fb, [State({}, facts=(fact,), fbounds=fb), State({}, facts=(fact, fact), fbounds={})], 1))
+        # Empty delta with unchanged fbounds still covers.
+        self.assertTrue(ProofsStub(prove=True)._covers_start(
+            start_fb, [State({}, facts=(fact,)), State({}, facts=(fact, fact))], 1))
 
         # _f_compare with certified |a-b| == 0 and non-trivial intervals: only ==, <=, >= are true.
         a = fl.FVal("f64", ("atom", 1), 0.0, 2.0, False)
@@ -2073,6 +2080,35 @@ fn par_cond_count(a: [int]) -> int
         # Without the zero-difference certificate, overlapping intervals are unknown, not decided.
         walk.f_diff = {}
         self.assertNotIn(walk._f_compare("<", a, b, None), (TRUE, FALSE))
+
+    def test_gpu_helper_contract_does_not_leak_cpu_identity(self):
+        """A CPU-proven helper range may be reused in @gpu, but its exact CPU sin identity must not be assumed."""
+        result = self.promises("""
+fn helper(x: float) -> float
+  require x.is_finite()
+  ensure result == x.sin()
+{ x.sin() }
+@gpu
+fn caller_range(x: float) -> float
+  require x.is_finite()
+  ensure result >= -1.0 and result <= 1.0
+{ helper(x) }
+@gpu
+fn caller_exact(x: float) -> float
+  require x.is_finite()
+  ensure result == x.sin()
+{ helper(x) }
+@gpu
+fn direct(x: float) -> float
+  require x.is_finite()
+  ensure result == x.sin()
+{ x.sin() }
+fn main() {}
+""")
+        self.assertEqual([True], [p.proven for p in result["helper"][0]])
+        self.assertEqual([True], [p.proven for p in result["caller_range"][0]])
+        self.assertEqual([False], [p.proven for p in result["caller_exact"][0]])
+        self.assertEqual([False], [p.proven for p in result["direct"][0]])
 
     def test_sum_error_bound_boundaries(self):
         """Higham bound: n=0, n=1, half-roundoff cutoff, non-finite/negative inputs and F_MAX overflow guard."""

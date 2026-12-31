@@ -40,7 +40,9 @@ class LoopProofs:
             return not self.possible(start)
         deltas = [tuple(f for f in st.facts[base_len:] if f[0] != "wide") for st in ran]
         if any(not d for d in deltas):
-            if len(ran) == 1 and ran[0].fbounds != start.fbounds:
+            # A state with no new non-wide fact only covers start if its float bounds also did not narrow:
+            # fbounds can be refined without a surviving wide/non-wide fact by quantifier/helper paths.
+            if any((st.fbounds or {}) != (start.fbounds or {}) for st, d in zip(ran, deltas) if not d):
                 return False
             return True
         return self.proven(start, either(*(both(*d) for d in deltas)))
