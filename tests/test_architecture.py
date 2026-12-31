@@ -193,6 +193,21 @@ class Architecture(unittest.TestCase):
         self.assertEqual(set(), tp_fields & removed)
         self.assertIn("build", tp_fields)
 
+    def test_codegen_result_separate_from_typed_program(self):
+        """Codegen outputs live in CodegenResult; TypedProgram is read-only input after sema."""
+        from dataclasses import fields
+        from core.codegen_result import CodegenResult
+        from sema.common import TypedProgram
+        tp_fields = {f.name for f in fields(TypedProgram)}
+        result_fields = {f.name for f in fields(CodegenResult)}
+        outputs = {"card", "runtime_object", "outlined", "debug_info", "glue", "literals", "constant_lists", "symbol_uses"}
+        self.assertEqual(set(), tp_fields & outputs)
+        self.assertTrue(outputs <= result_fields)
+        # Generation must not write these attributes back onto TypedProgram.
+        src = (ROOT / "codegen" / "module.py").read_text(encoding="utf-8")
+        for name in outputs:
+            self.assertNotIn(f"typed.{name}", src)
+
     def test_builtin_ops_inventory(self):
         """core.ops.BUILTIN_OPS covers all APIS, MUTATING_KINDS, and static literal builtin kinds in sema/."""
         from codegen.library import CODEGEN_OPS

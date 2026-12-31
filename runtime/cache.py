@@ -108,8 +108,7 @@ def cached_runtime(typed, config=None):
         root.mkdir(parents=True, exist_ok=True)
         with _build_lock(obj.with_suffix(".lock")), tempfile.TemporaryDirectory(prefix="kaelo-work-", dir=root) as td:
             if obj.is_file() and decl.is_file():
-                typed.runtime_object = str(obj)
-                return decl.read_text(encoding="utf-8")
+                return decl.read_text(encoding="utf-8"), str(obj)
             tmp = Path(td)
             # Not matched by the one-hour `tmp*` sweep; the lease also documents the owner for any cleanup tool.
             write_lease(tmp)
@@ -142,5 +141,4 @@ def cached_runtime(typed, config=None):
                 except OSError:
                     if not dest.exists():
                         os.replace(tmp / dest.name, dest)
-    typed.runtime_object = str(obj)
-    return decl.read_text(encoding="utf-8")
+    return decl.read_text(encoding="utf-8"), str(obj)

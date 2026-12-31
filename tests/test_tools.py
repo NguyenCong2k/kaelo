@@ -817,8 +817,10 @@ fn main() { print(a.sum(), a.sum(1), a.Q {}.name) }
         from codegen import generate
         typed, errors = check("@export_c pub fn add(a: int, b: int) -> int { a + b }")
         self.assertFalse(errors)
-        self.assertNotIn("malloc", generate(typed)[0])
-        self.assertIsNone(typed.runtime_object)
+        text, errors, result = generate(typed)
+        self.assertEqual([], errors)
+        self.assertNotIn("malloc", text)
+        self.assertIsNone(result.runtime_object)
 
     def test_a_constant_list_waits_for_its_use(self):
         from cases import check

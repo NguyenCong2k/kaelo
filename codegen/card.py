@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from core.clang import cache_dir, digest, keep, run_clang
+from core.codegen_result import CodegenResult
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import PRIMITIVES
 from core.tree import AssignStmt, BreakStmt, ContinueStmt, Field, Index, Lit, ParallelForStmt, ReturnStmt, Var, walk, replace
@@ -79,8 +80,10 @@ def goes_there(typed, t, seen=()) -> bool:
 
 class Card:
     """What the card runs of one program."""
-    def __init__(self, typed, config=None):
+    def __init__(self, typed, config=None, result=None):
         self.typed, self.config = typed, config or typed.build
+        self.result = result if result is not None else CodegenResult()
+        self.result.card = self
         self.parts, self.types, self.stops, self.loops = [], [], [], []
         self.kernels = {PTX_START: [], CL_START: []}
         self.stay = Stay(typed, self.config)
@@ -110,10 +113,10 @@ class Card:
                 if way := calls_itself(name, typed):
                     raise CodegenAbort(Diagnostic(ErrorCode.E216_UNSUPPORTED_TYPE, f"a loop of a @gpu function runs on a graphics card, and there no function calls itself: {' -> '.join(way)}",
                                                   span=tf.ast.span, node_id=tf.ast.node_id, suggested_fix="write it as a loop"))
-                emitter = CardEmitter(replace(tf, ast=replace(tf.ast, attributes=())), typed, self.config)
+                emitter = CardEmitter(replace(tf, ast=replace(tf.ast, attributes=())), typed, self.config, self.result)
                 self.parts.append("\n".join(emitter.generate()))
             else:
-                self.parts.append(typed.glue[name])
+                self.parts.append(self.result.glue[name])
         body = "\n\n".join(self.parts)
         if start == CL_START:
             body = re.sub(r"(?m)^(define .*) \{$", r"\1 alwaysinline {", body)  # only so is it known what kind of memory an address leads to
@@ -122,7 +125,7 @@ class Card:
         math = [f"declare {(t := 'double' if name.endswith('64') else 'float')} @{name}({t}{f', {t}' if 'pow' in name else ''})" for name in sorted(set(re.findall(r"@(card_\w+_f\d\d)\(", body)))]
         lists = {f"{vec_ll_type(vec_elem(t))} = type {{ ptr, i64, i64 }}": 1 for tf in typed.functions.values() for t in tf.decl_types.values() if vec_elem(t)}
         named = set(re.findall(r"@[\w.]+", body))
-        constants = [x for x in typed.literals if x.split(" ", 1)[0] in named]
+        constants = [x for x in self.result.literals if x.split(" ", 1)[0] in named]
         return "\n".join(['target triple = "nvptx64-nvidia-cuda"', INTRINSICS, start, *_types(typed), *lists, *self.types,
                           *constants, *math, body, "attributes #0 = { nounwind }", ""])
 
@@ -183,8 +186,8 @@ class CardEmitter(FunctionEmitter):
     """Writes one function, or the body of a loop, for the card."""
     divides_wide = True
 
-    def __init__(self, tf, typed, config=None):
-        super().__init__(tf, typed, config)
+    def __init__(self, tf, typed, config=None, result=None):
+        super().__init__(tf, typed, config, result)
         self.debug_info = None
 
     def refuse(self, what, node):
@@ -198,7 +201,7 @@ class CardEmitter(FunctionEmitter):
         return False  # a stop on the card is a number, which stands for one place
 
     def emit_trap(self, reason=None, node=None):
-        self.emit(f"call void @card_stop(i32 {self.typed.card.stop(reason or 'guard', node or self._cur_node or self.fn)})")
+        self.emit(f"call void @card_stop(i32 {self.result.card.stop(reason or 'guard', node or self._cur_node or self.fn)})")
         self.terminate("unreachable")
 
     def _read_parallel_ctx(self, ctx_ty, held):
@@ -215,11 +218,11 @@ class CardEmitter(FunctionEmitter):
             if name.startswith("llvm."):
                 continue
             if name.startswith("kaelo_") and plain in self.typed.functions:
-                self.typed.card.want(plain)
-            elif "@" + name in self.typed.glue:
-                if re.search(r"@(?!llvm|__kaelo_)", self.typed.glue["@" + name].split("\n", 1)[1]):
+                self.result.card.want(plain)
+            elif "@" + name in self.result.glue:
+                if re.search(r"@(?!llvm|__kaelo_)", self.result.glue["@" + name].split("\n", 1)[1]):
                     self.refuse("this handles memory", s)
-                self.typed.card.want("@" + name)
+                self.result.card.want("@" + name)
             elif name.startswith(".text"):
                 self.refuse("this needs a text", s)
             elif name != "card_stop" and not name.startswith("."):
@@ -260,7 +263,7 @@ def use_of(tf, loop, decl) -> int:
 def add_loop(g, s, context, held, tag) -> str | None:
     """The loop `s` of `g` for the card; returns the symbol of its description."""
     typed, info = g.typed, g.tf.parallel_info[s.node_id]
-    there = CardEmitter(g.tf, typed, g.config)
+    there = CardEmitter(g.tf, typed, g.config, g.result)
     fields = []
     for d, typ, how, at in held:
         elem, written = vec_elem(typ) or slice_elem(typ), d in info["written"]
@@ -270,9 +273,9 @@ def add_loop(g, s, context, held, tag) -> str | None:
             fields.append((at, g.elem_size_align(elem or typ)[0], LIST_VIEW if how == "slice" else LIST if elem else MEMORY, WRITTEN * written | (use_of(g.tf, s, d) if elem else 0)))
     kernel = f"kaelort_gpu_{g.canonical}_{tag}"
     sub = there._outline(context, held, s.body)
-    typed.card.parts.append(g.loop_body(sub, s, f"@{kernel}_body"))
-    typed.card.types += [t for t in (*g.extra_types, *sub.extra_types) if t not in typed.card.types]
-    typed.card.kernels[PTX_START].append(f"""define ptx_kernel void @{kernel}(ptr byval({context}) align 16 %ctx, i64 %start, i64 %end, i64 %order, ptr addrspace(1) %first_stop) {{
+    g.result.card.parts.append(g.loop_body(sub, s, f"@{kernel}_body"))
+    g.result.card.types += [t for t in (*g.extra_types, *sub.extra_types) if t not in g.result.card.types]
+    g.result.card.kernels[PTX_START].append(f"""define ptx_kernel void @{kernel}(ptr byval({context}) align 16 %ctx, i64 %start, i64 %end, i64 %order, ptr addrspace(1) %first_stop) {{
   %block = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
   %size = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
   %place = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
@@ -298,9 +301,9 @@ work:
 done:
   ret void
 }}""")
-    typed.card.kernels[CL_START].append(_cl_kernel(kernel, context, fields))
-    symbol = f"@.card_loop{len(typed.card.loops)}"
-    typed.card.loops.append((symbol, kernel, context, fields))
+    g.result.card.kernels[CL_START].append(_cl_kernel(kernel, context, fields))
+    symbol = f"@.card_loop{len(g.result.card.loops)}"
+    g.result.card.loops.append((symbol, kernel, context, fields))
     return symbol
 
 
@@ -357,8 +360,9 @@ def calls_itself(start, typed) -> list[str] | None:
 def check(typed, config=None) -> list[Diagnostic]:
     """What stands in the way of running the loops of this program on a card."""
     cfg = config or typed.build
-    typed.glue, typed.literals, typed.constant_lists, typed.symbol_uses, typed.outlined, typed.debug_info = {}, [], {}, {}, {}, None
-    typed.card, wrong = Card(typed, cfg), []
+    result = CodegenResult()
+    card = Card(typed, cfg, result)
+    wrong = []
     for name in typed.function_order:
         tf = typed.functions[name]
         if not on_gpu(tf):
@@ -368,9 +372,9 @@ def check(typed, config=None) -> list[Diagnostic]:
             wrong.append(Diagnostic(ErrorCode.E216_UNSUPPORTED_TYPE, f"the @gpu function '{tf.ast.name}' has no 'parallel for'", span=tf.ast.span, node_id=tf.ast.node_id,
                                     suggested_fix="write what happens to one item inside 'parallel for i in 0..out.len { ... }'"))
         try:
-            FunctionEmitter(tf, typed, cfg).generate()
-            typed.card.code()
+            FunctionEmitter(tf, typed, cfg, result).generate()
+            card.code()
         except CodegenAbort as why:
             wrong.append(why.diagnostic)
-    typed.card = None
+    result.card = None
     return wrong

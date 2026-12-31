@@ -126,7 +126,7 @@ class ExpressionsMixin:
     def _constant_list(self, values, elem) -> str:
         """The global that holds a constant list; the same one for every use."""
         key = elem, repr(values)  # 0.0 and -0.0 are equal, and not the same
-        if key not in self.typed.constant_lists:
+        if key not in self.result.constant_lists:
             from codegen.library import text_constant
 
             def cell(x, t):
@@ -136,15 +136,15 @@ class ExpressionsMixin:
                 parts = split_tuple_types(t)
                 if parts:
                     return "{ " + ", ".join(f"{self.ll_type(p)} {cell(y, p)}" for y, p in zip(x, parts)) + " }"
-                return text_constant(self.typed, x) if isinstance(x, str) else ("true" if x else "false") if t == "bool" \
+                return text_constant(self.result, x) if isinstance(x, str) else ("true" if x else "false") if t == "bool" \
                     else float_literal(x) if t == "f32" else double_literal(x) if t == "f64" else str(x)
             cells = [cell(x, elem) for x in values]
             ll = self.ll_type(elem)
-            name = f"@.list{len(self.typed.literals)}"
+            name = f"@.list{len(self.result.literals)}"
             body = ", ".join(f"{ll} {c}" for c in cells)
-            self.typed.literals.append(f"{name} = private constant [{len(cells)} x {ll}] [{body}], align {max(8, self.align_of(elem))}")
-            self.typed.constant_lists[key] = name
-        return self.typed.constant_lists[key]
+            self.result.literals.append(f"{name} = private constant [{len(cells)} x {ll}] [{body}], align {max(8, self.align_of(elem))}")
+            self.result.constant_lists[key] = name
+        return self.result.constant_lists[key]
 
     def lower_slice_value(self, e) -> tuple[str, str]:
         while isinstance(e, InOutArg):

@@ -19,17 +19,17 @@ def callbacks(g, t):
     name = symbol(t)
     drop = "@__kaelo_drop_box_" + name
     clone = "@__kaelo_clone_box_" + name if can_clone(t, g.structs, g.enums) else "null"
-    if drop not in g.typed.glue:
-        g.typed.glue[drop] = ""
+    if drop not in g.result.glue:
+        g.result.glue[drop] = ""
         destroy = f"call void {glue(g,t)}(ptr %p)" if g.owns(t) else ""
-        g.typed.glue[drop] = f"""define internal void {drop}(i64 %h) {{
+        g.result.glue[drop] = f"""define internal void {drop}(i64 %h) {{
   %p = inttoptr i64 %h to ptr
   {destroy}
   call void @kaelort_free(ptr %p)
   ret void
 }}"""
         if clone != "null":
-            g.typed.glue[drop] += f"""
+            g.result.glue[drop] += f"""
 define internal i64 {clone}(i64 %h) {{
   %v = call i64 @box_clone(i64 %h, i64 {g.elem_size_align(t)[0]}, ptr {glue(g,t,True)})
   ret i64 %v
@@ -43,7 +43,7 @@ def glue(g, t, clone=False):
     if clone and not can_clone(t, g.structs, g.enums):
         raise ValueError(f"a {t} cannot be copied")
     name = "@__kaelo_" + ("clone_" if clone else "drop_") + symbol(t)
-    cache = g.typed.glue
+    cache = g.result.glue
     if name in cache:
         return name
     cache[name] = ""
@@ -590,10 +590,10 @@ def sort_ir(name, less, ll, align, size):
 
 
 def sort_call(g, name, less, ll, align, data, n, size, ctx="null"):
-    if name not in g.typed.glue:
+    if name not in g.result.glue:
         # Elements are only moved here, so one register can hold a whole struct.
         ll = {16: "<2 x i64>", 32: "<4 x i64>"}.get(size, ll)
-        g.typed.glue[name] = sort_ir(name, less, ll, align, size)
+        g.result.glue[name] = sort_ir(name, less, ll, align, size)
     # 64 levels are more than a balanced split of 2^40 elements needs.
     g.emit(f"call void {name}(ptr {ctx}, ptr {data}, i64 {n}, i64 64, ptr null)")
 
@@ -609,7 +609,7 @@ def less_glue(g, t):
     from sema import is_unsigned
     name, ll = f"@__kaelo_less_{symbol(t)}", g.ll_type(t)
     cmp = "fcmp olt" if t in ("f32", "f64") else ("icmp ult" if is_unsigned(t) or t == "bool" else "icmp slt")
-    g.typed.glue[name] = f"""define internal i1 {name}(ptr %c, ptr %a, ptr %b) alwaysinline nounwind {{
+    g.result.glue[name] = f"""define internal i1 {name}(ptr %c, ptr %a, ptr %b) alwaysinline nounwind {{
   %x = load {ll}, ptr %a, align {g.align_of(t)}
   %y = load {ll}, ptr %b, align {g.align_of(t)}
   %r = {cmp} {ll} %x, %y

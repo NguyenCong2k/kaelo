@@ -240,16 +240,6 @@ class TypedProgram:
     ends: dict[str, str] = field(default_factory=dict)  # a struct with a `drop` -> that function
     # Frozen build configuration; tools/compile.py constructs and passes it explicitly.
     build: BuildConfig = field(default_factory=BuildConfig)
-    # What codegen finds out on the way.
-    card: Any = None                    # codegen/card.py: what runs there
-    runtime_object: str | None = None
-    outlined: dict[str, str] = field(default_factory=dict)  # symbol of a function made from a part of another one -> that one
-    debug_info: Any = None
-    glue: dict = field(default_factory=dict)
-    in_memory: dict[str, bool] = field(default_factory=dict)  # the answers of `lies_in_memory`
-    literals: list[str] = field(default_factory=list)
-    constant_lists: dict = field(default_factory=dict)
-    symbol_uses: dict = field(default_factory=dict)
 
     def checked_requires(self, tf, config: BuildConfig | None = None):
         """The exact entry checks seen by code generation and GPU residency analysis."""
@@ -260,10 +250,7 @@ class TypedProgram:
 
     def lies_in_memory(self, t) -> bool:
         """Whether a list of fixed length lies in the values of this type: for a machine they are addresses, see codegen/base.py."""
-        known = self.in_memory
-        if t not in known:
-            known[t] = in_memory(t, self.structs, self.enums)
-        return known[t]
+        return in_memory(t, self.structs, self.enums)
 
     def ends_in(self, t, seen=()) -> set[str]:
         """The `drop` functions that run when a value of this type ends."""

@@ -12,6 +12,7 @@ from core.tree import (
 from core.diagnostics import Diagnostic, ErrorCode
 from sema import TypedFunction, TypedProgram, int_bits
 from core.c_abi import c_ext
+from core.codegen_result import CodegenResult
 from core.layout import public, type_size_align as _layout_size_align
 from sema.names.prelude import UNIT, of_library
 from sema.owners.places import before_call, field_path, owner, steps
@@ -190,10 +191,11 @@ class BaseMixin:
         self.emit(f"call void {glue(self, t, True)}(ptr {kept})")
         return value if self.in_memory(t) else self.get(t, kept)
 
-    def __init__(self, tf: TypedFunction, typed: TypedProgram, config=None):
+    def __init__(self, tf: TypedFunction, typed: TypedProgram, config=None, result=None):
         self.tf = tf
         self.fn = tf.ast
         self.typed = typed
+        self.result = result if result is not None else CodegenResult()
         self.config = config or typed.build
         self.structs = typed.structs
         self.enums = typed.enums
@@ -217,7 +219,7 @@ class BaseMixin:
         self.target = self.config.target
         self.profile = self.config.profile
         self.checked = self.config.checked  # + - * stop the program when the result does not fit
-        self.debug_info = typed.debug_info
+        self.debug_info = self.result.debug_info
         self._cur_sp_id: int | None = None
         self._cur_node = None
         self.caller = None  # in a function of the library: who called it, see is_told
@@ -317,9 +319,9 @@ class BaseMixin:
 
     def _cstr_const(self, text: str, prefix: str) -> str:
         data = (text + "\x00").encode("utf-8")
-        name = f"@.{prefix}{len(self.typed.literals)}"
+        name = f"@.{prefix}{len(self.result.literals)}"
         raw = "".join(f"\\{b:02X}" for b in data)
-        self.typed.literals.append(f'{name} = private constant [{len(data)} x i8] c"{raw}"')
+        self.result.literals.append(f'{name} = private constant [{len(data)} x i8] c"{raw}"')
         return name
 
     def is_told(self, tf) -> bool:
@@ -331,8 +333,8 @@ class BaseMixin:
         if self.caller and of_library(node.span):
             return self.caller
         file, line, col = self._place(node)
-        name = f"@.at{len(self.typed.literals)}"
-        self.typed.literals.append(f"{name} = private unnamed_addr constant {PLACE} {{ ptr {file}, i64 {line}, i64 {col} }}")
+        name = f"@.at{len(self.result.literals)}"
+        self.result.literals.append(f"{name} = private unnamed_addr constant {PLACE} {{ ptr {file}, i64 {line}, i64 {col} }}")
         return name
 
     def _place(self, node):
@@ -710,8 +712,8 @@ class BaseMixin:
         self._remember_old()  # these live until 'ensure' is checked: see leave()
         self.drop_scopes.append([])
         self.defer_scopes.append([])
-        self.lends = self.typed.card is not None and self.typed.card.stay.lends(self.canonical)
-        if self.lends and self.typed.card.stay.worth_it(self.tf, self.fn.body):
+        self.lends = self.result.card is not None and self.result.card.stay.lends(self.canonical)
+        if self.lends and self.result.card.stay.worth_it(self.tf, self.fn.body):
             self.lists_stay()
         for p in self.fn.params:
             pt = self.tf.param_types.get(p.node_id, p.type)

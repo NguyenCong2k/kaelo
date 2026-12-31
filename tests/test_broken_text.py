@@ -50,7 +50,7 @@ class BrokenText(unittest.TestCase):
         typed, errors = check(text)
         if not errors:
             from core.config import BuildConfig
-            ir, errors = generate(typed, BuildConfig(target="win64", profile="debug", clang_flags=()))
+            ir, errors, _ = generate(typed, BuildConfig(target="win64", profile="debug", clang_flags=()))
             self.assertTrue(ir and not errors, errors)
         for e in errors:
             self.assertRegex(e.code, r"^E[1-4]\d\d_")

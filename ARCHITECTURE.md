@@ -117,7 +117,7 @@ Every step after the parser calls itself along the tree, so only the parser keep
 2. An earlier layer never calls a later one. The core knows no extension by name, except `@gpu`: `codegen/` itself writes the code for the card (`card.py`, `opencl.py`, `stay.py`). Extensions only come from `extensions/`: each folder with a `plugin.py` can declare attributes, `kaelo build` options, and AST/sema/IR/cert hooks without changing the core; a project brings no Python code of its own, so opening or checking the project of a stranger runs nothing of it. `tests/test_architecture.py` checks all this.
 3. The interpreter and a build give the same result. Each case in `tests/cases/` runs in both, and in the debug build.
 4. One meaning for each error code. A message speaks in the words and the syntax of the user, and says how to write it right if it can.
-5. The options of a build live in frozen `BuildConfig` (`core/config.py`), constructed in one place in `tools/compile.py` and passed separately from `TypedProgram`.
+5. The options of a build live in frozen `CodegenResult` (`core/codegen_result.py`) for codegen outputs, and `BuildConfig` (`core/config.py`), constructed in one place in `tools/compile.py` and passed separately from `TypedProgram`.
 6. Code in the guides has to run: `tests/test_guides.py`.
 7. Some rules hold however a program runs. Do not write them again somewhere else:
    - The left side is worked out before the right: a place to write to (`a[f()]`) is held by `_fixed`, and then comes the value.

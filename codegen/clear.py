@@ -1073,8 +1073,8 @@ class ClearMixin(tops.TopsMixin):
             self.guard_ok_if(self.let(f"icmp ule {ll} {self.let(f'sub {ll} {self.lower_expr(var)}, {low}')}, {high - low}"))
         self._ask_sums(plan, kept, more)
         if plan.rooms:
-            table = f"@.rooms{len(self.typed.literals)}"
-            self.typed.literals.append(f"{table} = private constant [65 x i64] [{', '.join(f'i64 {x}' for x in plan.rooms)}]")
+            table = f"@.rooms{len(self.result.literals)}"
+            self.result.literals.append(f"{table} = private constant [65 x i64] [{', '.join(f'i64 {x}' for x in plan.rooms)}]")
             rounds = self.let(f"sub i64 64, {self._zeros(more)}")  # there are no more than 2 ** this
             self.how_small = self.load("i64", self.let(f"getelementptr inbounds [65 x i64], ptr {table}, i64 0, i64 {rounds}"), 8)
             self.guard_fail_if(self.let(f"icmp eq i64 {self.how_small}, 0"))

@@ -137,7 +137,7 @@ class StatementsMixin:
 
     def gen_stmt(self, s):
         """One statement; around it, what codegen/stay.py wants."""
-        card = self.typed.card
+        card = self.result.card
         if card is None:
             return self._gen_stmt(s)
         stay, before = card.stay, self.lends
@@ -455,7 +455,7 @@ class StatementsMixin:
 
     def _unique_tag(self, tag: str) -> str:
         """Worker symbols are per emission: a defer body is lowered once per exit."""
-        uses = self.typed.symbol_uses
+        uses = self.result.symbol_uses
         key = (self.canonical, tag)
         uses[key] = n = uses.get(key, 0) + 1
         return tag if n == 1 else f"{tag}_x{n}"
@@ -517,7 +517,7 @@ class StatementsMixin:
     def outlined(self, tag) -> str:
         """The symbol of a function that is made from a part of this one."""
         name = f"__kaelo_{self.canonical}_{tag}"
-        self.typed.outlined[name] = self.canonical
+        self.result.outlined[name] = self.canonical
         return "@" + name
 
     def outline_compare(self, node_id, body, params):
@@ -637,7 +637,7 @@ class StatementsMixin:
         self.extra_functions.extend(sub.extra_functions)
         self.extra_functions.extend(bodies)
         loop = None
-        if self.typed.card is not None and card.on_gpu(self.tf):
+        if self.result.card is not None and card.on_gpu(self.tf):
             loop = card.add_loop(self, s, ctx_ty, field_specs, tag)
 
         start_v = self.lower_expr(s.iterable.start)
@@ -724,7 +724,7 @@ class StatementsMixin:
                 return self.count("usize", "0", more, True, body, l_cond, done)
             self.terminate(f"br label %{l_cond}")
             self.start_block(l_cond)
-            if self.lends and not self.typed.card.stay.quiet(self.tf, s.test):
+            if self.lends and not self.result.card.stay.quiet(self.tf, s.test):
                 self.lists_come_home()
             cond = self.lower_expr(s.test)
             self.terminate(f"br i1 {cond}, label %{l_body}, label %{done}")

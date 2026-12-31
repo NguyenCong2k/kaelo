@@ -110,14 +110,14 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
         gpu=bool(checked.context.metadata.get("gpu_enabled", False)),
     )
     doubts, calls = ([], []) if debug else plan_contracts(typed, kind, fast, keep_ensure or keep_contracts, config)
-    text, wrong = generate(typed, config)
+    text, wrong, result = generate(typed, config)
     checked.stop_for(wrong)
     text = checked.stage("on_ir", text)
     abi_session = checked.context.metadata.get("abi_session") or {"enabled": False}
     if with_bindings:
         text += abi_metadata_ir(typed, abi_session, config)
     out.parent.mkdir(parents=True, exist_ok=True)
-    made = {"clang_flags": flags, "cpu": config.cpu, "takes_stops": config.takes_stops, "runtime_object": typed.runtime_object,
+    made = {"clang_flags": flags, "cpu": config.cpu, "takes_stops": config.takes_stops, "runtime_object": result.runtime_object,
             **(checked.context.metadata.get("build_info") or {})}
     made.update(not_proven=doubts, unproven_calls=calls)
     if kind == "ll":
@@ -131,12 +131,12 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
             command.append("-c")
             made["c_objects"] = c_objects(checked, flags, debug and not quick, target, [])
         else:
-            if config.lto and typed.runtime_object:
+            if config.lto and result.runtime_object:
                 command += ["-flto", "-Wl,/opt:lldlto=3"]
             dirs, libs, files = link
             files = (*files, *(checked.front.project.files if checked.front.project else ()))
             command += c_objects(checked, flags, debug and not quick, target, [f for f in files if f.endswith(".c")])
-            command += [*linker_flags(target), *link_args(checked.front.project, target, dirs, libs, [f for f in files if not f.endswith(".c")]), *[typed.runtime_object] * bool(typed.runtime_object)]
+            command += [*linker_flags(target), *link_args(checked.front.project, target, dirs, libs, [f for f in files if not f.endswith(".c")]), *[result.runtime_object] * bool(result.runtime_object)]
             if races:
                 command += [races_object(), "-Wl,/DEBUG", *(f"-Wl,/wrap:{name}" for name in WATCHED)]
             command += ["-shared"] * (kind != "exe") + ["-lm"] * (target != "win64") + ["-lpthread", "-ldl"] * target.startswith("linux")

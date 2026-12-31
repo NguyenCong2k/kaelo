@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from core.codegen_result import CodegenResult
 from core.config import BuildConfig
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import TRIPLES, enum_slot_count, in_box, is_pointer, ll_type
@@ -38,28 +39,28 @@ class FunctionEmitter(BaseMixin, ClearMixin, CMixin, ExpressionsMixin, Container
     """Writes one function."""
 
 
-def generate(typed: TypedProgram, config: BuildConfig | None = None) -> tuple[str | None, list[Diagnostic]]:
+def generate(typed: TypedProgram, config: BuildConfig | None = None) -> tuple[str | None, list[Diagnostic], CodegenResult]:
     cfg = config or typed.build
-    typed.runtime_object, typed.glue, typed.literals, typed.constant_lists, typed.symbol_uses, typed.outlined = None, {}, [], {}, {}, {}
-    typed.debug_info = DebugInfoBuilder(typed.ast.span.file, target=cfg.target) if cfg.profile == "debug" else None
+    result = CodegenResult()
+    result.debug_info = DebugInfoBuilder(typed.ast.span.file, target=cfg.target) if cfg.profile == "debug" else None
     from . import card
-    typed.card = card.Card(typed, cfg) if cfg.gpu and cfg.target in card.TARGETS else None
+    result.card = card.Card(typed, cfg, result) if cfg.gpu and cfg.target in card.TARGETS else None
     parts, inner_types, wrong = [], [], []
     for name in typed.function_order:
-        emitter = FunctionEmitter(typed.functions[name], typed, cfg)
+        emitter = FunctionEmitter(typed.functions[name], typed, cfg, result)
         try:
             parts += ["\n".join(emitter.generate()), *emitter.extra_functions]
             inner_types += emitter.extra_types
         except CodegenAbort as why:
             wrong.append(why.diagnostic)
-    if not wrong and typed.card and typed.card.loops:
+    if not wrong and result.card and result.card.loops:
         try:
-            typed.literals += typed.card.descriptions()
+            result.literals += result.card.descriptions()
         except CodegenAbort as why:
             wrong.append(why.diagnostic)
     if wrong:
-        return None, wrong
-    parts += typed.glue.values()
+        return None, wrong, result
+    parts += result.glue.values()
     parallel = any(tf.parallel_info for tf in typed.functions.values())
     externs = {name: declaration(name, ex, typed, cfg.target) for name, ex in typed.externs.items()}
 
@@ -72,7 +73,7 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None) -> tuple[st
     runtime = library or parallel or cfg.debug_traps or cfg.takes_stops or cfg.profile == "debug" or cfg.emit_test_runner
 
     if cfg.emit_test_runner:
-        parts.append(_test_entry(typed, parallel))
+        parts.append(_test_entry(typed, parallel, result))
     elif cfg.emit_exe:
         parts.append(_program_entry(typed, parallel, runtime))
     memory = heap_types(typed, cfg)
@@ -81,25 +82,25 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None) -> tuple[st
         own_heap = library and cfg.target == "win64" and not cfg.heap_stats and cfg.emit_exe
         containers.append(heap.heap(cfg.target, cfg.heap_stats, own_heap))
     head = [*(f'target triple = "{x}"' for x in [TRIPLES.get(cfg.target)] if x), INTRINSICS, *_kept(typed, cfg), *externs.values(),
-            *_types(typed), *containers, *inner_types, *typed.literals]
+            *_types(typed), *containers, *inner_types, *result.literals]
     text = "\n".join(head) + "\n\n" + "\n\n".join(parts)
     attributes = "nounwind"
-    if cfg.target.startswith("linux") and any(typed.in_memory.values()):
+    if cfg.target.startswith("linux") and any(typed.lies_in_memory(t) for t in typed.structs):
         attributes += ' "probe-stack"="inline-asm"'  # a large frame must not step over the page that guards the stack; Windows checks by itself
     if cfg.sanitize:
         attributes += f" sanitize_{cfg.sanitize}"
     if runtime:
         try:
-            text, attributes = _with_runtime(typed, cfg, text, attributes)
+            text, attributes = _with_runtime(result, typed, cfg, text, attributes)
         except (OSError, ValueError) as why:
-            return None, [Diagnostic(ErrorCode.E402_CODEGEN_ERROR, str(why))]
+            return None, [Diagnostic(ErrorCode.E402_CODEGEN_ERROR, str(why))], result
     text += f"\n\nattributes #0 = {{ {attributes} }}\n"
-    if typed.debug_info is not None:
-        text += "\n".join(typed.debug_info.render_footer()) + "\n"
+    if result.debug_info is not None:
+        text += "\n".join(result.debug_info.render_footer()) + "\n"
     for name, line in externs.items():  # the runtime may know the same C function: malloc, getenv, ...
         if len(re.findall(rf"^(?:declare|define)\b[^\n]*?@{re.escape(name)}\(", text, re.M)) > 1:
             text = text.replace(line + "\n", "", 1)
-    return text, []
+    return text, [], result
 
 
 def _kept(typed, cfg: BuildConfig) -> list[str]:
@@ -131,20 +132,21 @@ def _program_entry(typed, parallel, runtime) -> str:
     return _main([*["call void @store_args(i32 %argc, ptr %argv)"] * runtime, *ends], parallel)
 
 
-def _test_entry(typed, parallel) -> str:
+def _test_entry(typed, parallel, result) -> str:
     root, tests = typed.namespace.root_unit.unit_id, []
     for name, tf in typed.functions.items():
         mark = next((a for a in tf.ast.attributes if a.name == "test"), None)
         if mark and tf.module_id == root and (mark.args or not tf.ast.params):  # tools/autotest.py calls one with arguments
             data, label = (tf.ast.name + "\0").encode(), f"@.test{len(tests)}"
-            typed.literals.append(f'{label} = private constant [{len(data)} x i8] c"{"".join(f"\\{b:02X}" for b in data)}"')
+            result.literals.append(f'{label} = private constant [{len(data)} x i8] c"{"".join(f"\\{b:02X}" for b in data)}"')
             tests.append(f"{{ ptr, i64, ptr }} {{ ptr {label}, i64 {dict(mark.args).get('fuzz', 0)}, ptr @kaelo_{name} }}")
-    typed.literals.append(f"@.tests = private constant [{len(tests)} x {{ ptr, i64, ptr }}] [ {', '.join(tests)} ]")
+    result.literals.append(f"@.tests = private constant [{len(tests)} x {{ ptr, i64, ptr }}] [ {', '.join(tests)} ]")
     return _main([f"%code = call i32 @kaelort_test_worker_main(i32 %argc, ptr %argv, ptr @.tests, i64 {len(tests)})"], parallel)
 
 
-def _with_runtime(typed, cfg: BuildConfig, text, attributes) -> tuple[str, str]:
-    found = cached_runtime(typed, cfg)
+def _with_runtime(result, typed, cfg: BuildConfig, text, attributes) -> tuple[str, str]:
+    found, obj = cached_runtime(typed, cfg)
+    result.runtime_object = obj
     if cfg.lto:  # the linker has no -mavx2: every function carries its CPU features
         attributes += " " + found.split("\n", 1)[0].removeprefix("; cpu ")
     return text + "\n\n" + found, attributes

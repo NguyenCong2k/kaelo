@@ -83,9 +83,9 @@ def compile_library(program, path: Path, build="release", **options):
     typed, errors = check_program(program, attribute_policy=ATTRIBUTE_POLICY)
     assert typed and not errors, "\n".join(map(shown, errors))
     cfg = BuildConfig(target="win64" if sys.platform == "win32" else "linux64", profile=build, clang_flags=("-mavx2",), **options)
-    ir, errors = generate(typed, cfg)
+    ir, errors, result = generate(typed, cfg)
     assert ir and not errors, "\n".join(map(shown, errors))
-    runtime = [typed.runtime_object] if typed.runtime_object else []
+    runtime = [result.runtime_object] if result.runtime_object else []
     done = subprocess.run(["clang", "-shared", BUILDS[build], "-mavx2", *linker_flags(cfg.target), "-x", "ir", "-", "-x", "none",
                            *runtime, "-o", str(path)], input=ir, text=True, capture_output=True)
     assert not done.returncode, done.stderr[:2000]

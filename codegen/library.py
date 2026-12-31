@@ -20,12 +20,12 @@ PLAIN_CALLS = {  # library function -> what the runtime returns, its name and wh
 }
 
 
-def text_constant(typed, value) -> str:
+def text_constant(result, value) -> str:
     """The handle of a text that is part of the program."""
     data = value.encode("utf-8")
-    name = "@.text" + str(len(typed.literals))
+    name = "@.text" + str(len(result.literals))
     raw = "".join("\\%02X" % b for b in (*data, 0))  # C may look at it, and looks for the 0
-    typed.literals.append(f'{name}b = private constant [{len(data) + 1} x i8] c"{raw}"\n'
+    result.literals.append(f'{name}b = private constant [{len(data) + 1} x i8] c"{raw}"\n'
                           f'{name} = private constant {{i64, i64, ptr}} {{i64 {len(data)}, i64 {len(data)}, ptr {name}b}}')
     return f"ptrtoint (ptr {name} to i64)"
 
@@ -96,7 +96,7 @@ def lower(g, e, info, typ):
     if op.startswith("atomic_"):
         return _lower_atomic(g, e, typ, op, recv)
     if op == "literal":
-        return text_constant(g.typed, e.value)
+        return text_constant(g.result, e.value)
     if op == "try":
         return _lower_try(g, e, info, typ, recv)
     if op in ("opt_is_some", "res_is_ok", "opt_is_none", "res_is_err"):
@@ -285,7 +285,7 @@ def _lower_ffi(g, e, info, typ, op, recv):
         if known.get("kind") in ("lib_literal", "constant"):
             if "\0" in known["value"]:
                 g.fail("a text for C cannot hold the byte 0", e)
-            return text_constant(g.typed, known["value"]).split()[2] + "b"
+            return text_constant(g.result, known["value"]).split()[2] + "b"
         g.c_texts.append(c_text(g, read(g, arg), e))  # C has it until the call is over
         return g.c_texts[-1]
     if op in ("as_mut_ptr", "as_ptr"):
