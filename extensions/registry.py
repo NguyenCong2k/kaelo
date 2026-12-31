@@ -155,45 +155,62 @@ class ExtensionRegistry:
                 selected.append(ext)
         return sorted(selected, key=lambda e: (e.priority, e.name))
 
+    def validate_semantics(self, program) -> list[Diagnostic]:
+        """Call each owning extension's attribute validator without deciding whether a name is known (sema may do that)."""
+        diags: list[Diagnostic] = []
+        units = list(getattr(program, "modules", ()) or ())
+        progs = [u.program for u in units] if units else [program]
+        for pr in progs:
+            for fn in getattr(pr, "functions", ()):
+                for attr in getattr(fn, "attributes", ()):
+                    for ext in self.list_extensions():
+                        if ext.validate_attribute is not None and attr.name in ext.attributes:
+                            diags.extend(ext.validate_attribute(fn, attr) or ())
+                            break
+            for imp in getattr(pr, "impls", ()):
+                for method in getattr(imp, "methods", ()):
+                    for attr in getattr(method, "attributes", ()):
+                        for ext in self.list_extensions():
+                            if ext.validate_attribute is not None and attr.name in ext.attributes:
+                                diags.extend(ext.validate_attribute(method, attr) or ())
+                                break
+        return diags
+
     def validate_attributes(self, program) -> list[Diagnostic]:
-        """Guardrail #1: reject any unknown/unregistered @ attribute with E105_UNKNOWN_ATTRIBUTE."""
+        """Guardrail #1: reject any unknown/unregistered @ attribute with E105_UNKNOWN_ATTRIBUTE, then run semantic validators."""
         allowed_fn = self.known_attributes()
         allowed_st = set(CORE_STRUCT_ATTRS) | allowed_fn
         diags: list[Diagnostic] = []
 
-        def _check_attr(attr, allowed: set[str], target_kind: str, owner=None):
-            if attr.name not in allowed:
-                from difflib import get_close_matches
-                close = get_close_matches(attr.name, sorted(allowed), n=1, cutoff=0.6)
-                fix = (f"did you mean '@{close[0]}'?" if close
-                       else f"there are: {', '.join('@' + a for a in sorted(allowed))}")
-                diags.append(Diagnostic(
-                    ErrorCode.E105_UNKNOWN_ATTRIBUTE,
-                    f"unknown {target_kind} attribute '@{attr.name}'",
-                    span=getattr(attr, "span", None),
-                    node_id=getattr(attr, "node_id", None),
-                    suggested_fix=fix,
-                ))
+        def _check_attr(attr, allowed: set[str], target_kind: str):
+            if attr.name in allowed:
                 return
-            for ext in self.list_extensions():
-                if ext.validate_attribute is not None and attr.name in ext.attributes:
-                    diags.extend(ext.validate_attribute(owner, attr) or ())
-                    break
+            from difflib import get_close_matches
+            close = get_close_matches(attr.name, sorted(allowed), n=1, cutoff=0.6)
+            fix = (f"did you mean '@{close[0]}'?" if close
+                   else f"there are: {', '.join('@' + a for a in sorted(allowed))}")
+            diags.append(Diagnostic(
+                ErrorCode.E105_UNKNOWN_ATTRIBUTE,
+                f"unknown {target_kind} attribute '@{attr.name}'",
+                span=getattr(attr, "span", None),
+                node_id=getattr(attr, "node_id", None),
+                suggested_fix=fix,
+            ))
 
         units = list(getattr(program, "modules", ()) or ())
         progs = [u.program for u in units] if units else [program]
         for pr in progs:
             for fn in getattr(pr, "functions", ()):
                 for a in getattr(fn, "attributes", ()):
-                    _check_attr(a, allowed_fn, "function", fn)
+                    _check_attr(a, allowed_fn, "function")
             for imp in getattr(pr, "impls", ()):
                 for m in getattr(imp, "methods", ()):
                     for a in getattr(m, "attributes", ()):
-                        _check_attr(a, allowed_fn, "method", m)
+                        _check_attr(a, allowed_fn, "method")
             for st in getattr(pr, "structs", ()):
                 for a in getattr(st, "attributes", ()):
-                    _check_attr(a, allowed_st, "struct", st)
-        return diags
+                    _check_attr(a, allowed_st, "struct")
+        return diags if diags else self.validate_semantics(program)
 
     def run_stage(
         self,

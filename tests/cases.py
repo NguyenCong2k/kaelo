@@ -69,7 +69,7 @@ def check(source: str, name="case.klo"):
     """(typed program or None, diagnostics)"""
     try:
         program = parse_source(source, name)
-        wrong = REGISTRY.validate_attributes(program)
+        wrong = REGISTRY.validate_semantics(program)
         if wrong:
             return None, wrong
         return check_program(program, ATTRIBUTES, attribute_flags=ATTRIBUTE_FLAGS)
