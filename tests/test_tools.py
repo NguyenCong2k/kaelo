@@ -2207,12 +2207,18 @@ class Compiler(ToolTest):
                 self.assertEqual(found, [], path.name)
 
     def test_a_light_check(self):
-        """`check` runs at every keystroke of some editors: it reads neither the interpreter nor the generator of machine code."""
+        """`check` runs at every keystroke of some editors: without unproven obligations it loads neither interpreter nor codegen;
+        with an unproven obligation the interpreter may run to look for a counterexample, but codegen is never loaded."""
         source = self.write("light.klo", "fn main() { print([3, 1].sorted()) }\n")
         code = ("import sys\nfrom tools.cli import main\nassert main(['check', sys.argv[1]]) == 0\n"
                 "print(sorted({m.split('.')[0] for m in sys.modules} & {'interp', 'codegen', 'subprocess', 'tempfile'}))")
         ran = subprocess.run([sys.executable, "-B", "-c", code, str(source)], capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=100)
         self.assertEqual(ran.stdout.splitlines()[-1:], ["[]"], ran.stderr)
+        doubt = self.write("doubt.klo", "fn f(x: int) -> int\n  ensure result == x\n{\n  defer { let _ = x }\n  x\n}\nfn main() { print(f(1)) }\n")
+        code2 = ("import sys\nfrom tools.cli import main\nassert main(['check', sys.argv[1]]) == 0\n"
+                 "print(sorted({m.split('.')[0] for m in sys.modules} & {'interp', 'codegen'}))")
+        ran = subprocess.run([sys.executable, "-B", "-c", code2, str(doubt)], capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=100)
+        self.assertEqual(ran.stdout.splitlines()[-1:], ["['interp']"], ran.stderr)
 
     def test_clang_version_check(self):
         """Kaelo checks the major version of clang and reports an old LLVM clearly instead of failing cryptically later."""
