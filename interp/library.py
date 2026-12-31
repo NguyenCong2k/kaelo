@@ -848,7 +848,7 @@ def _lib_chan(vm, e, tf, env, bi):
     obj, args = _lib_args(vm, e, tf, env)
     args = [vm._copy_value(a) for a in args]
     op = bi["kind"][4:]
-    on = (obj,) if hasattr(e, "obj") else []
+    on = [obj] if hasattr(e, "obj") else []
     return with_channel(vm, op, on + args, e, lambda *x: EnumValue(tf.expr_types[e.node_id], "Some" if x else "None", list(x)))
 
 
