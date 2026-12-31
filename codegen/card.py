@@ -80,9 +80,9 @@ def goes_there(typed, t, seen=()) -> bool:
 
 class Card:
     """What the card runs of one program."""
-    def __init__(self, typed, config=None, result=None):
+    def __init__(self, typed, config, result):
         self.typed, self.config = typed, config or typed.build
-        self.result = result if result is not None else CodegenResult()
+        self.result = result
         self.result.card = self
         self.parts, self.types, self.stops, self.loops = [], [], [], []
         self.kernels = {PTX_START: [], CL_START: []}
@@ -186,7 +186,7 @@ class CardEmitter(FunctionEmitter):
     """Writes one function, or the body of a loop, for the card."""
     divides_wide = True
 
-    def __init__(self, tf, typed, config=None, result=None):
+    def __init__(self, tf, typed, config, result):
         super().__init__(tf, typed, config, result)
         self.debug_info = None
 

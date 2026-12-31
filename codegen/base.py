@@ -12,7 +12,6 @@ from core.tree import (
 from core.diagnostics import Diagnostic, ErrorCode
 from sema import TypedFunction, TypedProgram, int_bits
 from core.c_abi import c_ext
-from core.codegen_result import CodegenResult
 from core.layout import public, type_size_align as _layout_size_align
 from sema.names.prelude import UNIT, of_library
 from sema.owners.places import before_call, field_path, owner, steps
@@ -191,11 +190,11 @@ class BaseMixin:
         self.emit(f"call void {glue(self, t, True)}(ptr {kept})")
         return value if self.in_memory(t) else self.get(t, kept)
 
-    def __init__(self, tf: TypedFunction, typed: TypedProgram, config=None, result=None):
+    def __init__(self, tf: TypedFunction, typed: TypedProgram, config, result):
         self.tf = tf
         self.fn = tf.ast
         self.typed = typed
-        self.result = result if result is not None else CodegenResult()
+        self.result = result
         self.config = config or typed.build
         self.structs = typed.structs
         self.enums = typed.enums
