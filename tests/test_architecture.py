@@ -206,7 +206,10 @@ class Architecture(unittest.TestCase):
         # Runtime snapshot: interpreter caches and codegen plain scopes must not write sema data.
         import copy
         import sys
-        from cases import check
+        if __package__:
+            from .cases import check
+        else:
+            from cases import check
         from codegen import generate
         from interp.machine import Interpreter
 

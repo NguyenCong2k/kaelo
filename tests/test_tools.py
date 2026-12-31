@@ -507,6 +507,21 @@ fn main() {
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("'require x > 10' does not hold", ran.stdout + ran.stderr)
 
+    def test_slice_constants_are_local_to_their_function(self):
+        # The two module parsers give the reads of P the same node id.
+        self.write("a.klo", "const P: Slice[int] = [1, 2]\npub fn read() -> int { P.sum() }\n")
+        self.write("b.klo", "const P: Slice[int] = [8, 9]\npub fn read() -> int { P.sum() }\n")
+        for first, second, expected, repeated in (("a", "b", 317, 303), ("b", "a", 1703, 1717)):
+            with self.subTest(first=first):
+                body = f"{{ {first}.read() * 100 + {second}.read() }}"
+                source = 'import "a.klo"\nimport "b.klo"\nfn f() -> int ensure result == '
+                good = self.write("good.klo", f"{source}{expected} {body}\n")
+                self.assertFalse(self.json("check", good)["broken"])
+                bad = self.write("bad.klo", f"{source}{repeated} {body}\n")
+                report = self.json("check", bad, ok=False)
+                self.assertTrue(report["broken"])
+                self.assertEqual(report["functions"][0]["ensure"][0]["wrong_for"]["actual"], expected)
+
     def test_main_require_cross_module_indirect_and_vacuous_cert(self):
         """Regression tests for main() require, imported violations, indirect fn-ptr obligations, and vacuous cert reasons."""
         exe_ext = ".exe" if os.name == "nt" else ".out"
