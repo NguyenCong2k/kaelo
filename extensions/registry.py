@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from core.diagnostics import Diagnostic, ErrorCode
+from sema.common import AttributePolicy
 
 CORE_FUNC_ATTRS = frozenset({"export_c"})
 CORE_STRUCT_ATTRS = frozenset({"repr_c"})
@@ -71,13 +72,19 @@ class ExtensionRegistry:
             attrs.update(ext.attributes)
         return attrs
 
-    def attribute_flags(self) -> dict[str, frozenset[str]]:
-        """Semantic flags that each extension attaches to its own attributes; sema carries them without knowing names."""
-        out: dict[str, set[str]] = {}
-        for ext in self._extensions.values():
-            for name, flags in ext.attribute_flags.items():
-                out.setdefault(name, set()).update(flags)
-        return {name: frozenset(flags) for name, flags in out.items()}
+    def attribute_policy(self) -> AttributePolicy:
+        """The single attribute authority handed to sema: extension-owned names, validators and semantic flags."""
+        names: set[str] = set()
+        validators: dict[str, Callable] = {}
+        flags: dict[str, set[str]] = {}
+        for ext in self.list_extensions():
+            names.update(ext.attributes)
+            if ext.validate_attribute is not None:
+                for name in ext.attributes:
+                    validators[name] = ext.validate_attribute
+            for name, values in ext.attribute_flags.items():
+                flags.setdefault(name, set()).update(values)
+        return AttributePolicy(frozenset(names), validators, {name: frozenset(values) for name, values in flags.items()})
 
     def add_build_args(self, parser) -> None:
         """Let each installed extension declare its own `kaelo build` options."""
@@ -154,63 +161,6 @@ class ExtensionRegistry:
             if mode in ext.default_modes:
                 selected.append(ext)
         return sorted(selected, key=lambda e: (e.priority, e.name))
-
-    def validate_semantics(self, program) -> list[Diagnostic]:
-        """Call each owning extension's attribute validator without deciding whether a name is known (sema may do that)."""
-        diags: list[Diagnostic] = []
-        units = list(getattr(program, "modules", ()) or ())
-        progs = [u.program for u in units] if units else [program]
-        for pr in progs:
-            for fn in getattr(pr, "functions", ()):
-                for attr in getattr(fn, "attributes", ()):
-                    for ext in self.list_extensions():
-                        if ext.validate_attribute is not None and attr.name in ext.attributes:
-                            diags.extend(ext.validate_attribute(fn, attr) or ())
-                            break
-            for imp in getattr(pr, "impls", ()):
-                for method in getattr(imp, "methods", ()):
-                    for attr in getattr(method, "attributes", ()):
-                        for ext in self.list_extensions():
-                            if ext.validate_attribute is not None and attr.name in ext.attributes:
-                                diags.extend(ext.validate_attribute(method, attr) or ())
-                                break
-        return diags
-
-    def validate_attributes(self, program) -> list[Diagnostic]:
-        """Guardrail #1: reject any unknown/unregistered @ attribute with E105_UNKNOWN_ATTRIBUTE, then run semantic validators."""
-        allowed_fn = self.known_attributes()
-        allowed_st = set(CORE_STRUCT_ATTRS) | allowed_fn
-        diags: list[Diagnostic] = []
-
-        def _check_attr(attr, allowed: set[str], target_kind: str):
-            if attr.name in allowed:
-                return
-            from difflib import get_close_matches
-            close = get_close_matches(attr.name, sorted(allowed), n=1, cutoff=0.6)
-            fix = (f"did you mean '@{close[0]}'?" if close
-                   else f"there are: {', '.join('@' + a for a in sorted(allowed))}")
-            diags.append(Diagnostic(
-                ErrorCode.E105_UNKNOWN_ATTRIBUTE,
-                f"unknown {target_kind} attribute '@{attr.name}'",
-                span=getattr(attr, "span", None),
-                node_id=getattr(attr, "node_id", None),
-                suggested_fix=fix,
-            ))
-
-        units = list(getattr(program, "modules", ()) or ())
-        progs = [u.program for u in units] if units else [program]
-        for pr in progs:
-            for fn in getattr(pr, "functions", ()):
-                for a in getattr(fn, "attributes", ()):
-                    _check_attr(a, allowed_fn, "function")
-            for imp in getattr(pr, "impls", ()):
-                for m in getattr(imp, "methods", ()):
-                    for a in getattr(m, "attributes", ()):
-                        _check_attr(a, allowed_fn, "method")
-            for st in getattr(pr, "structs", ()):
-                for a in getattr(st, "attributes", ()):
-                    _check_attr(a, allowed_st, "struct")
-        return diags if diags else self.validate_semantics(program)
 
     def run_stage(
         self,

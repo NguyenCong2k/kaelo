@@ -175,7 +175,7 @@ fn f() { parallel for i in 0..10 { return 1 } }
 fn f() { fs.read_file() }
 #fuzz_45 refused E205
 fn f() { let x = FsReadCap {} }
-#fuzz_46 refused E220
+#fuzz_46 refused E105
 @unknown_attr fn f() {}
 #fuzz_47 refused E204
 fn f() { let (a, b) = 123 }

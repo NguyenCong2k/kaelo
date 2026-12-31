@@ -53,7 +53,7 @@ def strength(checked, name, tf, cases) -> dict:
     """Breaks the function in simple ways, and looks which of them its `ensure` lets pass."""
     noticed, missed, calls = [], [], 0
     for what, body in broken(checked.program, tf.ast):
-        typed, wrong = check_program(replaced(checked.program, tf.ast, body), extra_attributes=checked.front.registry.known_attributes(), attribute_flags=checked.front.registry.attribute_flags())
+        typed, wrong = check_program(replaced(checked.program, tf.ast, body), attribute_policy=checked.front.registry.attribute_policy())
         if wrong or typed is None:
             continue
         search = autotest.find(typed, checked.program.span.file, cases=cases, seconds=2.0, hints=hints(typed), only=lambda n: n == tf.ast.name)

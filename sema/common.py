@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 from core.layout import INT_TYPES, PRIM_SIZES, SIGNED_INTS, in_memory
 from core.tree import Binary, BlockExpr, Call, Cast, IfExpr, Lit, Match, Var, operands
@@ -22,8 +22,17 @@ NUMBER_METHODS = {  # name: (the numbers that have it, how many more numbers it 
     "abs": ("any", 0, None), "min": ("any", 1, None), "max": ("any", 1, None),
     **dict.fromkeys(("is_nan", "is_inf", "is_finite"), ("float", 0, "bool")), **dict.fromkeys(("popcnt", "ctz", "clz"), ("int", 0, "i64")),
 }
-ALLOWED_ATTRIBUTES = {"export_c"}  # what the language itself gives; an extension brings its own through `extra_attributes` (registry.known_attributes())
+ALLOWED_ATTRIBUTES = {"export_c"}  # what the language itself gives; extensions supply an AttributePolicy
 ALLOWED_STRUCT_ATTRIBUTES = {"repr_c"}
+
+
+@dataclass
+class AttributePolicy:
+    """Single attribute authority passed into sema: extension-owned names, validators and semantic flags.
+    Sema does not import extensions and never special-cases their attribute names."""
+    names: frozenset[str] = frozenset()
+    validators: dict[str, Callable[[Any, Any], list]] = field(default_factory=dict)
+    flags: dict[str, frozenset[str]] = field(default_factory=dict)
 
 U64_MAX = (1 << 64) - 1
 BINARY_OPS = {"+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "<<", ">>"}

@@ -13,7 +13,7 @@ from core.diagnostics import Diagnostic, ErrorCode
 from syntax.types import shown
 from core.flow import always_leaves
 from sema.common import (
-    ALLOWED_ATTRIBUTES, can_clone, ALLOWED_STRUCT_ATTRIBUTES, ARENA_TYPE, Checking, TypedFunction, TypedProgram,
+    ALLOWED_ATTRIBUTES, AttributePolicy, can_clone, ALLOWED_STRUCT_ATTRIBUTES, ARENA_TYPE, Checking, TypedFunction, TypedProgram,
     VarInfo, _Abort, _Scopes, is_borrow_type,
 )
 from sema.forms.adapt import FIRST_NODE_ID
@@ -36,13 +36,11 @@ ELSEWHERE = "use '[T]' without a length for a long list: its items lie elsewhere
 
 class _DeclsMixin:
     def __init__(self, program: Program, namespace: Namespace,
-                 extra_attributes: set[str] | None = None, memory=None,
-                 attribute_flags: dict[str, frozenset[str]] | None = None):
+                 memory=None, attribute_policy: AttributePolicy | None = None):
         self.program = program
         self.memory = memory  # sema.memory.Memory, or None
         self.ns = namespace
-        self.extra_attributes = set(extra_attributes) if extra_attributes else set()
-        self.attribute_flags = {k: frozenset(v) for k, v in (attribute_flags or {}).items()}
+        self.attribute_policy = attribute_policy or AttributePolicy()
         self.diagnostics: list[Diagnostic] = []
         self.structs: dict[str, tuple[tuple[str, str], ...]] = {}
         self.enums: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {}
@@ -642,11 +640,16 @@ class _DeclsMixin:
 
     # ---- attributes ----
     def check_attributes(self, fn: Function):
-        allowed = ALLOWED_ATTRIBUTES | self.extra_attributes
+        """The only attribute validation path: names, duplicate/key rules and extension-owned validators all run here."""
+        allowed = ALLOWED_ATTRIBUTES | self.attribute_policy.names
         seen_attrs = set()
         for attr in fn.attributes:
             if attr.name not in allowed:
-                self.error(ErrorCode.E220_BAD_ATTRIBUTE, f"unknown attribute '@{attr.name}'", attr)
+                from difflib import get_close_matches
+                close = get_close_matches(attr.name, sorted(allowed), n=1, cutoff=0.6)
+                fix = (f"did you mean '@{close[0]}'?" if close
+                       else f"there are: {', '.join('@' + a for a in sorted(allowed))}")
+                self.error(ErrorCode.E105_UNKNOWN_ATTRIBUTE, f"unknown function attribute '@{attr.name}'", attr, suggested_fix=fix)
             if attr.name in seen_attrs:
                 self.error(ErrorCode.E220_BAD_ATTRIBUTE, f"duplicate attribute '@{attr.name}'", attr)
             seen_attrs.add(attr.name)
@@ -655,6 +658,12 @@ class _DeclsMixin:
                 self.error(ErrorCode.E220_BAD_ATTRIBUTE, f"duplicate attribute key in '@{attr.name}'", attr)
             if attr.name == "export_c" and attr.args:
                 self.error(ErrorCode.E220_BAD_ATTRIBUTE, "'@export_c' takes no arguments", attr)
+            validator = self.attribute_policy.validators.get(attr.name)
+            if validator is not None:
+                problems = validator(fn, attr) or []
+                if problems:
+                    self.diagnostics.extend(problems)
+                    raise _Abort()
 
     # ---- function checking ----
     def _never_known(self, kind, span):
@@ -691,7 +700,7 @@ class _DeclsMixin:
                            suggested_fix="read what the user wrote behind the program with 'env.args()'")
 
         scopes = _Scopes()
-        flags = frozenset(flag for attr in fn.attributes for flag in self.attribute_flags.get(attr.name, ()))
+        flags = frozenset(flag for attr in fn.attributes for flag in self.attribute_policy.flags.get(attr.name, ()))
         tf = self.tf = TypedFunction(ast=fn, canonical_name=canonical, module_id=module_id, is_pub=bool(fn.is_pub), is_method=is_method, before=before,
                                     attribute_flags=flags)
         self.now = Checking(self_type=entry.get("receiver_type"))

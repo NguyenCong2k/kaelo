@@ -49,7 +49,6 @@ class Checked:
             program = load_program(path, target, front.include_dirs)
         except ParseError as wrong:
             raise Refused(wrong.diagnostic) from None
-        self.stop_for(registry.validate_attributes(program))
         self.active = registry.active_extensions(mode, front.project, enable, disable)
         self.context = ExtensionContext(mode, dict(front.project.extensions) if front.project else {}, front.project, options)
         self.program = self.stage("on_ast", program)
@@ -57,9 +56,10 @@ class Checked:
         if remember and not (front.project and front.project.extensions):
             from sema.facts.memory import Memory
             self.memory = Memory(path, (mode, target, front.include_dirs, [e.name for e in self.active]), followed={a for e in self.active if e.on_sema for a in e.attributes})
-        typed, wrong = check_program(self.program, extra_attributes=registry.known_attributes(), memory=self.memory, attribute_flags=registry.attribute_flags())
+        policy = registry.attribute_policy()
+        typed, wrong = check_program(self.program, attribute_policy=policy, memory=self.memory)
         if self.memory and typed and self.memory.lacks(typed):
-            typed, wrong = check_program(self.program, extra_attributes=registry.known_attributes(), attribute_flags=registry.attribute_flags())
+            typed, wrong = check_program(self.program, attribute_policy=policy)
             self.memory.lacks(typed)
         self.stop_for(wrong)
         self.context.metadata["typed"] = self.typed = typed

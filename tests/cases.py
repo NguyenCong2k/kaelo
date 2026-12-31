@@ -36,8 +36,7 @@ from syntax.parser import parse_source
 
 ensure_llvm_path()
 REGISTRY = build_default_registry()
-ATTRIBUTES = REGISTRY.known_attributes()
-ATTRIBUTE_FLAGS = REGISTRY.attribute_flags()
+ATTRIBUTE_POLICY = REGISTRY.attribute_policy()
 FOLDER = Path(__file__).parent / "cases"
 HEAD = re.compile(r"(?ms)^#(\S+) (=|refused|stops|fine) ?([^\n]*)\n(.*?)(?=^#\S+ (?:=|refused|stops|fine)|\Z)")
 VALUE = re.compile(r"(?m)^// = (-?\d+)\n(?:pub )?fn (\w+)\(\)")
@@ -68,11 +67,7 @@ def read(path: Path) -> list[Case]:
 def check(source: str, name="case.klo"):
     """(typed program or None, diagnostics)"""
     try:
-        program = parse_source(source, name)
-        wrong = REGISTRY.validate_semantics(program)
-        if wrong:
-            return None, wrong
-        return check_program(program, ATTRIBUTES, attribute_flags=ATTRIBUTE_FLAGS)
+        return check_program(parse_source(source, name), attribute_policy=ATTRIBUTE_POLICY)
     except KaeloDiagnosticError as exc:
         return None, [exc.diagnostic]
 
@@ -84,7 +79,7 @@ def shown(d) -> str:
 
 def compile_library(program, path: Path, build="release", **options):
     """Build a checked program as a shared library; returns (LLVM text, typed program)."""
-    typed, errors = check_program(program, ATTRIBUTES, attribute_flags=ATTRIBUTE_FLAGS)
+    typed, errors = check_program(program, attribute_policy=ATTRIBUTE_POLICY)
     assert typed and not errors, "\n".join(map(shown, errors))
     typed.target, typed.profile = "win64" if sys.platform == "win32" else "linux64", build
     typed.clang_flags = ["-mavx2"]
