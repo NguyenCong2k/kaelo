@@ -146,6 +146,15 @@ class Obligations(unittest.TestCase):
         rc, report = self.check(path)
         self.assertEqual((rc, report["ok"], report["broken"], len(report["holes"])), (1, False, False, 1))
 
+    def test_strict_prepending_ensure_does_not_change_old_ensure_identity(self):
+        path = self.write("ens.klo", "fn f() -> int\n  ensure result == 1\n{ 1 }\n")
+        candidate = "fn f() -> int\n  ensure result >= 0\n  ensure result == 1\n{ 1 }\n"
+        rc, data = self.replace(path, "f", candidate, "--strict", "--allow-contract-change")
+        self.assertEqual(rc, 0, data)
+        self.assertTrue(data.get("ok"), data)
+        rc, checked = self.check(path)
+        self.assertEqual(rc, 0, checked)
+
     def test_replace_fn_strict_accepts_deleting_a_call_but_not_moving_proof_to_unproven_slot(self):
         base = ("fn need(n: int) -> int\n  require n > 0\n{ n }\n\n"
                 "fn work(n: int) -> int {\n  let x = need(1)\n  x + 2\n}\n")

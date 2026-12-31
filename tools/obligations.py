@@ -1,6 +1,6 @@
 """Stable identities for proof obligations, shared by check, diagnose and replace-fn.
 
-Ensure obligation id:  caller|ensure|<clause index>|<contract text hash>
+Ensure obligation id:  caller|ensure|<occurrence among same text>|<contract text hash>
 Call obligation id:   caller|call|<callee canonical>|<require clause index>|<contract text hash>|<structural slot>
 The structural slot is a path through the AST fields from the function roots (requires, ensures, body), e.g.
 `body/[2]/then_body/[0]/value/args/[1]`; it does not use line numbers or parser node ids, so formatting and line
@@ -65,7 +65,17 @@ def identity(typed, caller: str, kind: str, index: int, promise) -> tuple[str, s
         return stored, getattr(promise, "obligation_group", ""), getattr(promise, "obligation_slot", "")
     text_hash = _hash(promise.text)
     if kind == "ensure":
-        group = f"{caller}|ensure|{index}|{text_hash}"
+        # Occurrence among same-text ensures, not the absolute list index: prepending a different ensure
+        # must not change this promise's identity (e.g. replace-fn --strict --allow-contract-change).
+        occurrence = 0
+        target = typed.functions.get(caller) if typed is not None else None
+        if target is not None:
+            for j, text in enumerate(target.ensures):
+                if _hash(text) == text_hash:
+                    if j == index:
+                        break
+                    occurrence += 1
+        group = f"{caller}|ensure|{occurrence}|{text_hash}"
         return group, group, ""
     site = getattr(promise, "call_site", None)
     if site is None:
