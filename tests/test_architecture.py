@@ -200,6 +200,40 @@ class Architecture(unittest.TestCase):
         src = (ROOT / "codegen" / "module.py").read_text(encoding="utf-8")
         for name in outputs:
             self.assertNotIn(f"typed.{name}", src)
+        self.assertNotIn("builtin_calls.pop", (ROOT / "codegen" / "expressions.py").read_text(encoding="utf-8"))
+        self.assertNotIn('bi["view"] =', (ROOT / "interp" / "builtins.py").read_text(encoding="utf-8"))
+
+        # Runtime snapshot: interpreter caches and codegen plain scopes must not write sema data.
+        import copy
+        import sys
+        from cases import check
+        from codegen import generate
+        from interp.machine import Interpreter
+
+        def snapshot(typed):
+            return {
+                name: (copy.deepcopy(tf.builtin_calls), dict(tf.expr_types), dict(tf.decl_types),
+                       dict(tf.resolved), set(tf.given_away))
+                for name, tf in typed.functions.items()
+            }
+
+        const_source = "const P: Slice[int] = [2, 3, 5, 7]\nfn t0() -> int { P.sum() }"
+        typed, errors = check(const_source)
+        self.assertEqual([], [d.message for d in errors])
+        before = snapshot(typed)
+        self.assertEqual(17, Interpreter(typed).call_function("t0", []))
+        self.assertEqual(before, snapshot(typed))
+
+        copy_source = 'fn f(s: str) -> str { let m = {"a": "b"}\n m[s] }'
+        typed, errors = check(copy_source)
+        self.assertEqual([], [d.message for d in errors])
+        self.assertTrue(any(b.get("kind") == "lib_copy" for tf in typed.functions.values() for b in tf.builtin_calls.values()))
+        before = snapshot(typed)
+        target = "win64" if sys.platform == "win32" else "linux64"
+        ir, errors, _ = generate(typed, BuildConfig(target=target, profile="release", clang_flags=()))
+        self.assertTrue(ir)
+        self.assertEqual([], [d.message for d in errors])
+        self.assertEqual(before, snapshot(typed))
 
     def test_builtin_ops_contract(self):
         """BUILTIN_OPS is the single inventory, dispatch table source, and semantic metadata source for builtins."""

@@ -110,11 +110,14 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 operand = local(instr.operand, f"block {block.label} Unary operand")
                 if instr.op not in UNARY_OPS:
                     _fail(fn, f"unknown Unary operator {instr.op!r}")
-                if instr.typ == "bool":
-                    if instr.op != "not":
-                        _fail(fn, f"Unary operator {instr.op!r} does not accept bool")
-                elif instr.typ not in INT_TYPES:
-                    _fail(fn, f"Unary type {instr.typ!r} is unsupported")
+                if instr.op == "not":
+                    if instr.typ != "bool":
+                        _fail(fn, f"Unary operator 'not' requires bool, got {instr.typ!r}")
+                elif instr.op in ("-", "~"):
+                    if instr.typ not in INT_TYPES:
+                        _fail(fn, f"Unary operator {instr.op!r} requires an integer type, got {instr.typ!r}")
+                else:
+                    _fail(fn, f"Unary operator {instr.op!r} has no type rule")
                 if dest.typ != instr.typ or operand.typ != instr.typ:
                     _fail(fn, f"Unary operand/dest must have type {instr.typ}")
                 defined.add(instr.dest)

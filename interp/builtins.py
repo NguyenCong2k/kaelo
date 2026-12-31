@@ -23,12 +23,13 @@ def eval_constant(vm, e, tf, env, bi):
     from interp.machine import SliceView
     typ = tf.expr_types[e.node_id]
     if is_a(typ, "Slice"):
-        if "view" not in bi:
+        view = vm._constant_views.get(e.node_id)
+        if view is None:
             def cell(x):
                 return tuple(map(cell, x)) if isinstance(x, tuple) else x.encode("utf-8") if isinstance(x, str) else x
             data = list(map(cell, bi["value"]))
-            bi["view"] = SliceView(data, 0, len(data), args_of(typ)[0])
-        return bi["view"]
+            view = vm._constant_views[e.node_id] = SliceView(data, 0, len(data), args_of(typ)[0])
+        return view
     if is_ptr(typ) or is_fn_ptr_type(typ):
         return bi["value"] or None
     return bi["value"].encode("utf-8") if typ == "Str" else vm._coerce(bi["value"], typ, e)

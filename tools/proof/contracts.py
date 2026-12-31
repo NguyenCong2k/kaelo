@@ -6,6 +6,7 @@ from core.tree import ForStmt, ParallelForStmt, WhileStmt, walk
 from sema.names.prelude import of_library
 from tools.linear import GiveUp
 from tools.proof.engine import _Walk
+from tools.obligations import ClauseSlots
 from tools.proof.state import Bodiless, Promise, _callee, _giveup_reason
 
 class Prover:
@@ -16,6 +17,7 @@ class Prover:
         self.relied = {}  # name -> the functions whose contract or body had a part in what was found out about it
         self.walks = {}  # name -> the walk that `done` comes from
         self.giveup_detail = {}  # name -> construct string when GiveUp raised
+        self.slot_cache = ClauseSlots()
         self._indirect_req_sigs = None
 
     @staticmethod
@@ -57,7 +59,7 @@ class Prover:
         if p.obligation_id:
             return p
         from tools.obligations import identity
-        oid, group, slot = identity(self.typed, name, kind, index, p)
+        oid, group, slot = identity(self.typed, name, kind, index, p, slots=self.slot_cache)
         return p._replace(obligation_id=oid, obligation_group=group, obligation_slot=slot)
 
     def promises(self, name) -> tuple[list[Promise], list[Promise]]:

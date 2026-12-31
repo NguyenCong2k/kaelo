@@ -100,7 +100,7 @@ class StatementsMixin:
                     self._register_drop(did, et)
             return
         from codegen.builtins import CODEGEN_BUILTIN_OPS
-        info = self.tf.builtin_calls.get(s.value.node_id)
+        info = self.builtin_info(s.value) or None
         if info is None or info.get("kind") != "split_at":
             self.fail("split_at binding has no builtin operation", s)
         CODEGEN_BUILTIN_OPS["split_at"](self, s, info, None)
@@ -356,7 +356,7 @@ class StatementsMixin:
             start, end = self.lower_expr(it.start), self.lower_expr(it.end)
             return self.rounds(s, elem_t, start, end, it.inclusive, lambda idx: VarLoc("ssa", elem_t, idx))
         it_t = self.tf.expr_types.get(it.node_id)
-        split = self.tf.builtin_calls.get(it.node_id, {}).get("kind") == "lib_split"
+        split = self.builtin_info(it).get("kind") == "lib_split"
         if list_elem(it_t) and not split:
             ptr, ln = self.list_parts(it)
             return self.rounds(s, "usize", "0", ln, False, lambda idx: VarLoc("val", elem_t, self.get(elem_t, self.item(elem_t, ptr, idx))))

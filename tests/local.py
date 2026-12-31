@@ -95,13 +95,18 @@ AREAS = {
         "paths": ("tools/cli.py", "tools/check.py", "tools/diagnose.py", "tools/build.py", "tools/run.py",
                   "tools/front.py", "tools/compile.py", "tools/fmt.py", "tools/outline.py", "tools/report.py",
                   "tools/project.py", "tools/diff.py", "tools/refute.py", "tools/cert.py", "tools/cert_note.py",
-                  "tools/autotest.py", "tools/tests.py", "tools/package.py", "tests/test_guides.py"),
+                  "tools/autotest.py", "tools/tests.py", "tests/test_guides.py"),
         "tests": ("test_tools.Writing", "test_tools.Tests", "test_tools.Notes", "test_tools.Commands",
-                  "test_guides"),
+                  "test_guides", "test_obligations"),
     },
     "ffi": {
-        "paths": ("tools/bindgen.py", "tools/package.py"),
+        "paths": ("tools/bindgen.py",),
         "tests": ("test_tools.Libraries", "test_tools.OtherSystems"),
+    },
+    "packaging": {
+        "paths": ("tools/package.py", "pyproject.toml", "python/"),
+        "tests": ("test_mir.MirTests.test_fuel_budget_and_packaging_contracts",
+                  "test_tools.Libraries.test_the_package"),
     },
 }
 

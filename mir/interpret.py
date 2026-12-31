@@ -22,6 +22,10 @@ class MirTrap(Exception):
     """A runtime stop of a MIR program (overflow, bad division/shift, unreachable path)."""
 
 
+class MirFuelExhausted(MirTrap):
+    """The bounded execution budget (steps or call depth) ran out; not a semantic trap."""
+
+
 BINARY = {"+": operator.add, "-": operator.sub, "*": operator.mul}
 COMPARE = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 
@@ -114,7 +118,7 @@ def _coerce_arg(value, typ: str):
 
 def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget: list[int]):
     if depth > 256:
-        raise MirTrap("call depth limit")
+        raise MirFuelExhausted("call depth limit")
     if len(args) != len(fn.params):
         raise MirTrap(f"{fn.name} expects {len(fn.params)} arguments, got {len(args)}")
     locals_by_id = fn.local_map()
@@ -131,7 +135,7 @@ def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget
         for instr in block.instructions:
             budget[0] -= 1
             if budget[0] < 0:
-                raise MirTrap("step limit")
+                raise MirFuelExhausted("step limit")
             if isinstance(instr, Const):
                 env[instr.dest] = instr.value
             elif isinstance(instr, Copy):
@@ -176,6 +180,9 @@ def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget
                     env[instr.dest] = result
             else:
                 raise MirTrap(f"unknown instruction {type(instr).__name__}")
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise MirFuelExhausted("step limit")
         term = block.terminator
         if isinstance(term, Jump):
             label = term.target

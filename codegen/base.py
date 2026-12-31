@@ -208,6 +208,7 @@ class BaseMixin:
         self.vars: dict[int, VarLoc] = {}
         self.promised: list = []  # each `ensure` that is checked here, where `old(x)` has become a name of its own, and its text
         self._allocated_bindings: set[int] = set()
+        self._plain_nodes: set[int] = set()
         self.started = False
         self.loop_stack: list[dict] = []
         self.drop_scopes: list[list[tuple[int, str]]] = []
@@ -225,6 +226,11 @@ class BaseMixin:
         self.lends = False  # lists may be on the graphics card now: see codegen/stay.py
 
     divides_wide = False  # the processor asks the runtime to divide numbers of 128 bits
+
+    def builtin_info(self, node) -> dict:
+        """Builtin metadata for this node, or empty while an emitter-local `plain` scope suppresses it."""
+        node_id = node.node_id if hasattr(node, "node_id") else node
+        return {} if node_id in self._plain_nodes else self.tf.builtin_calls.get(node_id, {})
 
     # ---- types ----
     def ll_type(self, typ: str) -> str:
@@ -560,7 +566,7 @@ class BaseMixin:
                     self._collect_stmt_allocas(arm.body)
             return
         if isinstance(e, Call):
-            bi = self.tf.builtin_calls.get(e.node_id, {})
+            bi = self.builtin_info(e)
             if bi.get("kind") == "lib_sort_by":
                 for pd, _pn, pt in bi.get("params", []):
                     if pd not in self._allocated_bindings:

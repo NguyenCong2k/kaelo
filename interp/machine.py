@@ -254,6 +254,7 @@ class Interpreter:
         self.alloc_count = self.free_count = self.live_bytes = 0
         self.crew = Crew()
         self._buffers = {}
+        self._constant_views: dict[int, Any] = {}
         self._owning: dict[str, bool] = {}
         self.printed: list[str] = []
         self.extern_hooks: dict[str, Any] = {}

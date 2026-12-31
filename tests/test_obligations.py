@@ -49,6 +49,44 @@ class Obligations(unittest.TestCase):
         cand = self.write("candidate.txt", code)
         return json_run(["replace-fn", str(path), name, "--json", *flags, "--with", str(cand)])
 
+    def test_clause_slots_are_memoized_once_per_function_analysis(self):
+        import dataclasses
+        from cases import check as check_source
+        from core.tree import replace
+        from tools import obligations
+        from tools.prove import Prover
+        count = 160
+        source = ("fn need(n: int) -> int require n > 0 { n }\n"
+                  "fn work() -> int {\n" + "need(1)\n" * count + "1\n}\n")
+        typed, errors = check_source(source)
+        self.assertEqual([], [d.message for d in errors])
+        original = obligations.clause_slots
+        scans = 0
+
+        def counting(tf):
+            nonlocal scans
+            scans += 1
+            return original(tf)
+
+        obligations.clause_slots = counting
+        try:
+            first = Prover(typed).promises("work")[1]
+            second = Prover(typed).promises("work")[1]
+        finally:
+            obligations.clause_slots = original
+        self.assertEqual(2, scans, "one AST slot scan per fresh analysis, not per call site")
+        self.assertEqual(count, len(first))
+        self.assertEqual([p.obligation_id for p in first], [p.obligation_id for p in second])
+        self.assertEqual(count, len({p.obligation_id for p in first}))
+        cache = obligations.ClauseSlots()
+        tf = typed.functions["work"]
+        first_map = cache.slots(tf)
+        replaced = dataclasses.replace(tf, ast=replace(tf.ast, body=()))
+        fresh = cache.slots(replaced)
+        self.assertIsNot(first_map, fresh)
+        self.assertEqual(obligations.clause_slots(replaced), fresh)
+        self.assertEqual(original(tf), first_map)
+
     def test_obligation_ids_distinguish_sites_and_ignore_whitespace(self):
         src = ("fn need(n: int) -> int\n  require n > 0\n{ n }\n"
                "fn work(n: int) -> int {\n  let a = need(1)\n  let b = need(2)\n  a + b + need(n)\n}\n")

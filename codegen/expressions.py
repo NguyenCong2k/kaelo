@@ -152,13 +152,13 @@ class ExpressionsMixin:
             e = e.expr
         if isinstance(e, (IfExpr, Match, TupleIndex)) or type(e).__name__ == "BlockExpr":
             return self._split_slice(self.lower_expr(e))
-        const = self.tf.builtin_calls.get(e.node_id, {})
+        const = self.builtin_info(e)
         if const.get("kind") == "constant":
             return lower_slice_builtin(self, e, const, self.tf.expr_types[e.node_id])
         if isinstance(e, Var):
             return self.slice_parts_of(self.tf.resolved[e.node_id], e)
         if isinstance(e, (Call, MethodCall)):
-            binfo = self.tf.builtin_calls.get(e.node_id)
+            binfo = self.builtin_info(e) or None
             if binfo is not None and binfo.get("kind") in ("slice_view", "arena_alloc", "lib_as_bytes", "lib_cptr_to_slice"):
                 return lower_slice_builtin(self, e, binfo, self.tf.expr_types[e.node_id])
         self.fail("unsupported Slice expression in LLVM codegen", e)
@@ -168,7 +168,7 @@ class ExpressionsMixin:
         if isinstance(e.obj, Field) and e.obj.name == "__held":  # what a box holds
             return self.load("ptr", self.address(e.obj), 8), vec_elem(base_t)
         if is_a(base_t, "HashMap"):
-            info = self.tf.builtin_calls.get(e.node_id)
+            info = self.builtin_info(e) or None
             if info is not None and info.get("kind") == "map_slot":
                 return CODEGEN_BUILTIN_OPS["map_slot"](self, e, info, base_t)
             from codegen.library import map_item
@@ -415,16 +415,19 @@ class ExpressionsMixin:
 
     @contextmanager
     def plain(self, e):
-        """Lower `e` as if nothing had been decided about it."""
-        call = self.tf.builtin_calls.pop(e.node_id)
+        """Lower `e` as if nothing had been decided about it, without touching sema data."""
+        node_id = e.node_id
+        already = node_id in self._plain_nodes
+        self._plain_nodes.add(node_id)
         try:
             yield
         finally:
-            self.tf.builtin_calls[e.node_id] = call
+            if not already:
+                self._plain_nodes.discard(node_id)
 
     def _lower_expr_inner(self, e) -> str:
         typ = self.tf.expr_types[e.node_id]
-        lib = self.tf.builtin_calls.get(e.node_id,{})
+        lib = self.builtin_info(e)
         from core.tree import BlockExpr
         if isinstance(e, BlockExpr):
             return self._lower_block_expr(e, typ)
@@ -535,7 +538,7 @@ class ExpressionsMixin:
     def _effort(self, e) -> int | None:
         """How many steps `e` takes, if it can be computed whether it is needed or not."""
         typ = self.tf.expr_types.get(e.node_id)
-        if typ not in INT_TYPES or int_bits(typ) > 64 or e.node_id in self.tf.builtin_calls or \
+        if typ not in INT_TYPES or int_bits(typ) > 64 or self.builtin_info(e) or \
                 self.clear is not None and (e.node_id in self.clear.flags or e.node_id in self.clear.small):
             return None
         if isinstance(e, Lit) or isinstance(e, Var) and self.vars[self.tf.resolved[e.node_id]].kind in ("slot", "ref", "ssa", "val"):
@@ -695,7 +698,7 @@ class ExpressionsMixin:
 
     def _lower_part(self, e):
         """A field of a struct or of a tuple."""
-        if isinstance(e.obj, (Call, MethodCall)) and e.obj.node_id not in self.tf.builtin_calls:
+        if isinstance(e.obj, (Call, MethodCall)) and not self.builtin_info(e.obj):
             whole = self.tf.expr_types[e.obj.node_id]
             i = e.index if isinstance(e, TupleIndex) else self.field_index(whole, e.name)
             return self.part(whole, self.lower_expr(e.obj), i, self.tf.expr_types[e.node_id])
@@ -703,7 +706,7 @@ class ExpressionsMixin:
 
     def _lower_unary(self, e, typ):
         if (e.op == "-" and typ in INT_TYPES and isinstance(e.operand, Lit)
-                and e.operand.node_id not in self.tf.builtin_calls):
+                and not self.builtin_info(e.operand)):
             return str(-int(e.operand.value))
         v = self.lower_expr(e.operand)
         if e.op == "not":

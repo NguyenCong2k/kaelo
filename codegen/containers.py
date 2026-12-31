@@ -96,7 +96,7 @@ class ContainersMixin:
 
     def _is_zero(self, e) -> bool:
         """`0`, `0.0`, `false`, or a list of nothing else: zero bytes all through."""
-        if isinstance(e, Call) and self.tf.builtin_calls.get(e.node_id, {}).get("kind") == "array_fill":
+        if isinstance(e, Call) and self.builtin_info(e).get("kind") == "array_fill":
             return self._is_zero(e.args[0])
         return isinstance(e, Lit) and repr(e.value) in ("0", "0.0", "False")
 

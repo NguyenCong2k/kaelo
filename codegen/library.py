@@ -481,7 +481,7 @@ def _lower_ffi(g, e, info, typ, op, recv):
         return g.pointer_null(g.lower_expr(e.obj))
     if op == "c_text":
         arg = e.args[0]
-        known = g.tf.builtin_calls.get(arg.node_id, {})
+        known = g.builtin_info(arg)
         if known.get("kind") in ("lib_literal", "constant"):
             if "\0" in known["value"]:
                 g.fail("a text for C cannot hold the byte 0", e)
@@ -674,9 +674,9 @@ def map_item(g, e, typ, slot=None):
     """(address, type) of the value that `m[key]` names."""
     from codegen.glue import boxed
     if slot is None:
-        slot = g.tf.builtin_calls.get(e.node_id, {}).get("kind") == "map_slot"
+        slot = g.builtin_info(e).get("kind") == "map_slot"
     base, (k, typ) = typ, args_of(typ)
-    key = e.index.obj if g.tf.builtin_calls.get(e.index.node_id, {}).get("kind") == "lib_as_str" else e.index
+    key = e.index.obj if g.builtin_info(e.index).get("kind") == "lib_as_str" else e.index
     at = g.vars.get(g.tf.resolved.get(key.node_id)) if isinstance(key, Var) else None
     if at is not None and at.value and _same_place(g, at.table, e.obj):  # the item at which the loop stands
         return (g.load("ptr", at.value, 8) if boxed(g, typ) else at.value), typ

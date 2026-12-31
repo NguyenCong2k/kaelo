@@ -45,6 +45,23 @@ def clause_slots(tf) -> dict[int, str]:
     return found
 
 
+class ClauseSlots:
+    """Per-analysis memo of structural slot maps, keyed by the immutable function AST object.
+
+    A replaced AST therefore gets a fresh map; no process-global cache survives a source edit or
+    crosses between analyses.
+    """
+    def __init__(self):
+        self._by_ast: dict[object, dict[int, str]] = {}
+
+    def slots(self, tf) -> dict[int, str]:
+        found = self._by_ast.get(tf.ast)
+        if found is None:
+            found = clause_slots(tf)
+            self._by_ast[tf.ast] = found
+        return found
+
+
 def _require_index(typed, callee: str, require_id: int) -> int:
     target = typed.functions.get(callee)
     if target is not None:
@@ -54,7 +71,7 @@ def _require_index(typed, callee: str, require_id: int) -> int:
     return -1
 
 
-def identity(typed, caller: str, kind: str, index: int, promise) -> tuple[str, str, str]:
+def identity(typed, caller: str, kind: str, index: int, promise, *, slots: ClauseSlots | None = None) -> tuple[str, str, str]:
     """(obligation_id, group, slot) for one Promise of `caller` in a check report.
 
     `index` is the position of the promise in its list (ensures or calls); `kind` is "ensure" or "calls".
@@ -85,8 +102,8 @@ def identity(typed, caller: str, kind: str, index: int, promise) -> tuple[str, s
     clause = 0 if callee == "*" else _require_index(typed, callee, site.require_id)
     group = f"{caller}|call|{callee}|{clause}|{text_hash}"
     tf = typed.functions.get(caller)
-    slots = clause_slots(tf) if tf is not None else {}
-    slot = slots.get(site.node_id, "")
+    table = slots.slots(tf) if tf is not None and slots is not None else (clause_slots(tf) if tf is not None else {})
+    slot = table.get(site.node_id, "")
     return (f"{group}|{slot}" if slot else group), group, slot
 
 

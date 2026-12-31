@@ -7,13 +7,18 @@ with `MirUnsupported` rather than being silently approximated.
 """
 import dataclasses
 import random
+import tarfile
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 
 from cases import check
 from interp.machine import ContractViolation, Interpreter, KaeloRuntimeError
 from mir import (
-    Block, Branch, Const, Jump, Local, MirFunction, MirProgram, MirTrap, MirUnsupported,
-    MirVerifyError, Return, SCALAR_TYPES, lower_program, run, verify_program,
+    Block, Branch, Const, Jump, Local, MirFuelExhausted, MirFunction, MirProgram, MirTrap,
+    MirUnsupported, MirVerifyError, Return, SCALAR_TYPES, Unary, lower_program, run,
+    verify_program,
 )
 
 
@@ -116,12 +121,35 @@ fn trap_div(x: int, y: int) -> int { x / y }
 fn trap_rem(x: int, y: int) -> int { x % y }
 fn trap_shift(x: int, y: int) -> int { x << y }
 fn trap_neg(x: int) -> int { -x }
+fn cmp_add(flag: bool) -> int { var x = 10
+ x += if flag { x = 41
+ 3 } else { 1 }
+ x }
+fn cmp_sub(flag: bool) -> int { var x = 10
+ x -= if flag { x = 41
+ 3 } else { 1 }
+ x }
+fn cmp_mul(flag: bool) -> int { var x = 10
+ x *= if flag { x = 41
+ 3 } else { 1 }
+ x }
+fn cmp_div(flag: bool) -> int { var x = 10
+ x /= if flag { x = 41
+ 3 } else { 1 }
+ x }
+fn cmp_rem(flag: bool) -> int { var x = 10
+ x %= if flag { x = 41
+ 3 } else { 1 }
+ x }
+fn min_i64() -> int { -9223372036854775808 }
+fn min_i8() -> i8 { -128 }
 '''
         typed, errors = check(source)
         self.assertEqual([], [d.message for d in errors])
         names = ["loop", "ifx", "wsum", "bools", "short_and", "short_or", "cast_u8",
                  "wrap", "trap_add", "trap_sub", "trap_mul", "trap_div", "trap_rem",
-                 "trap_shift", "trap_neg"]
+                 "trap_shift", "trap_neg", "cmp_add", "cmp_sub", "cmp_mul", "cmp_div", "cmp_rem",
+                 "min_i64", "min_i8"]
         program = lower_program(typed, names)
         cases = [
             ("loop", (10,)), ("loop", (0,)), ("loop", (3,)),
@@ -138,6 +166,8 @@ fn trap_neg(x: int) -> int { -x }
             ("trap_div", (-9223372036854775808, -1)), ("trap_rem", (5, 0)),
             ("trap_shift", (1, 64)), ("trap_shift", (1, -1)),
             ("trap_neg", (-9223372036854775808,)),
+            *[(f"cmp_{name}", (flag,)) for name in ("add", "sub", "mul", "div", "rem") for flag in (True, False)],
+            ("min_i64", ()), ("min_i8", ()),
         ]
         for name, args in cases:
             with self.subTest(name=name, args=args):
@@ -207,6 +237,47 @@ fn trap_neg(x: int) -> int { -x }
             with self.subTest(fn=bad.name):
                 with self.assertRaises(MirVerifyError):
                     MirProgram((bad,)).verify()
+
+        def unary_fn(op, typ):
+            params = (0,)
+            locals_ = (Local(0, "x", typ, kind="param"), Local(1, "y", typ))
+            return MirFunction(f"u_{op}_{typ}", params, typ, locals_,
+                               (Block("entry", (Unary(1, op, 0, typ),), Return(1)),), "entry")
+
+        for op, typ in (("not", "bool"), ("-", "i64"), ("-", "u8"), ("~", "i64")):
+            with self.subTest(valid=(op, typ)):
+                verify_program(MirProgram((unary_fn(op, typ),)))
+        for op, typ in (("not", "i64"), ("not", "u8"), ("-", "bool"), ("~", "bool")):
+            with self.subTest(invalid=(op, typ)):
+                with self.assertRaises(MirVerifyError):
+                    MirProgram((unary_fn(op, typ),)).verify()
+
+    def test_fuel_budget_and_packaging_contracts(self):
+        spin = MirProgram((MirFunction("spin", (), None, (), (Block("entry", (), Jump("entry")),), "entry"),))
+        verify_program(spin)
+        with self.assertRaises(MirFuelExhausted):
+            run(spin, "spin", step_budget=5)
+        self.assertTrue(issubclass(MirFuelExhausted, MirTrap))
+
+        typed, errors = check("fn div(x: int, y: int) -> int { x / y }")
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, "div")
+        with self.assertRaises(MirTrap) as trapped:
+            run(program, "div", (1, 0))
+        self.assertNotIsInstance(trapped.exception, MirFuelExhausted)
+
+        from tools.package import build_sdist, build_wheel
+        with tempfile.TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(Path(tmp) / build_wheel(tmp)) as packed:
+                wheel_files = packed.namelist()
+            with tarfile.open(Path(tmp) / build_sdist(tmp)) as packed:
+                sdist_files = packed.getnames()
+        for label, names in (("wheel", wheel_files), ("sdist", sdist_files)):
+            with self.subTest(package=label):
+                mir_files = [n for n in names if "/mir/" in n]
+                self.assertGreaterEqual(len(mir_files), 5)
+                self.assertTrue(any(n.endswith("/mir/lower.py") for n in mir_files))
+                self.assertTrue(any(n.endswith("/mir/interpret.py") for n in mir_files))
 
 
 if __name__ == "__main__":

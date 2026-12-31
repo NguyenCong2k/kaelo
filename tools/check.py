@@ -60,7 +60,7 @@ def examine_with_state(file, project=None, include_dirs=(), copies=False, rememb
             "shrunk": f.shrunk, "confirmed": True,
             **({"actual": f.actual} if f.actual is not None else {}),
         }
-        oid, group, slot = identity(checked.typed, name, kind, index, promise)
+        oid, group, slot = identity(checked.typed, name, kind, index, promise, slots=prover.slot_cache)
         entry = {"line": promise.line, "text": promise.text, "proven": promise.proven, "reason": reason,
                  "wrong_for": wrong_info, "obligation_id": oid}
         if kind == "calls":

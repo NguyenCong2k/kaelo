@@ -10,7 +10,7 @@ import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = "core", "syntax", "sema", "interp", "codegen", "runtime", "std", "extensions", "tools", "docs"
+COMPILER = "core", "syntax", "sema", "mir", "interp", "codegen", "runtime", "std", "extensions", "tools", "docs"
 KINDS = {".py", ".klo", ".c", ".cpp", ".md"}
 
 

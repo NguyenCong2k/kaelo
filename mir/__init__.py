@@ -3,13 +3,13 @@ from mir.ir import (
     Block, Branch, Call, Cast, Compare, Const, Copy, Jump, Local, MirError, MirFunction,
     MirProgram, MirUnsupported, MirVerifyError, Return, SCALAR_TYPES, Unary, Unreachable, Binary,
 )
-from mir.interpret import MirTrap, run
+from mir.interpret import MirFuelExhausted, MirTrap, run
 from mir.lower import lower_function, lower_program
 from mir.verify import verify_function, verify_program
 
 __all__ = [
     "Binary", "Block", "Branch", "Call", "Cast", "Compare", "Const", "Copy", "Jump", "Local",
-    "MirError", "MirFunction", "MirProgram", "MirTrap", "MirUnsupported", "MirVerifyError",
+    "MirError", "MirFuelExhausted", "MirFunction", "MirProgram", "MirTrap", "MirUnsupported", "MirVerifyError",
     "Return", "SCALAR_TYPES", "Unary", "Unreachable", "lower_function", "lower_program", "run",
     "verify_function", "verify_program",
 ]

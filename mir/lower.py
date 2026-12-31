@@ -16,6 +16,7 @@ from core.tree import (
     ContinueStmt, ExprStmt, ForStmt, IfExpr, IfStmt, Implies, InOutArg, LetStmt, Lit, RangeExpr,
     ReturnStmt, Unary, Var, WhileStmt,
 )
+from sema.common import int_range
 from mir.ir import (
     Binary as MirBinary, Block, Branch, Call as MirCall, Cast as MirCast, Compare as MirCompare,
     Const, Copy, Jump, Local, MirFunction, MirProgram, MirUnsupported, Return, SCALAR_TYPES,
@@ -154,11 +155,13 @@ class _Builder:
             typ = self._local_type(local)
             if typ not in INT_TYPES or s.op not in BINARY_OPS:
                 raise MirUnsupported(f"compound assignment {s.op!r} on {typ}", self.name, s)
+            old = self._temp(typ, "_compound_old")
+            self._emit(Copy(old, local))
             rhs = self.lower_expr(s.value)
             if rhs is None or self._local_type(rhs) != typ:
                 raise MirUnsupported("compound assignment operand type mismatch", self.name, s)
             dst = self._temp(typ, "_compound")
-            self._emit(MirBinary(dst, s.op, local, rhs, typ))
+            self._emit(MirBinary(dst, s.op, old, rhs, typ))
             self._emit(Copy(local, dst))
             return
         if isinstance(s, ExprStmt):
@@ -334,6 +337,14 @@ class _Builder:
             return dst
 
         if isinstance(e, Unary):
+            if e.op == "-" and isinstance(e.operand, Lit) and typ in INT_TYPES \
+                    and type(e.operand.value) is int and not e.operand.char:
+                target = -e.operand.value
+                lo, hi = int_range(typ)
+                if lo <= target <= hi:
+                    dst = self._temp(typ, "_neg_lit")
+                    self._emit(Const(dst, target, typ))
+                    return dst
             operand = self.lower_expr(e.operand)
             if operand is None or self._local_type(operand) != typ:
                 raise MirUnsupported("unary operand type mismatch", self.name, e)
