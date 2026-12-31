@@ -204,7 +204,7 @@ Useful conventions on `ExtensionContext`:
 - **Attributes have one authority.** Extensions register names, validators, and semantic flags into `AttributePolicy`; sema validates through that policy and never hardcodes `@test` or `@gpu`.
 - **Builtin operations have one dispatch contract.** `core/ops.py::BUILTIN_OPS` lists every kind emitted by sema (`assert_builtin_kinds`). `interp/builtins.py::INTERP_BUILTIN_OPS` and `codegen/builtins.py::CODEGEN_BUILTIN_OPS` must match that set exactly (import-time guard, `KeyError` never a silent fallback); `INTERP_OPS`/`CODEGEN_OPS` remain the narrower 33-entry stdlib table derived from `APIS`.
 - **Proof phases are explicit and restorable.** `tools/proof/phase.py::WalkPhase`/`FloatFacts` plus `phase_scope(...)` replace hidden walker attributes; pointwise targets are typed (`Pointwise1D/Strided/2D`), reduction targets are `ReductionTarget`, and phase fields restore on every exit.
-- **MIR is a verified parallel path, not a third truth yet.** `mir/ir.py` defines immutable typed locals and basic blocks; `mir/lower.py` strictly lowers the pure integer/boolean scalar core and refuses everything else via `MirUnsupported`; `mir/verify.py` checks block/terminator/local/type/call invariants at lowering; `mir/interpret.py` executes the CFG and is differential-tested against the AST interpreter (`tests/test_mir.py`). Production prover/codegen still read the typed AST until MIR coverage and differential evidence cover them.
+- **MIR is a verified parallel path, not a third truth yet.** `mir/ir.py` defines immutable typed locals and basic blocks; `mir/lower.py` strictly lowers the pure integer/boolean scalar core and refuses everything else via `MirUnsupported`; `mir/verify.py` checks block/terminator/local/type/call invariants at lowering; `mir/interpret.py` executes the CFG and is differential-tested against the AST interpreter (`tests/test_mir.py`) and native debug/release builds (`tests/test_mir_parity.py`). Production prover/codegen still read the typed AST until MIR coverage and differential evidence cover them.
 - **Cache has one policy.** `core/cache_policy.py` owns `.kaelo-cache/` paths, PID leases, atomic writes, and sweeps.
 - **Layers are one-way.** `core <- syntax <- sema <- {interp, codegen} <- extensions/tools`; top-level imports form a DAG and no lower layer imports a higher one (`test_architecture.py`).
 
@@ -218,6 +218,7 @@ Useful conventions on `ExtensionContext`:
 - `tests/test_architecture.py`: who may import whom.
 - `tests/local.py`: focused local test runner by touched area (`python -B tests/local.py --changed`, area names, `--list`); full `run_tests.py` stays the merge gate.
 - `tests/test_mir.py`: MIR verifier invariants and AST <-> MIR differential execution (integers, bools, control flow, calls, traps).
+- `tests/test_mir_parity.py`: three-way AST interpreter -> MIR interpreter -> native debug/release semantic conformance harness and verifier instruction/type matrix.
 - `tests/test_mcp.py`, `tests/test_lsp.py`: what an AI and an editor ask, and what they hear.
 - `tests/test_guides.py`: every piece of code in the guides.
 - `tests/test_broken_text.py`: a program broken at random gives an error, and never breaks the compiler.

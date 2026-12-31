@@ -33,8 +33,8 @@ AREAS = {
         "tests": ("test_architecture",),
     },
     "mir": {
-        "paths": ("mir/", "tests/test_mir.py"),
-        "tests": ("test_mir", "test_architecture.Architecture.test_layers"),
+        "paths": ("mir/", "tests/test_mir.py", "tests/test_mir_parity.py"),
+        "tests": ("test_mir", "test_mir_parity", "test_architecture.Architecture.test_layers"),
     },
     "builtins": {
         "paths": ("core/ops.py", "codegen/builtins.py", "codegen/library.py", "interp/builtins.py",
@@ -60,11 +60,11 @@ AREAS = {
     },
     "interp": {
         "paths": ("interp/", "tests/test_same_everywhere.py", "tests/test_order.py"),
-        "tests": ("test_same_everywhere", "test_order"),
+        "tests": ("test_same_everywhere", "test_order", "test_mir_parity"),
     },
     "codegen": {
         "paths": ("codegen/",),
-        "tests": ("test_same_everywhere", "test_stdlib_parity"),
+        "tests": ("test_same_everywhere", "test_stdlib_parity", "test_mir_parity"),
         "cases": ("everyday", "fixed_lists"),
     },
     "gpu": {
