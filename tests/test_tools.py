@@ -2332,6 +2332,46 @@ fn main() {{ let t = 3
                 if path.name != "types.py" or stage != "core":
                     self.assertEqual([x.string[x.start() - 20:x.end() + 20] for x in cuts.finditer(path.read_text(encoding="utf-8"))], [], path.name)
 
+    def test_require_runtime_error_and_legacy_cert_and_fast_trace(self):
+        # 1. Runtime error inside a callee's require (direct and indirect) must fail check from main
+        direct = self.write("div_req.klo", "fn need(n: int) -> int require 12 / n > 0 { n }\nfn main() { print(need(0)) }\n")
+        dres = self.json("check", direct, ok=False)
+        self.assertTrue(dres["broken"])
+        indirect = self.write("div_ind.klo", "fn need(n: int) -> int require 12 / n > 0 { n }\nfn apply(f: fn(int) -> int) -> int { f(0) }\nfn main() { print(apply(need)) }\n")
+        ires = self.json("check", indirect, ok=False)
+        self.assertTrue(ires["broken"])
+        # Parameterized caller without main must not be elevated to a certain error
+        param = self.write("div_param.klo", "fn need(n: int) -> int require 12 / n > 0 { n }\npub fn wrap(x: int) -> int { need(x) }\n")
+        pres = self.json("check", param, ok=True)
+        self.assertFalse(pres["broken"])
+
+        # 2. Legacy format-2 certificate without `reason` still verifies cleanly, while real mismatches fail
+        vac = self.write("vac_cert.klo", "pub fn impossible(x: int) -> int\n  require x > 0 and x < 0\n  ensure result == 999\n{ 0 }\n")
+        dll, _ = self.build(vac, "vac_cert.dll", "--cert")
+        note = Path(str(dll) + ".cert.json")
+        data = json.loads(note.read_text(encoding="utf-8"))
+        for fn in data["functions"]:
+            for p in fn["ensure"]:
+                p.pop("reason", None)
+        note.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        res = self.json("cert", dll, ok=True)
+        self.assertEqual(res["differs"], [])
+        data["functions"][0]["ensure"][0]["proven"] = False
+        note.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        bad = self.json("cert", dll, ok=False)
+        self.assertIn("functions", bad["differs"])
+
+        # 3. Trace eviction past 50k events is O(1) per step and preserves causal result steps
+        long_src = self.write("long_evict.klo", "fn deep(n: int) -> int {\n  var s = 0\n  for i in 0..n { s = s + 1 }\n  let out = n + 1\n  out\n}\n")
+        t0 = time.perf_counter()
+        tr = self.json("trace", long_src, "--fn", "deep", "--args", "26000", "--slice", "result", ok=True)
+        elapsed = time.perf_counter() - t0
+        self.assertTrue(tr["slice"]["truncated"])
+        self.assertGreater(tr["slice"]["evicted"], 0)
+        self.assertEqual(tr["result"], 26001)
+        self.assertEqual([s["event"] for s in tr["steps"]], ["call", "set", "return"])
+        self.assertLess(elapsed, 15.0)
+
     def test_drop_in_extension(self):
         """A folder dropped into extensions/ declares its own attribute, build flag, IR hook and cert option without changing the core."""
         core = self.tmp / "core"

@@ -75,6 +75,30 @@ class Architecture(unittest.TestCase):
                 if top and module != "__future__":
                     self.assertFalse(set(names) - used, f"{file.relative_to(ROOT)}:{line}: nobody uses this")
 
+    def test_tools_has_no_import_cycles(self):
+        """`tools/` forms an acyclic import graph, including function-local imports."""
+        tool_mods = {f"tools.{f.stem}" for f in sources("tools") if f.name != "__init__.py"}
+        graph = {m: set() for m in tool_mods}
+        for file in sources("tools"):
+            if file.name == "__init__.py":
+                continue
+            src = f"tools.{file.stem}"
+            for _, module, names, _ in imports(ast.parse(file.read_text(encoding="utf-8"))):
+                for target in (module, *(f"{module}.{n}" for n in names)):
+                    if target in tool_mods and target != src:
+                        graph[src].add(target)
+        def reach(start):
+            seen, stack = set(), [start]
+            while stack:
+                cur = stack.pop()
+                if cur not in seen:
+                    seen.add(cur)
+                    stack.extend(graph[cur] - seen)
+            return seen
+        cl = {m: reach(m) for m in tool_mods}
+        cycles = sorted({tuple(sorted(d for d in vs if m in cl[d])) for m, vs in cl.items() if len([d for d in vs if m in cl[d]]) > 1})
+        self.assertEqual(cycles, [], f"import cycle in tools/: {cycles}")
+
     def test_the_map_is_complete(self):
         text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         there = {f.name for f in ROOT.rglob("*") if f.is_file() and ".kaelo-cache" not in f.parts and ".git" not in f.parts}

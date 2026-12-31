@@ -14,7 +14,8 @@ from core.types import args_of, is_a, list_elem
 from interp.machine import Interpreter
 from sema.common import int_range
 from syntax.display import readable
-from tools import autotest, build, tests
+from tools import autotest, tests
+from tools.compile import compile_program
 from tools.front import Front
 from tools.project import child_env
 from tools.report import Refused, print_json, refuse
@@ -34,8 +35,8 @@ def run(ns) -> int:
         return int(interpreted(lambda: vm.call_function("main", [])) or 0)
     with tempfile.TemporaryDirectory(prefix="kaelo-run-", ignore_cleanup_errors=True) as tmp:
         exe = Path(tmp) / "main.exe"
-        build.compile_program(checked, exe, "exe", target=tests.host(), profile="debug", quick=True,
-                              link=(ns.search_dirs, ns.libs, ns.link_files))
+        compile_program(checked, exe, "exe", target=tests.host(), profile="debug", quick=True,
+                        link=(ns.search_dirs, ns.libs, ns.link_files))
         return child.run([exe, *ns.program_args], env=child_env(front.project, ns.search_dirs)).returncode
 
 

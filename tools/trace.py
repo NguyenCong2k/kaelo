@@ -141,8 +141,8 @@ class _Trace(Interpreter):
         # Dynamic backward slicing state (active only when --slice is requested)
         self._frame_ids = count(1)
         self.records: OrderedDict[int, dict] = OrderedDict()
-        self.deps: OrderedDict[int, set[int]] = OrderedDict()
-        self.pinned: set[int] = set()
+        self.pinned: dict[int, dict] = {}
+        self.deps: dict[int, set[int]] = {}
         self.evicted = 0
         self.frame_defs: dict[int, dict[int, int]] = {}
         self.obj_defs: dict[int, int] = {}
@@ -190,16 +190,14 @@ class _Trace(Interpreter):
             self.obj_defs[id(val)] = seq
 
     def _store_slice_event(self, seq: int, step: dict, dep_seqs, *, pin: bool = False) -> None:
-        if len(self.records) >= SLICE_CAP:
-            for old_seq in list(self.records.keys()):
-                if old_seq not in self.pinned:
-                    del self.records[old_seq]
-                    self.deps.pop(old_seq, None)
-                    self.evicted += 1
-                    break
-        self.records[seq] = step
         if pin:
-            self.pinned.add(seq)
+            self.pinned[seq] = step
+        else:
+            if len(self.records) + len(self.pinned) >= SLICE_CAP and self.records:
+                old_seq, _ = self.records.popitem(last=False)
+                self.deps.pop(old_seq, None)
+                self.evicted += 1
+            self.records[seq] = step
         if dep_seqs:
             self.deps[seq] = set(dep_seqs) - {seq}
 
@@ -537,8 +535,8 @@ class _Trace(Interpreter):
             for parent in self.deps.get(cur, ()):
                 if parent not in reachable:
                     stack.append(parent)
-        missing = sum(1 for s in reachable if s not in self.records)
-        ordered = [self.records[s] for s in sorted(reachable) if s in self.records]
+        missing = sum(1 for s in reachable if s not in self.records and s not in self.pinned)
+        ordered = [rec for s in sorted(reachable) if (rec := self.records.get(s) or self.pinned.get(s)) is not None]
         if len(ordered) > self.limit:
             ordered = ordered[-self.limit:]
         # Enforce the 30KB room budget, keeping the most recent causal steps
@@ -553,7 +551,7 @@ class _Trace(Interpreter):
         kept.reverse()
         meta = {
             "target": target, "kept": len(kept), "causal": len(reachable),
-            "recorded": len(self.records), "truncated": bool(self.evicted or missing),
+            "recorded": len(self.records) + len(self.pinned), "truncated": bool(self.evicted or missing),
             "evicted": self.evicted, "missing": missing,
         }
         return kept, meta

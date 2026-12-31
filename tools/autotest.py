@@ -66,7 +66,7 @@ class _Machine(Interpreter):
         super().__init__(typed)
         self.steps, self.depth, self.end, self.most = 0, 0, end, most
         self.may_reach_out = may_reach_out
-        self.clause = None   # (function, "require" or "ensure", its text, how deep the call is)
+        self.clause = None   # (function, "require" or "ensure", its text, how deep the call is, clause node_id)
         self.call_site = None  # innermost caller and call node that broke a `require`
 
     def reach_out(self, what):
@@ -76,7 +76,7 @@ class _Machine(Interpreter):
     def _holds(self, kind, clauses, texts, tf, env):
         outer = self.clause
         for clause, text in zip(clauses, texts):
-            self.clause = tf.ast.name, kind, text, self.depth
+            self.clause = tf.ast.name, kind, text, self.depth, clause.node_id
             super()._holds(kind, (clause,), (text,), tf, env)
         self.clause = outer
 
@@ -87,6 +87,10 @@ class _Machine(Interpreter):
             if found.kind == "require" and self.call_site is None:
                 self.call_site = tf.call_site(e, name, found.diagnostic.node_id)
             raise
+        except KaeloDiagnosticError:
+            if self.clause and self.clause[1] == "require" and self.clause[3] == self.depth + 1 and self.call_site is None:
+                self.call_site = tf.call_site(e, name, self.clause[4])
+            raise
 
     def eval_expr(self, e, tf, env):
         fpc = tf.fn_ptr_calls.get(e.node_id)
@@ -95,6 +99,10 @@ class _Machine(Interpreter):
                 return super().eval_expr(e, tf, env)
             except ContractViolation as found:
                 if found.kind == "require" and self.call_site is None:
+                    self.call_site = tf.call_site(e, "*", 0)
+                raise
+            except KaeloDiagnosticError:
+                if self.clause and self.clause[1] == "require" and self.clause[3] == self.depth + 1 and self.call_site is None:
                     self.call_site = tf.call_site(e, "*", 0)
                 raise
         return super().eval_expr(e, tf, env)
@@ -487,13 +495,13 @@ class AutoTest:
                 if held is None and len(steps) > 1:
                     held = result
         except ContractViolation as found:
-            fn, kind, text, depth = vm.clause
+            fn, kind, text, depth, req_id = vm.clause
             if kind == "require" and depth == 1:
                 if steps[0][0] != "main":
                     self.refused += 1
                     return None  # the caller is this test
                 tf_main = self.typed.functions["main"]
-                site = next((tf_main.call_site(c, "main", c.node_id) for c, t in zip(tf_main.ast.requires, tf_main.requires) if t == text), None)
+                site = next((tf_main.call_site(c, "main", c.node_id) for c in tf_main.ast.requires if c.node_id == req_id), None)
                 says, why = f"{kind} {text}", f" ({found.why})" if found.why else ""
                 return self.bad(found, f"'{says}' does not hold{why}", True, f"main: {says}", site)
             says, why = f"{kind} {text}", f" ({found.why})" if found.why else ""
@@ -517,16 +525,17 @@ class AutoTest:
             if "expected" in text and "got" in text:
                 return None  # a value this module cannot make
             if vm.clause:
-                fn, kind, says, depth = vm.clause
+                fn, kind, says, depth, req_id = vm.clause
                 if kind == "require" and depth == 1:
                     if steps[0][0] != "main":
                         self.refused += 1
                         return None
                     tf_main = self.typed.functions["main"]
-                    site = next((tf_main.call_site(c, "main", c.node_id) for c, t in zip(tf_main.ast.requires, tf_main.requires) if t == says), None)
+                    site = next((tf_main.call_site(c, "main", c.node_id) for c in tf_main.ast.requires if c.node_id == req_id), None)
                     return self.bad(found, f"'{kind} {says}' stops the program itself: {text.removeprefix('panic: ')}", True, f"main: {kind} {says}", site)
                 return self.bad(found, f"'{kind} {says}' stops the program itself: {text.removeprefix('panic: ')}", kind == "ensure",
-                                f"{kind} {says}" if depth == 1 else f"{fn}: {kind} {says}")
+                                f"{kind} {says}" if depth == 1 else f"{fn}: {kind} {says}",
+                                vm.call_site if kind == "require" else None)
             return self.bad(found, text.removeprefix("panic: "), False)
         finally:
             self.spent += vm.steps

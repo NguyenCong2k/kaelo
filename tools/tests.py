@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import fnmatch
-import functools
 import json
 import os
 import platform
@@ -17,7 +16,8 @@ from core.clang import cache_dir, digest, keep
 from core.diagnostics import ErrorCode
 from core.layout import host_target
 from sema.facts.effects import effects
-from tools import autotest, build
+from tools import autotest
+from tools.compile import compile_program, compiler
 from tools.front import Front
 from tools.project import child_env
 from tools.refute import hints
@@ -68,8 +68,8 @@ def run_written(checked, tests, profile, seed, once, options) -> list[dict]:
     with tempfile.TemporaryDirectory(prefix="kaelo-test-", ignore_cleanup_errors=True) as tmp:
         exe = Path(tmp) / "tests.exe"
         project = checked.front.project
-        build.compile_program(checked, exe, "exe", target=host(), cpu=project.build_cpu if project else None, profile=profile,
-                              quick=profile == "debug", test_runner=True, **options)
+        compile_program(checked, exe, "exe", target=host(), cpu=project.build_cpu if project else None, profile=profile,
+                        quick=profile == "debug", test_runner=True, **options)
         environment = child_env(project, options["link"][0])
 
         def run(some):
@@ -121,15 +121,6 @@ def reason_of(said: str) -> str:
 
 # ---- what is known from the last time ----
 OUTSIDE = {"fs", "env", "proc", "ffi", "clock"}  # a test that uses one of these may end differently although nothing in the program has changed
-
-
-@functools.cache
-def compiler() -> str:
-    """This compiler, this Python and this clang: a test may end differently with another one."""
-    root = Path(__file__).resolve().parents[1]
-    made_of = sorted(f for part in ("core", "syntax", "sema", "interp", "codegen", "runtime", "std", "extensions", "tools") for f in (root / part).rglob("*")
-                     if f.suffix in (".py", ".c", ".cpp", ".klo"))
-    return digest(sys.version, *((f.name, sha256(f.read_bytes()).hexdigest()) for f in made_of))
 
 
 def _contents(file) -> str:

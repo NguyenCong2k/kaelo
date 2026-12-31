@@ -59,13 +59,21 @@ def run_with_peak_mb(exe: Path) -> tuple[list[str], float]:
         ok = ctypes.WinDLL("psapi").GetProcessMemoryInfo(ctypes.c_void_p(int(proc._handle)), ctypes.byref(pmc), pmc.cb)
         peak_mb = pmc.PeakWorkingSetSize / (1024 * 1024) if ok else 0.0
         return out.split(), peak_mb
+    if hasattr(os, "wait4"):
+        with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+            proc = subprocess.Popen([str(exe)], stdout=out_f, stderr=err_f)
+            _, status, ru = os.wait4(proc.pid, 0)
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            out_f.seek(0)
+            err_f.seek(0)
+            out = out_f.read().decode("utf-8", "replace")
+            err = err_f.read().decode("utf-8", "replace")
+        if proc.returncode != 0:
+            raise subprocess.CalledProcessError(proc.returncode, [str(exe)], out, err)
+        peak_mb = ru.ru_maxrss / (1024 * 1024) if sys.platform == "darwin" else ru.ru_maxrss / 1024.0
+        return out.split(), peak_mb
     done = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-    peak_mb = 0.0
-    if os.name != "nt":
-        import resource
-        rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-        peak_mb = rss / (1024 * 1024) if sys.platform == "darwin" else rss / 1024.0
-    return done.stdout.split(), peak_mb
+    return done.stdout.split(), 0.0
 
 
 def p95(samples: list[float]) -> float:

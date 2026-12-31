@@ -1,9 +1,4 @@
-"""kaelo build --cert, and kaelo cert: what a built file promises, and whether that is so.
-
-The note next to a library says what it uses (files, other programs, C), what is proven of it, and from which source and how
-it was made. Nobody has to believe the note: the same source always gives the same bytes, so `kaelo cert` builds the library
-again and compares. Without the source it can only say whether this is the file that the note is about.
-"""
+"""kaelo cert: verify what a built file promises against its `.cert.json` note and source."""
 from __future__ import annotations
 
 import contextlib
@@ -14,96 +9,15 @@ import tempfile
 from hashlib import sha256
 from pathlib import Path
 
-from core.clang import clang, digest
 from core.diagnostics import ErrorCode
-from core.tree import UnsafeStmt, walk
-from extensions.registry import build_default_registry
-from sema.facts.effects import effects
-from sema.names.prelude import UNIT
-from syntax.c_header import Header
-from tools.prove import Prover
+from tools.build import build
+from tools.cert_note import FILES, FOLDERS, note_of, says_how
+from tools.cli import parser
 from tools.report import print_json, refuse
-from tools.tests import compiler
-
-# the options that decide what is in the file
-SAYS_HOW = ("target", "cpu", "emit", "fast", "keep_ensure", "keep_contracts", "bindgen", "debug_traps", "no_heap_stats", "unchecked_entry",
-            "enable_exts", "disable_exts", "libs")
-FILES, FOLDERS = ("link_files",), ("include_dirs", "search_dirs")
-
-
-def says_how(registry=None) -> tuple[str, ...]:
-    return SAYS_HOW + (registry or build_default_registry()).cert_options()
-
-
-def note_of(out: Path) -> Path:
-    return out.with_name(out.name + ".cert.json")
-
-
-def headers(units, folders, target) -> list[str]:
-    """The C headers that these files import, with all that those include. Not what belongs to the system: that is another one on each machine."""
-    asked = [(Path(u.path).parent / b.path, Path(b.target_path)) for u in units for b in u.imports if b.path.endswith(".h")]
-    own = [*(there.parent for beside, there in asked if beside.is_file()), *(Path(f).resolve() for f in folders)]
-    found = dict.fromkeys(there for _, there in asked)
-    return [f for there in found for f in (str(there), *Header(str(there), there.parent, folders, target).table["files"]) if any(Path(f).resolve().is_relative_to(d) for d in own)]
-
-
-def sources(checked, ns) -> list[str]:
-    """Every file of the user that this program is made from."""
-    units = [u for u in checked.typed.namespace.units if u.unit_id != UNIT and Path(u.path).is_file()]
-    own, project = [u for u in units if not u.path.endswith(".h")], checked.front.project
-    files = [*(u.path for u in own), *headers(own, checked.front.include_dirs, ns.target), *ns.link_files, *(project.files if project else ()), *([project.toml_path] if project else ()),
-             *(c for u in units if u.path.endswith(".h") and (c := Path(u.path).with_suffix(".c")).is_file())]
-    return list(dict.fromkeys(map(str, files)))
-
-
-def written(program) -> tuple:
-    """Everything that stands in a file, with the functions and methods that have type parameters."""
-    generics = program.generics
-    return (program, *generics.declared.values(), *(m for impl in generics.methods.values() for m in impl.methods)) if generics else (program,)
-
-
-def certificate(checked, ns, out: Path, made: dict) -> dict:
-    """What there is to say about `out`, which was just built: of what the file itself offers, and of whatever others can call in the library."""
-    typed, found, prover, here = checked.typed, effects(checked.typed), Prover(checked.typed), out.resolve().parent
-
-    def place(path):
-        """Seen from where the note lies, so that it does not say where on this machine."""
-        try:
-            return Path(os.path.relpath(Path(path).resolve(), here)).as_posix()
-        except ValueError:  # another drive
-            refuse(f"'{path}' lies on another drive than '{out}'", "build it on the same one: the note says where the source is, seen from there")
-    functions = []
-    own = dict(checked.own_functions())
-    for name, tf in {**own, **typed.functions}.items():
-        if any(a.name == "export_c" for a in tf.ast.attributes) or name in own and (tf.is_pub or tf.ast.name == "main"):
-            promises, calls = prover.promises(name)
-            functions.append({"name": name, "signature": tf.signature_text, "uses": sorted(found[name]), "require": list(tf.requires),
-                              "ensure": [{"text": p.text, "proven": p.proven, "reason": p.reason or ("proven" if p.proven else "not_proven")} for p in promises],
-                              "not_shown": list(dict.fromkeys(p.text for p in calls if not p.proven))})
-    units = [u for u in typed.namespace.units if u.unit_id != UNIT and Path(u.path).is_file() and not u.path.endswith(".h")]
-    project = checked.front.project
-    how = {name: value for name in says_how(checked.front.registry) if (value := getattr(ns, name, None)) not in (None, False, [])}
-    how |= checked.front.registry.cert_how(ns, checked.context, made, checked.active)
-    how |= {name: [place(x) for x in getattr(ns, name)] for name in FILES + FOLDERS if getattr(ns, name)}
-    return {
-        "format": 2, "file": out.name, "sha256": sha256(out.read_bytes()).hexdigest(),
-        "uses": sorted(set().union(*(f["uses"] for f in functions))),
-        "unsafe": sorted(f"{place(u.path)}:{x.span.line}" for u in units for x in walk(written(u.program)) if getattr(x, "unsafe", isinstance(x, UnsafeStmt))),
-        "functions": functions,
-        "built": {"from": place(checked.front.path if not checked.front.is_project else project.toml_path), "how": how, "compiler": compiler(), "clang": digest(Path(clang()).read_bytes())},
-        "sources": {place(f): sha256(Path(f).read_bytes()).hexdigest() for f in sources(checked, ns)},
-    }
-
-
-def write(checked, ns, out: Path, made: dict) -> Path:
-    note = note_of(out)
-    note.write_text(json.dumps(certificate(checked, ns, out, made), indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    return note
 
 
 def options(how: dict) -> list[str]:
     """The words of a command line for what a note says. It goes through the parser again: a note may come from anybody."""
-    from tools.cli import parser
     known = {x.dest: x for x in parser()._subparsers._group_actions[0].choices["build"]._actions}
     out = []
     for name, value in how.items():
@@ -117,8 +31,6 @@ def options(how: dict) -> list[str]:
 
 def again(says: dict, note: Path) -> dict:
     """Builds it once more, and says what there is to say about that."""
-    from tools.build import build
-    from tools.cli import parser
     here, how = note.resolve().parent, {name: value for name, value in says["built"]["how"].items() if name in says_how() + FILES + FOLDERS}
     how |= {name: [str(here / x) for x in how[name]] for name in FILES + FOLDERS if name in how}
     source = here / says["built"]["from"]
@@ -134,6 +46,17 @@ def again(says: dict, note: Path) -> dict:
     now["sources"] = {moved(f): is_now for f, is_now in now["sources"].items()}
     now["unsafe"] = sorted(f"{moved(x.rpartition(':')[0])}:{x.rpartition(':')[2]}" for x in now["unsafe"])
     return now
+
+
+def _comparable_functions(now_fns: list[dict], old_fns: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Normalize legacy format-2 notes that omitted `reason` on `ensure` entries."""
+    ensures = [p for f in old_fns for p in f.get("ensure", ())]
+    if not ensures or any("reason" in p for p in ensures):
+        return now_fns, old_fns
+
+    def strip(fns):
+        return [{**f, "ensure": [{k: v for k, v in p.items() if k != "reason"} for p in f.get("ensure", ())]} for f in fns]
+    return strip(now_fns), strip(old_fns)
 
 
 def cert(ns) -> int:
@@ -159,7 +82,9 @@ def cert(ns) -> int:
     differs = []
     if not missing and not changed:
         now = again(says, note)
-        differs = [key for key in ("uses", "functions", "unsafe", "sources") if now[key] != says[key]]
+        now_fns, says_fns = _comparable_functions(now["functions"], says["functions"])
+        now_cmp, says_cmp = {**now, "functions": now_fns}, {**says, "functions": says_fns}
+        differs = [key for key in ("uses", "functions", "unsafe", "sources") if now_cmp[key] != says_cmp[key]]
         other = any(now["built"][x] != says["built"][x] for x in ("compiler", "clang"))
         if now["sha256"] != says["sha256"]:
             differs.append("compiler" if other and not differs else "sha256")

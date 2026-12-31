@@ -330,6 +330,36 @@ fn main() {
             prelude._program.cache_clear()
             self.assertEqual(want, self.folder.says(True)[0])
 
+    def test_indirect_fn_ref_require_cache_parity(self):
+        """Warm cache matches cold check when a function with `require` becomes referenced for an indirect call."""
+        good = """fn need(n: int) -> int require n > 0 { n }
+fn good(n: int) -> int { n }
+fn apply(f: fn(int) -> int) -> int { f(0) }
+fn main() { print(apply(good)) }
+"""
+        self.folder.texts["main"] = good
+        self.folder.write()
+        self.same("initial indirect good")
+        self.folder.write("main", good.replace("apply(good)", "apply(need)"))
+        warm, _, _ = self.folder.says(True)
+        cold, _, _ = self.folder.says(False)
+        self.assertEqual(warm, cold)
+        self.assertIn('"broken": true', warm)
+        # Second warm run must still fail identically
+        warm2, _, _ = self.folder.says(True)
+        self.assertEqual(warm2, cold)
+        # Reverse case: cached helper holds fn_ref to `need`, while `apply` changes
+        rev = """fn need(n: int) -> int require n > 0 { n }
+fn passer() -> fn(int) -> int { need }
+fn apply(f: fn(int) -> int) -> int { f(1) }
+fn main() { print(apply(passer())) }
+"""
+        self.folder.texts["main"] = rev
+        self.folder.write()
+        self.same("reverse initial")
+        self.folder.write("main", rev.replace("f(1)", "f(0)"))
+        self.same("reverse broken")
+
     def test_old_things_go_away(self):
         old, new = self.folder.path / "a.obj", self.folder.path / "b.obj"
         for f, age in ((old, start.KEPT + 60), (new, start.KEPT - 60)):

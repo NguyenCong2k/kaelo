@@ -46,6 +46,8 @@ class Acts(NamedTuple):
     # asked, as `check` only tells about the promises of the file itself and of what that counts on
     calls: tuple | None
     relied: tuple  # whatever the proofs look at: (names, digest of the texts)
+    fn_refs: tuple  # referenced functions taken as values: (canonical, params, ret)
+    indirect_sigs: tuple  # indirect call signatures: (params, ret)
 
 
 def _code(text: str) -> list:
@@ -143,7 +145,10 @@ class Memory:
     def before(self, name) -> Acts | None:
         """What the function did the last time, if nothing changed since."""
         key, *acts = self.known.get(name, (None,))
-        return Acts(*acts) if key is not None and key == self.keys.get(name) and acts[-1] == self._relied(acts[-1][0]) else None
+        if key is None or key != self.keys.get(name) or len(acts) != len(Acts._fields):
+            return None
+        loaded = Acts(*acts)
+        return loaded if loaded.relied == self._relied(loaded.relied[0]) else None
 
     def _relied(self, names) -> tuple:
         return tuple(sorted(names)), digest([self.texts.get(name) for name in sorted(names)])
@@ -171,11 +176,16 @@ class Memory:
             if tf.before:
                 known[name] = key, *tf.before
                 continue
-            uses, touches, runs, todo, met = set(), set(), set(), [name], set()
+            uses, touches, runs, fn_refs, indirect_sigs, todo, met = set(), set(), set(), set(), set(), [name], set()
             while todo:  # with the instances that it calls: next time they may not be there
                 f = typed.functions[todo.pop()]
                 uses |= _uses(f)
                 touches |= _touches(f)
+                for info in f.fn_ptr_calls.values():
+                    if info.get("kind") == "fn_ref":
+                        fn_refs.add((info["canonical"], tuple(info["params"]), info["ret"]))
+                    elif info.get("kind") == "indirect":
+                        indirect_sigs.add((tuple(info["params"]), info["ret"]))
                 for other in (calls(f) | _ended(f, typed)) - met:
                     met.add(other)
                     if other in self.plain:
@@ -188,7 +198,8 @@ class Memory:
             if promises and not all(p.proven for part in promises for p in part):  # in a file that the program imports
                 continue
             promises = [tuple((p.line - tf.ast.span.line, p.text) for p in part) for part in promises] if promises else (None, None)
-            known[name] = key, *(tuple(sorted(x)) for x in (uses, touches, runs)), *promises, self._relied(relied(name))
+            known[name] = (key, *(tuple(sorted(x)) for x in (uses, touches, runs)), *promises,
+                           self._relied(relied(name)), tuple(sorted(fn_refs)), tuple(sorted(indirect_sigs)))
         modes = self._modes(typed) if known else {}
         if (known, modes) != (self.known, self.modes):
             save(self.file, self.made_from, marshal.dumps((known, modes)))

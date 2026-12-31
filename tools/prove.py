@@ -147,6 +147,12 @@ class Prover:
         if self._indirect_req_sigs is None:
             sigs = set()
             for tf in self.typed.functions.values():
+                if tf.before:
+                    for canonical, params, ret in tf.before.fn_refs:
+                        target = self.typed.functions.get(canonical)
+                        if target and target.requires and not of_library(target.ast.span):
+                            sigs.add((params, ret))
+                    continue
                 for info in tf.fn_ptr_calls.values():
                     if info.get("kind") == "fn_ref":
                         target = self.typed.functions.get(info["canonical"])
@@ -177,7 +183,7 @@ class Prover:
         """(each `ensure`, each `require` of a function it calls)"""
         tf = self.typed.functions[name]
         if tf.before:
-            if tf.before.ensures is None:  # nobody asked for them when its body was here
+            if tf.before.ensures is None or (tf.before.indirect_sigs and any(sig in self.indirect_require_sigs() for sig in tf.before.indirect_sigs)):
                 raise Bodiless(name)
             return tuple([Promise(tf.ast.span.line + down, text, True, "proven") for down, text in part] for part in (tf.before.ensures, tf.before.calls))
         if not self.has(name):
