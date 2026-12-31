@@ -195,6 +195,16 @@ Useful conventions on `ExtensionContext`:
 - **Bindings**: an `on_ir` hook that renames exported C symbols or wraps them in a session can set `ctx.metadata["abi_session"]` (see `tools/bindgen.py`).
 - **Release test parity**: during `kaelo test --parity`, `ctx.cli_args["test_parity"]` is `True` so an extension knows not to hide internal test symbols.
 
+## Enforced contracts
+
+- **Sema result is read-only input.** `TypedProgram` has no codegen-output or build-option fields; `core/codegen_result.py::CodegenResult` owns every mutable output (`glue`, `literals`, `constant_lists`, `symbol_uses`, `outlined`, `debug_info`, `card`, `runtime_object`), and every emitter receives it explicitly.
+- **Build options are frozen data.** `core/config.py::BuildConfig` is a frozen dataclass passed as a value, never flat fields on `TypedProgram`.
+- **Attributes have one authority.** Extensions register names, validators, and semantic flags into `AttributePolicy`; sema validates through that policy and never hardcodes `@test` or `@gpu`.
+- **Builtin operations have one dispatch contract.** `core/ops.py::BUILTIN_OPS` lists every kind emitted by sema (`assert_builtin_kinds`). `interp/builtins.py::INTERP_BUILTIN_OPS` and `codegen/builtins.py::CODEGEN_BUILTIN_OPS` must match that set exactly (import-time guard, `KeyError` never a silent fallback); `INTERP_OPS`/`CODEGEN_OPS` remain the narrower 33-entry stdlib table derived from `APIS`.
+- **Proof phases are explicit and restorable.** `tools/proof/phase.py::WalkPhase`/`FloatFacts` plus `phase_scope(...)` replace hidden walker attributes; pointwise targets are typed (`Pointwise1D/Strided/2D`), reduction targets are `ReductionTarget`, and phase fields restore on every exit.
+- **Cache has one policy.** `core/cache_policy.py` owns `.kaelo-cache/` paths, PID leases, atomic writes, and sweeps.
+- **Layers are one-way.** `core <- syntax <- sema <- {interp, codegen} <- extensions/tools`; top-level imports form a DAG and no lower layer imports a higher one (`test_architecture.py`).
+
 ## Tests
 
 - `tests/cases/*.txt`: small programs with a known result, or with a mistake that must be refused.
