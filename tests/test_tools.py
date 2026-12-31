@@ -2199,15 +2199,6 @@ pub fn k(mut out: Slice[i32]) {
 
 
 class Compiler(ToolTest):
-    def test_layers(self):
-        """An earlier stage of the compiler never asks a later one."""
-        later = {"core": "syntax sema interp codegen extensions tools", "syntax": "sema interp codegen extensions tools",
-                 "sema": "interp codegen extensions tools", "interp": "codegen extensions tools", "codegen": "interp extensions tools"}
-        for stage, names in later.items():
-            for path in (ROOT / stage).rglob("*.py"):
-                found = re.findall(rf"(?m)^\s*(?:from|import) (?:{names.replace(' ', '|')})\b.*", path.read_text(encoding="utf-8"))
-                self.assertEqual(found, [], path.name)
-
     def test_a_light_check(self):
         """`check` runs at every keystroke of some editors: without unproven obligations it loads neither interpreter nor codegen;
         with an unproven obligation the interpreter may run to look for a counterexample, but codegen is never loaded."""

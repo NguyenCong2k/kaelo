@@ -216,6 +216,7 @@ Useful conventions on `ExtensionContext`:
 - `tests/test_prove.py`: what can be proven, that nothing wrong is ever called proven, and that a call reported as wrong really goes wrong.
 - `tests/test_order.py`, `tests/test_same_everywhere.py`: random programs do the same however they run.
 - `tests/test_architecture.py`: who may import whom.
+- `tests/local.py`: focused local test runner by touched area (`python -B tests/local.py --changed`, area names, `--list`); full `run_tests.py` stays the merge gate.
 - `tests/test_mir.py`: MIR verifier invariants and AST <-> MIR differential execution (integers, bools, control flow, calls, traps).
 - `tests/test_mcp.py`, `tests/test_lsp.py`: what an AI and an editor ask, and what they hear.
 - `tests/test_guides.py`: every piece of code in the guides.

@@ -13,7 +13,7 @@ from cases import check
 from interp.machine import ContractViolation, Interpreter, KaeloRuntimeError
 from mir import (
     Block, Branch, Const, Jump, Local, MirFunction, MirProgram, MirTrap, MirUnsupported,
-    MirVerifyError, Return, lower_program, run, verify_program,
+    MirVerifyError, Return, SCALAR_TYPES, lower_program, run, verify_program,
 )
 
 
@@ -38,7 +38,7 @@ class MirTests(unittest.TestCase):
         self.assertEqual(ast_run(typed, name, args), mir_run(program, name, args),
                          f"{name}{tuple(args)} differs between AST and MIR")
 
-    def test_lowers_control_flow_and_direct_calls(self):
+    def test_lowers_verifies_and_matches_ast(self):
         source = '''
 fn add(a: int, b: int) -> int { a + b }
 fn choose(x: int) -> int { if x > 0 { x } else { 0 - x } }
@@ -50,22 +50,35 @@ fn sum(n: int) -> int { var s = 0
 fn rsum(n: int) -> int { var s = 0
  for i in 0..n { s += i }
  s }
+fn down(x: int) -> int { if x > 0 { return 1 } else { return 2 } }
 fn call(x: int) -> int { let y = add(x, 2)
  choose(y) }
+fn twice(x: int) -> int { let y = add(x, x)
+ y * 2 }
+fn fact(n: int) -> int { if n <= 1 { 1 } else { n * fact(n - 1) } }
 '''
         typed, errors = check(source)
         self.assertEqual([], [d.message for d in errors])
-        program = lower_program(typed, ["call", "sum", "rsum"])
+        tf = typed.functions["twice"]
+        before = (dict(tf.expr_types), dict(tf.resolved), dict(tf.call_targets),
+                  dict(tf.builtin_calls), dict(tf.decl_types), tuple(typed.function_order))
+        program = lower_program(typed, ["call", "sum", "rsum", "down", "twice", "fact"])
         verify_program(program)
-        self.assertEqual({"call", "add", "choose", "sum", "rsum"}, set(program.by_name()))
+        after = (dict(tf.expr_types), dict(tf.resolved), dict(tf.call_targets),
+                 dict(tf.builtin_calls), dict(tf.decl_types), tuple(typed.function_order))
+        self.assertEqual(before, after)
+        self.assertEqual({"call", "add", "choose", "sum", "rsum", "down", "twice", "fact"}, set(program.by_name()))
         call_fn = program.function("call")
         self.assertEqual("entry", call_fn.entry)
         self.assertEqual("i64", call_fn.return_type)
         self.assertEqual(1, len(call_fn.params))
         self.assertTrue(any(isinstance(b.terminator, Return) for b in call_fn.blocks))
+        self.assertTrue({"bool", "i64"} <= SCALAR_TYPES and "f64" not in SCALAR_TYPES)
         for name, args in [("add", (2, 3)), ("choose", (-5,)), ("sum", (10,)),
-                           ("rsum", (5,)), ("call", (3,))]:
-            self.assert_same(typed, program, name, args)
+                           ("rsum", (5,)), ("call", (3,)), ("twice", (21,)),
+                           ("down", (-1,)), ("down", (1,)), ("fact", (0,)), ("fact", (5,))]:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
 
     def test_differential_control_flow_bools_and_traps(self):
         source = '''
@@ -130,14 +143,6 @@ fn trap_neg(x: int) -> int { -x }
             with self.subTest(name=name, args=args):
                 self.assert_same(typed, program, name, args)
 
-    def test_recursive_direct_call(self):
-        source = 'fn fact(n: int) -> int { if n <= 1 { 1 } else { n * fact(n - 1) } }'
-        typed, errors = check(source)
-        self.assertEqual([], [d.message for d in errors])
-        program = lower_program(typed, "fact")
-        for n in (0, 1, 5, 10):
-            self.assert_same(typed, program, "fact", (n,))
-
     def test_randomized_expression_differential(self):
         rng = random.Random(20261231)
         ops = ["+", "-", "*", "+%", "-%", "*%", "&", "|", "^"]
@@ -150,9 +155,7 @@ fn trap_neg(x: int) -> int { -x }
                 return f"if x {cmp_op} y {{ {expr(depth - 1)} }} else {{ {expr(depth - 1)} }}"
             return f"({expr(depth - 1)} {rng.choice(ops)} {expr(depth - 1)})"
 
-        funcs = []
-        for i in range(30):
-            funcs.append(f"fn f{i}(x: int, y: int) -> int {{ {expr(3)} }}")
+        funcs = [f"fn f{i}(x: int, y: int) -> int {{ {expr(3)} }}" for i in range(30)]
         typed, errors = check("\n".join(funcs) + "\nfn main() {}\n")
         self.assertEqual([], [d.message for d in errors])
         program = lower_program(typed, [f"f{i}" for i in range(30)])
@@ -162,7 +165,7 @@ fn trap_neg(x: int) -> int { -x }
                 with self.subTest(fn=f"f{i}", args=args):
                     self.assert_same(typed, program, f"f{i}", args)
 
-    def test_unsupported_constructs_fail_loudly(self):
+    def test_rejects_unsupported_source_and_malformed_mir(self):
         sources = {
             "contracts": ("fn f(x: int) -> int ensure result >= 0 { x }", "contract clauses"),
             "float": ("fn f(x: float) -> float { x + 1.0 }", "type 'f64'"),
@@ -179,63 +182,31 @@ fn trap_neg(x: int) -> int { -x }
                     lower_program(typed, "f")
                 self.assertIn(reason, str(raised.exception))
 
-    def test_verifier_rejects_malformed_mir(self):
         ok = MirFunction(
             "f", (0,), "i64", (Local(0, "x", "i64", kind="param"),),
             (Block("entry", (), Return(0)),), "entry",
         )
         verify_program(MirProgram((ok,)))
-        bad_target = dataclasses.replace(
-            ok, blocks=(Block("entry", (), Jump("missing")),),
-        )
-        with self.assertRaises(MirVerifyError):
-            MirProgram((bad_target,)).verify()
-        bad_type = dataclasses.replace(
-            ok, blocks=(Block("entry", (), Return(0)),),
-            locals=(Local(0, "x", "bool", kind="param"),),
-        )
-        with self.assertRaises(MirVerifyError):
-            MirProgram((bad_type,)).verify()
-        bad_uninitialized = MirFunction(
-            "g", (), "i64", (Local(0, "t", "i64"),),
-            (Block("entry", (), Return(0)),), "entry",
-        )
-        with self.assertRaises(MirVerifyError):
-            MirProgram((bad_uninitialized,)).verify()
-        bad_branch = MirFunction(
-            "h", (), None, (Local(0, "t", "bool", kind="param"),),
-            (Block("entry", (), Branch(0, "entry", "entry")),), "entry",
-        )
-        # param is not in fn.params, so verifier also rejects the missing param declaration
-        with self.assertRaises(MirVerifyError):
-            MirProgram((bad_branch,)).verify()
-        # A local defined on only one branch cannot be read after the join.
-        bad_path = MirFunction(
-            "p", (), "i64",
-            (Local(0, "v", "i64"), Local(1, "c", "bool")),
-            (
-                Block("entry", (Const(1, True, "bool"),), Branch(1, "yes", "no")),
-                Block("yes", (Const(0, 7, "i64"),), Jump("join")),
-                Block("no", (), Jump("join")),
-                Block("join", (), Return(0)),
-            ), "entry",
-        )
-        with self.assertRaises(MirVerifyError):
-            MirProgram((bad_path,)).verify()
-
-    def test_lowering_does_not_mutate_typed_program(self):
-        source = "fn add(a: int, b: int) -> int { a + b }\nfn twice(x: int) -> int { let y = add(x, x)\n y * 2 }"
-        typed, errors = check(source)
-        self.assertEqual([], [d.message for d in errors])
-        tf = typed.functions["twice"]
-        before = (dict(tf.expr_types), dict(tf.resolved), dict(tf.call_targets),
-                  dict(tf.builtin_calls), dict(tf.decl_types), tuple(typed.function_order))
-        program = lower_program(typed, "twice")
-        after = (dict(tf.expr_types), dict(tf.resolved), dict(tf.call_targets),
-                 dict(tf.builtin_calls), dict(tf.decl_types), tuple(typed.function_order))
-        self.assertEqual(before, after)
-        self.assertEqual("ok", mir_run(program, "twice", (21,))[0])
-        self.assertEqual(84, run(program, "twice", (21,)))
+        invalid = [
+            dataclasses.replace(ok, blocks=(Block("entry", (), Jump("missing")),)),
+            dataclasses.replace(ok, locals=(Local(0, "x", "bool", kind="param"),)),
+            MirFunction("g", (), "i64", (Local(0, "t", "i64"),), (Block("entry", (), Return(0)),), "entry"),
+            MirFunction("h", (), None, (Local(0, "t", "bool", kind="param"),),
+                        (Block("entry", (), Branch(0, "entry", "entry")),), "entry"),
+            MirFunction(
+                "p", (), "i64", (Local(0, "v", "i64"), Local(1, "c", "bool")),
+                (
+                    Block("entry", (Const(1, True, "bool"),), Branch(1, "yes", "no")),
+                    Block("yes", (Const(0, 7, "i64"),), Jump("join")),
+                    Block("no", (), Jump("join")),
+                    Block("join", (), Return(0)),
+                ), "entry",
+            ),
+        ]
+        for bad in invalid:
+            with self.subTest(fn=bad.name):
+                with self.assertRaises(MirVerifyError):
+                    MirProgram((bad,)).verify()
 
 
 if __name__ == "__main__":

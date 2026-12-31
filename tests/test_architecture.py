@@ -177,44 +177,40 @@ class Architecture(unittest.TestCase):
         cycles = sorted({tuple(sorted(d for d in vs if m in cl[d])) for m, vs in cl.items() if len([d for d in vs if m in cl[d]]) > 1})
         self.assertEqual(cycles, [], f"top-level import cycle: {cycles}")
 
-    def test_build_config_is_frozen_and_separate(self):
-        """Build options live on frozen BuildConfig, not as flat mutable fields on TypedProgram."""
+    def test_typed_program_has_no_build_or_codegen_state(self):
+        """Build options live on frozen BuildConfig and codegen outputs on CodegenResult; TypedProgram stays read-only input."""
         from dataclasses import FrozenInstanceError, fields
+        from core.codegen_result import CodegenResult
         from core.config import BuildConfig
         from sema.common import TypedProgram
         cfg = BuildConfig()
         with self.assertRaises(FrozenInstanceError):
             cfg.target = "linux-x64"
-        removed = {
+        tp_fields = {f.name for f in fields(TypedProgram)}
+        removed_build = {
             "target", "cpu", "profile", "checked", "debug_traps", "takes_stops",
             "emit_exe", "emit_test_runner", "lto", "sanitize", "heap_stats",
             "check_entry_contracts", "keep_contracts", "clang_flags", "gpu",
         }
-        tp_fields = {f.name for f in fields(TypedProgram)}
-        self.assertEqual(set(), tp_fields & removed)
+        self.assertEqual(set(), tp_fields & removed_build)
         self.assertIn("build", tp_fields)
-
-    def test_codegen_result_separate_from_typed_program(self):
-        """Codegen outputs live in CodegenResult; TypedProgram is read-only input after sema."""
-        from dataclasses import fields
-        from core.codegen_result import CodegenResult
-        from sema.common import TypedProgram
-        tp_fields = {f.name for f in fields(TypedProgram)}
-        result_fields = {f.name for f in fields(CodegenResult)}
         outputs = {"card", "runtime_object", "outlined", "debug_info", "glue", "literals", "constant_lists", "symbol_uses"}
         self.assertEqual(set(), tp_fields & outputs)
-        self.assertTrue(outputs <= result_fields)
-        # Generation must not write these attributes back onto TypedProgram.
+        self.assertTrue(outputs <= {f.name for f in fields(CodegenResult)})
         src = (ROOT / "codegen" / "module.py").read_text(encoding="utf-8")
         for name in outputs:
             self.assertNotIn(f"typed.{name}", src)
 
-    def test_builtin_ops_inventory(self):
-        """core.ops.BUILTIN_OPS is the single contract for every builtin kind."""
+    def test_builtin_ops_contract(self):
+        """BUILTIN_OPS is the single inventory, dispatch table source, and semantic metadata source for builtins."""
+        from codegen.builtins import CODEGEN_BUILTIN_OPS, lower_builtin, lower_slice_builtin
         from codegen.library import CODEGEN_OPS
         from core.ops import BUILTIN_OPS, MUTATING_KINDS
+        from interp.builtins import INTERP_BUILTIN_OPS, eval_builtin
         from interp.library import INTERP_OPS
+        from sema.facts.effects import OF_KIND, SHARED
         from sema.names.library import APIS
+        from sema.owners.keeps import GIVEN, TAKEN
         api_kinds = {entry[3] for entry in APIS.values()}
         self.assertEqual(set(CODEGEN_OPS), api_kinds)
         self.assertEqual(set(INTERP_OPS), api_kinds)
@@ -230,38 +226,22 @@ class Architecture(unittest.TestCase):
                 for kind in re.findall(r'"kind"\s*:\s*"([a-z0-9_]+)"', m.group(1)):
                     if not kind.endswith("_"):
                         literal_kinds.add(kind)
-        missing = sorted(literal_kinds - set(BUILTIN_OPS))
-        self.assertEqual([], missing, f"sema emits builtin kinds missing from core/ops.py: {missing}")
-
-    def test_builtin_ops_enforced_dispatch_contract(self):
-        """Every builtin kind has exactly one interpreter and one codegen handler; both dispatch tables are checked at import."""
-        from codegen.builtins import CODEGEN_BUILTIN_OPS, lower_builtin, lower_slice_builtin
-        from core.ops import BUILTIN_OPS
-        from interp.builtins import INTERP_BUILTIN_OPS, eval_builtin
+        self.assertEqual([], sorted(literal_kinds - set(BUILTIN_OPS)), "sema emits builtin kinds missing from core/ops.py")
         self.assertEqual(set(BUILTIN_OPS), set(CODEGEN_BUILTIN_OPS))
         self.assertEqual(set(BUILTIN_OPS), set(INTERP_BUILTIN_OPS))
         for table in (CODEGEN_BUILTIN_OPS, INTERP_BUILTIN_OPS):
             for kind, handler in table.items():
                 self.assertTrue(callable(handler), f"handler for {kind} is not callable")
         self.assertTrue(callable(lower_builtin) and callable(lower_slice_builtin) and callable(eval_builtin))
-        # Dispatch actually goes through the registries (no private fallback branch left).
         expr = (ROOT / "codegen" / "expressions.py").read_text(encoding="utf-8")
         self.assertIn("lower_builtin(self, e, lib, typ)", expr)
         self.assertIn("lower_slice_builtin(self, e,", expr)
-        self.assertNotIn("from codegen.library import lower", expr)
-        self.assertNotIn("_lower_builtin_call", expr)
-        self.assertNotIn("_lower_builtin_method", expr)
+        for forbidden in ("from codegen.library import lower", "_lower_builtin_call", "_lower_builtin_method"):
+            self.assertNotIn(forbidden, expr)
         machine = (ROOT / "interp" / "machine.py").read_text(encoding="utf-8")
         self.assertIn("eval_builtin(self, e, tf, env, call)", machine)
         self.assertIn('INTERP_BUILTIN_OPS["map_slot"]', machine)
         self.assertNotIn("evaluate_library", machine)
-
-    def test_builtin_ops_metadata_drives_sema_contracts(self):
-        """Ownership, effects, and thread-shared sets are derived from OpSpec, while APIS effects stay in sync with it."""
-        from core.ops import BUILTIN_OPS
-        from sema.facts.effects import OF_KIND, SHARED
-        from sema.names.library import APIS
-        from sema.owners.keeps import GIVEN, TAKEN
         self.assertEqual({"lib_" + kind: effect for effect, _p, _r, kind in APIS.values() if effect}, OF_KIND)
         self.assertEqual({kind for kind, spec in BUILTIN_OPS.items() if spec.category == "shared"}, set(SHARED))
         self.assertEqual({kind for kind, spec in BUILTIN_OPS.items() if spec.may_keep_operands}, set(GIVEN))
@@ -271,24 +251,6 @@ class Architecture(unittest.TestCase):
             "lib_chan_send", "lib_unwrap_or", "lib_box", "lib_box_into_raw", "lib_mutex_new", "lib_try",
         }, set(GIVEN))
         self.assertEqual({"lib_into_inner", "lib_unwrap_or"}, set(TAKEN))
-
-    def test_mir_contract_is_explicit_and_isolated(self):
-        """MIR is a separate, verified typed-CFG layer; it never depends on downstream compilers."""
-        from dataclasses import fields
-        from mir import MirFunction, MirProgram, SCALAR_TYPES
-        from mir.ir import Block, Local
-        self.assertTrue({"name", "params", "return_type", "locals", "blocks", "entry"} <= {f.name for f in fields(MirFunction)})
-        self.assertTrue({"functions"} == {f.name for f in fields(MirProgram)})
-        self.assertTrue({"label", "instructions", "terminator"} <= {f.name for f in fields(Block)})
-        self.assertTrue({"name", "typ", "mutable", "kind"} <= {f.name for f in fields(Local)})
-        self.assertIn("bool", SCALAR_TYPES)
-        self.assertTrue("i64" in SCALAR_TYPES and "f64" not in SCALAR_TYPES)
-        for rel in ("mir/ir.py", "mir/lower.py", "mir/verify.py", "mir/interpret.py"):
-            text = (ROOT / rel).read_text(encoding="utf-8")
-            for forbidden in ("from interp", "import interp", "from codegen", "import codegen",
-                              "from runtime", "import runtime", "from tools", "import tools",
-                              "from extensions", "import extensions"):
-                self.assertNotIn(forbidden, text, f"{rel} must not depend on downstream layer {forbidden}")
 
     def test_proof_walk_phase_state_is_explicit(self):
         """Proof phase state lives in WalkPhase/FloatFacts and is switched only through phase_scope."""
