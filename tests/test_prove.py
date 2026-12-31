@@ -2022,3 +2022,82 @@ fn par_cond_count(a: [int]) -> int
             self.assertTrue(impossible([f, negated(f)], Fuel(10 ** 7)), f)
         self.assertGreater(told, 50)
         self.assertGreater(solved, there * 9 // 10)
+
+    def test_loop_coverage_rejection_and_zero_diff_ordering(self):
+        """A loop summary needs coverage of start, and zero float difference still orders < and > as false."""
+        from tools import floats as fl
+        from tools.loops import LoopProofs
+        from tools.prove import State, _Walk
+        from tools.linear import FALSE, TRUE, le, number, atom
+
+        fact = le(atom(1), number(1))
+
+        class ProofsStub(LoopProofs):
+            def __init__(self, possible=True, prove=False):
+                self.possible_answer, self.prove_answer = possible, prove
+                self.proven_calls = 0
+
+            def possible(self, state, *more):
+                return self.possible_answer
+
+            def proven(self, state, formula, wide=False):
+                self.proven_calls += 1
+                return self.prove_answer
+
+        start = State({}, facts=())
+        ran_fact = State({}, facts=(fact,))
+        # Non-empty delta: coverage depends on the solver; a non-covering branch must be rejected.
+        stub = ProofsStub(prove=False)
+        self.assertFalse(stub._covers_start(start, [ran_fact], 0))
+        self.assertEqual(stub.proven_calls, 1)
+        self.assertTrue(ProofsStub(prove=True)._covers_start(start, [ran_fact], 0))
+        # No surviving state: covered only when start is impossible.
+        self.assertFalse(ProofsStub(possible=True)._covers_start(start, [], 0))
+        self.assertTrue(ProofsStub(possible=False)._covers_start(start, [], 0))
+        # Single state with an empty fact delta but changed fbounds must not claim coverage.
+        fb = {("atom", 1): fl.unknown("f64", 1)}
+        self.assertFalse(ProofsStub(prove=True)._covers_start(
+            State({}, facts=(fact,), fbounds={}), [State({}, facts=(fact,), fbounds=fb)], 1))
+
+        # _f_compare with certified |a-b| == 0 and non-trivial intervals: only ==, <=, >= are true.
+        a = fl.FVal("f64", ("atom", 1), 0.0, 2.0, False)
+        b = fl.FVal("f64", ("atom", 2), 0.0, 2.0, False)
+        walk = object.__new__(_Walk)
+        walk.f_preds = {}
+        walk.ranges = {}
+        walk.numbers = itertools.count(1)
+        walk.f_diff = {(a.expr, b.expr): 0.0}
+        for op in ("==", "<=", ">=", "!=", "<", ">"):
+            expected = TRUE if op in ("==", "<=", ">=") else FALSE
+            self.assertIs(walk._f_compare(op, a, b, None), expected, op)
+        # Without the zero-difference certificate, overlapping intervals are unknown, not decided.
+        walk.f_diff = {}
+        self.assertNotIn(walk._f_compare("<", a, b, None), (TRUE, FALSE))
+
+    def test_sum_error_bound_boundaries(self):
+        """Higham bound: n=0, n=1, half-roundoff cutoff, non-finite/negative inputs and F_MAX overflow guard."""
+        import math
+        from tools import floats as fl
+
+        self.assertEqual((0.0, 1.5), fl.sum_error_bound("f64", 0, 1.5, 2.0))
+        self.assertEqual((0.0, 0.0), fl.sum_error_bound("f64", 1, 0.0, 0.0))
+        eps, val = fl.sum_error_bound("f64", 1, 1.0, 1.0)
+        self.assertGreater(eps, 0.0)
+        self.assertLess(eps, 1e-12)
+        self.assertGreaterEqual(val, 2.0)
+        self.assertIsNone(fl.sum_error_bound("f64", -1, 1.0, 1.0))
+        self.assertIsNone(fl.sum_error_bound("f64", 1, -1.0, 1.0))
+        self.assertIsNone(fl.sum_error_bound("f64", 1, 1.0, -1.0))
+        self.assertIsNone(fl.sum_error_bound("f64", 1, math.inf, 1.0))
+        self.assertIsNone(fl.sum_error_bound("f64", 1, 1.0, math.nan))
+        # n*u >= 1/2 for f64: u = 2^-53, so 2^52 additions are refused; 2^51 still satisfies n*u=1/4.
+        self.assertIsNone(fl.sum_error_bound("f64", 1 << 52, 0.0, 1.0))
+        self.assertIsNotNone(fl.sum_error_bound("f64", 1 << 51, 0.0, 1.0))
+        # 2*s_max > F_MAX must refuse instead of returning infinity.
+        self.assertIsNone(fl.sum_error_bound("f64", 1, 1e308, 1e308))
+        self.assertIsNone(fl.sum_error_bound("f32", 1, 3.0e38, 3.0e38))
+        self.assertIsNone(fl.sum_error_bound("f64", 1, fl._MAX["f64"], 0.0))
+        # 2*s_max > F_MAX while s_max itself is still finite: the difference of two sums may overflow,
+        # so the explicit 2*s_max guard (not merely isfinite(val_bound)) must refuse.
+        self.assertIsNone(fl.sum_error_bound("f64", 1, 1e308, 0.0))
+        self.assertIsNone(fl.sum_error_bound("f32", 1, 2.5e38, 0.0))
