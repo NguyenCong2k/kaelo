@@ -77,6 +77,19 @@ class Architecture(unittest.TestCase):
         test_ext = next(e for e in registry.list_extensions() if e.name == "test")
         self.assertIsNotNone(test_ext.validate_attribute)
 
+    def test_struct_attributes_follow_attribute_policy(self):
+        """Extension attributes declared in AttributePolicy are allowed on structs; unknown struct attrs use E105."""
+        from sema import check_program
+        from sema.common import AttributePolicy
+        from syntax.parser import parse_source
+        policy = AttributePolicy(names=frozenset({"tag"}))
+        typed, wrong = check_program(parse_source("@tag\nstruct S { x: int }\nfn main() {}\n", "attrs.klo"), attribute_policy=policy)
+        self.assertEqual([], [d.message for d in wrong])
+        self.assertIsNotNone(typed)
+        typed, wrong = check_program(parse_source("@nope\nstruct S { x: int }\nfn main() {}\n", "attrs2.klo"), attribute_policy=policy)
+        self.assertIsNone(typed)
+        self.assertEqual(["E105_UNKNOWN_ATTRIBUTE"], [d.code for d in wrong])
+
     def test_checking_needs_neither_interpreter_nor_llvm(self):
         """Nor does it load them: an editor and an AI ask all the time."""
         seen, todo = set(), ["tools.cli", "tools.front"]

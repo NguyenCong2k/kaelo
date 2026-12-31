@@ -144,11 +144,15 @@ class _DeclsMixin:
                 seen_fields: set[str] = set()
                 sattrs = getattr(sd, "attributes", ()) or ()
                 seen_sattrs: set[str] = set()
+                allowed_struct = ALLOWED_STRUCT_ATTRIBUTES | self.attribute_policy.names
                 for attr in sattrs:
-                    if attr.name not in ALLOWED_STRUCT_ATTRIBUTES:
-                        self._diag_append(ErrorCode.E220_BAD_ATTRIBUTE,
-                                          f"unknown struct attribute '@{attr.name}'", attr,
-                                          suggested_fix="only '@repr_c' is supported on struct declarations")
+                    if attr.name not in allowed_struct:
+                        from difflib import get_close_matches
+                        close = get_close_matches(attr.name, sorted(allowed_struct), n=1, cutoff=0.6)
+                        fix = (f"did you mean '@{close[0]}'?" if close
+                               else f"there are: {', '.join('@' + a for a in sorted(allowed_struct))}")
+                        self._diag_append(ErrorCode.E105_UNKNOWN_ATTRIBUTE,
+                                          f"unknown struct attribute '@{attr.name}'", attr, suggested_fix=fix)
                         ok = False
                     if attr.name in seen_sattrs:
                         self._diag_append(ErrorCode.E220_BAD_ATTRIBUTE,
