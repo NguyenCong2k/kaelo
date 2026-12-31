@@ -351,7 +351,8 @@ def replace_fn(ns) -> int:
         before_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
     except Exception:
         before_checked = None
-    before_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False) if strict else None
+    before_report = (examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
+                     if strict and before_checked is not None else None)
 
     instead[resolved] = out  # the file changes only once all is well; kept on Refused so diagnostics show the candidate line
     after_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()

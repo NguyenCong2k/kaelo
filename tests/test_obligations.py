@@ -123,6 +123,15 @@ class Obligations(unittest.TestCase):
         rc, data = self.replace(path, "work", same_again, "--strict")
         self.assertEqual(rc, 0, data)
 
+    def test_replace_fn_strict_on_broken_old_file_still_tries_candidate(self):
+        path = self.write("broken.klo", 'fn f() -> int { "bad" }\nfn main() { print(f()) }\n')
+        rc, data = self.replace(path, "f", "fn f() -> int { 1 }\n", "--strict")
+        self.assertEqual(rc, 0, data)
+        self.assertTrue(data.get("ok"), data)
+        self.assertIn("fn f() -> int { 1 }", path.read_text(encoding="utf-8"))
+        rc, checked = self.check(path)
+        self.assertEqual(rc, 0, checked)
+
     def test_replace_fn_strict_holes_policy(self):
         path = self.write("pure.klo", "fn pure(n: int) -> int { n }\n")
         before = path.read_bytes()
