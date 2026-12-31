@@ -197,7 +197,8 @@ class Memory:
             promises = prover.done.get(name) if prover.has(name) else ((), ())
             if promises and not all(p.proven for part in promises for p in part):  # in a file that the program imports
                 continue
-            promises = [tuple((p.line - tf.ast.span.line, p.text) for p in part) for part in promises] if promises else (None, None)
+            promises = [tuple((p.line - tf.ast.span.line, p.text, p.obligation_id, p.obligation_group, p.obligation_slot) for p in part)
+                        for part in promises] if promises else (None, None)
             known[name] = (key, *(tuple(sorted(x)) for x in (uses, touches, runs)), *promises,
                            self._relied(relied(name)), tuple(sorted(fn_refs)), tuple(sorted(indirect_sigs)))
         modes = self._modes(typed) if known else {}

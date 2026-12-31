@@ -29,7 +29,7 @@ INTRODUCTION = """Kaelo is a programming language; its files end in .klo. You ha
 read 'guide' before you write some. Then: 'check' after every change says what is wrong, where, and how to put it right (pass json=true for structured output).
 Leave '???' where you do not know what to write, and 'check' says what fits there.
 Use 'diagnose' for a single-shot JSON report with proven/unproven status, shrunk typed counterexamples, and causal backward trace slices.
-'replace_fn' changes one function atomically and refuses edits that break contracts or silently alter require/ensure/uses (pass strict=true to forbid losing proofs).
+'replace_fn' changes one function atomically and refuses edits that break contracts or silently alter require/ensure/uses (pass strict=true to forbid losing proofs or introducing ??? holes).
 'test' runs the tests and calls every function with made-up values. 'diff' says for which input a new version behaves differently.
 Use 'trace' with a function name and arguments to see calls, branch decisions, loop rounds and variable changes.
 'build' supports keep_contracts, keep_ensure, debug, fast, and cert; 'cert' verifies a built file against its .cert.json certificate."""
@@ -62,7 +62,7 @@ TOOLS = {
     "replace_fn": ("Put a new function in the place of one. Refuses if the program fails to compile, breaks a contract, or silently changes require/ensure/uses.",
                    {"file": FILE, "name": _text("the function, or Type.function"), "code": _text("the whole new function: fn name(...) { ... }"),
                     "allow_contract_change": _bool("allow changing require, ensure, or uses clauses"),
-                    "strict": _bool("also refuse if any previously proven contract becomes unproven")}, ("file", "name", "code"), WRITES),
+                    "strict": _bool("also refuse if any previously proven obligation becomes unproven or new ??? holes appear")}, ("file", "name", "code"), WRITES),
     "fmt": ("Lay out a file, or all files of a folder, in the one way there is.", {"target": _text("a .klo file or a folder")}, ("target",), WRITES),
     "diff": ("Call the functions of two versions of a file with many inputs, and say where they behave differently.",
              {"old": _text("the old .klo file"), "new": _text("the new one")}, ("old", "new"), RUNS),

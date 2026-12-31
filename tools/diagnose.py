@@ -67,6 +67,7 @@ def diagnose_file(file: str, *, fn_filter: str | None = None, limit: int = 5, tr
                         "function": fn_name,
                         "contract": contract_text,
                         "line": p["line"],
+                        **({"obligation_id": p["obligation_id"]} if p.get("obligation_id") else {}),
                         "call": bad["call"],
                         "arguments": bad.get("arguments", []),
                         "args_text": bad.get("args_text", ""),
@@ -86,6 +87,7 @@ def diagnose_file(file: str, *, fn_filter: str | None = None, limit: int = 5, tr
                         "function": fn_name,
                         "contract": contract_text,
                         "line": p["line"],
+                        **({"obligation_id": p["obligation_id"]} if p.get("obligation_id") else {}),
                     }
                     if "hint" in p:
                         item["hint"] = p["hint"]
@@ -98,6 +100,7 @@ def diagnose_file(file: str, *, fn_filter: str | None = None, limit: int = 5, tr
                         "function": fn_name,
                         "contract": contract_text,
                         "line": p["line"],
+                        **({"obligation_id": p["obligation_id"]} if p.get("obligation_id") else {}),
                     }
                     if "hint" in p:
                         item["hint"] = p["hint"]
@@ -115,6 +118,7 @@ def diagnose_file(file: str, *, fn_filter: str | None = None, limit: int = 5, tr
             "function": fn_name,
             "contract": imp["text"],
             "line": imp["line"],
+            **({"obligation_id": imp["obligation_id"]} if imp.get("obligation_id") else {}),
             "call": bad["call"],
             "arguments": bad.get("arguments", []),
             "args_text": bad.get("args_text", ""),

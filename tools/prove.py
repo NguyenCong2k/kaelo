@@ -61,6 +61,9 @@ class Promise(NamedTuple):
     proven: bool
     reason: str = ""
     call_site: CallSite | None = None
+    obligation_id: str = ""
+    obligation_group: str = ""
+    obligation_slot: str = ""
 
 
 def _giveup_reason(exc: Exception) -> str:
@@ -180,13 +183,30 @@ class Prover:
                 or any(c in self.typed.functions and self.typed.functions[c].ast.requires for c in self.called(tf))
                 or any(True for _ in self.indirect_calls(tf)))
 
+    def _identified(self, name: str, kind: str, index: int, p: Promise) -> Promise:
+        """Attach the stable obligation identity once, for cold and warm (memory-cached) results alike."""
+        if p.obligation_id:
+            return p
+        from tools.obligations import identity
+        oid, group, slot = identity(self.typed, name, kind, index, p)
+        return p._replace(obligation_id=oid, obligation_group=group, obligation_slot=slot)
+
     def promises(self, name) -> tuple[list[Promise], list[Promise]]:
         """(each `ensure`, each `require` of a function it calls)"""
         tf = self.typed.functions[name]
         if tf.before:
             if tf.before.ensures is None or (tf.before.indirect_sigs and any(sig in self.indirect_require_sigs() for sig in tf.before.indirect_sigs)):
                 raise Bodiless(name)
-            return tuple([Promise(tf.ast.span.line + down, text, True, "proven") for down, text in part] for part in (tf.before.ensures, tf.before.calls))
+            parts = []
+            for kind, part in (("ensure", tf.before.ensures), ("calls", tf.before.calls)):
+                entries = []
+                for i, item in enumerate(part):
+                    down, text = item[0], item[1]
+                    oid, group, slot = (item[2], item[3], item[4]) if len(item) >= 5 else ("", "", "")
+                    p = Promise(tf.ast.span.line + down, text, True, "proven", None, oid, group, slot)
+                    entries.append(p if oid else self._identified(name, kind, i, p))
+                parts.append(tuple(entries))
+            return parts[0], parts[1]
         if not self.has(name):
             return [], []
         if name not in self.done:
@@ -200,6 +220,8 @@ class Prover:
                 if why == "unsupported" and str(exc):
                     self.giveup_detail[name] = str(exc)
                 own, calls = [Promise(c.span.line, text, False, why) for c, text in zip(tf.ast.ensures, tf.ensures)], self._unproven_calls(tf, why)
+            own = tuple(self._identified(name, "ensure", i, p) for i, p in enumerate(own))
+            calls = tuple(self._identified(name, "calls", i, p) for i, p in enumerate(calls))
             self.busy.discard(name)
             self.done[name] = own, calls
         return self.done[name]

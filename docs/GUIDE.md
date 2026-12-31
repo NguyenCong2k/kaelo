@@ -777,7 +777,7 @@ A program with a `???` still runs, and stops when it gets there. `kaelo build` d
 
 - `kaelo fmt folder` lays out all files in the one way there is; there is nothing to choose. Where you begin a new line, it stays.
 - `kaelo diff old.klo new.klo` says which function of the new version does something else, and for which input: `cut(1, 1): the old one gives 1; the new one gives 0`. Run it after you have made something shorter or faster.
-- `kaelo replace-fn file.klo Item.total < new.txt` replaces exactly one function. If the new one is wrong, the file stays as it was.
+- `kaelo replace-fn file.klo Item.total < new.txt` replaces exactly one function. If the new one is wrong (including breaking a contract of an imported function), the file stays as it was. With `--strict`, it also refuses to lose any previously proven obligation or to introduce new `???` holes; without `--strict`, a `???` draft may still be written.
 
 Every command answers in JSON if you add `--json`.
 

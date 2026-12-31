@@ -308,14 +308,18 @@ def _find_tf(checked, name: str):
     return None, None
 
 
-def _proven_set(report: dict) -> set[tuple[str, str, str]]:
-    out = set()
-    for fn in report.get("functions", ()):
-        for kind in ("ensure", "calls"):
-            for p in fn.get(kind, ()):
-                if p.get("proven") and p.get("reason", "proven") == "proven":
-                    out.add((fn["name"], kind, p["text"]))
-    return out
+def _broken_lines(report: dict) -> list[str]:
+    """Certain contract failures of a check report, own functions and imported ones alike."""
+    return [
+        f"{fn['name']}: {p['wrong_for']['call']} — {p['wrong_for']['problem']}"
+        for fn in report.get("functions", ())
+        for kind in ("ensure", "calls")
+        for p in fn.get(kind, ())
+        if p.get("wrong_for") and p["wrong_for"].get("certain")
+    ] + [
+        f"{imp['function']}: {imp['wrong_for']['call']} — {imp['wrong_for']['problem']}"
+        for imp in report.get("imported_broken", ())
+    ]
 
 
 def replace_fn(ns) -> int:
@@ -339,11 +343,15 @@ def replace_fn(ns) -> int:
     allow_change = bool(getattr(ns, "allow_contract_change", False))
     strict = bool(getattr(ns, "strict", False))
 
+    from tools.check import examined
+    from tools.obligations import describe_loss, strict_losses
+
     before_checked = None
     try:
         before_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
     except Exception:
         before_checked = None
+    before_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False) if strict else None
 
     instead[resolved] = out  # the file changes only once all is well; kept on Refused so diagnostics show the candidate line
     after_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
@@ -359,36 +367,30 @@ def replace_fn(ns) -> int:
                     "keep the existing require/ensure/uses clauses, or pass --allow-contract-change to change them explicitly",
                 )
 
-    has_contracts = any(tf.requires or tf.ensures for _, tf in after_checked.own_functions())
-    if has_contracts or strict:
-        from tools.check import examined
-        after_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
-        if after_report["broken"]:
-            bad = [
-                f"{fn['name']}: {p['wrong_for']['call']} — {p['wrong_for']['problem']}"
-                for fn in after_report["functions"]
-                for p in (*fn["ensure"], *fn["calls"])
-                if p.get("wrong_for") and p["wrong_for"].get("certain")
-            ] + [
-                f"{imp['function']}: {imp['wrong_for']['call']} — {imp['wrong_for']['problem']}"
-                for imp in after_report.get("imported_broken", ())
-            ]
-            refuse(
-                f"replacement for '{ns.name}' breaks a contract: {bad[0] if bad else 'counterexample found'}",
-                "fix the implementation so all contracts hold before replacing",
-            )
-        if strict and before_checked is not None:
-            instead.pop(resolved, None)
-            before_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
-            instead[resolved] = out
-            lost = sorted(_proven_set(before_report) - _proven_set(after_report))
+    # The candidate is validated with the same obligation scope as `kaelo check`: own functions, calls to
+    # imported functions with requires, indirect calls and reachable imported contracts (F-001).
+    after_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
+    if after_report["broken"] or after_report.get("imported_broken"):
+        bad = _broken_lines(after_report)
+        refuse(
+            f"replacement for '{ns.name}' breaks a contract: {bad[0] if bad else 'counterexample found'}",
+            "fix the implementation so all contracts hold before replacing",
+        )
+    if strict:
+        if before_report is not None:
+            lost = strict_losses(before_report, after_report)
             if lost:
-                fn_n, kind, text = lost[0]
                 refuse(
-                    f"replacement for '{ns.name}' lost proof of {fn_n} ({kind}: {text})",
+                    f"replacement for '{ns.name}' lost proof of {describe_loss(lost[0])}",
                     "preserve existing proofs under --strict, or omit --strict if an unproven contract is intended",
                 )
-    instead.pop(resolved, None)
+            before_holes, after_holes = len(before_report.get("holes", ())), len(after_report.get("holes", ()))
+            if after_holes > before_holes:
+                refuse(
+                    f"replacement for '{ns.name}' introduces ??? holes under --strict ({before_holes} -> {after_holes})",
+                    "finish the implementation before replacing under --strict, or omit --strict for a draft",
+                )
+    instead.pop(resolved, None)  # success: the candidate is no longer needed for diagnostics
 
     own = path.with_name(f".{path.name}.{os.getpid()}")
     try:

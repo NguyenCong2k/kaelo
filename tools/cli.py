@@ -112,7 +112,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("name", help="the function, or Type.function")
     p.add_argument("--with", dest="new", metavar="FILE", help="where the new function stands; without it, it is read from the input")
     p.add_argument("--allow-contract-change", action="store_true", help="allow modifying require, ensure, or uses clauses")
-    p.add_argument("--strict", action="store_true", help="also refuse if any previously proven contract becomes unproven")
+    p.add_argument("--strict", action="store_true", help="also refuse if any previously proven obligation becomes unproven or if new ??? holes are introduced")
 
     command("outline", "show what the files of a folder offer, without the bodies", ("outline", "outline"), file="target")
 

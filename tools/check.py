@@ -47,7 +47,9 @@ def examine_with_state(file, project=None, include_dirs=(), copies=False, rememb
     src_path = Path(checked.path)
     revision = sha256(src_path.read_bytes()).hexdigest()[:16] if src_path.is_file() else ""
 
-    def told(name, promise):
+    from tools.obligations import identity
+
+    def told(name, kind, index, promise):
         """The promise, and a call that breaks it if one was found."""
         f = next((f for p, f in wrong.get(name, ()) if p is promise), None)
         reason = "counterexample" if f is not None else (promise.reason or ("proven" if promise.proven else "not_proven"))
@@ -58,18 +60,26 @@ def examine_with_state(file, project=None, include_dirs=(), copies=False, rememb
             "shrunk": f.shrunk, "confirmed": True,
             **({"actual": f.actual} if f.actual is not None else {}),
         }
-        entry = {"line": promise.line, "text": promise.text, "proven": promise.proven, "reason": reason, "wrong_for": wrong_info}
+        oid, group, slot = identity(checked.typed, name, kind, index, promise)
+        entry = {"line": promise.line, "text": promise.text, "proven": promise.proven, "reason": reason,
+                 "wrong_for": wrong_info, "obligation_id": oid}
+        if kind == "calls":
+            entry["obligation_group"] = group
+            entry["obligation_slot"] = slot
         if hint is not None:
             entry["hint"] = hint
         return entry
-    imported_broken = [
-        {"file": checked.typed.functions[n].ast.span.file, "function": n, **told(n, p)}
-        for n in extra for p in (*promises[n][0], *promises[n][1])
-        if any(fp is p and f.certain for fp, f in wrong.get(n, ()))
-    ]
+    imported_broken = []
+    for n in extra:
+        for kind, plist in (("ensure", promises[n][0]), ("calls", promises[n][1])):
+            for i, p in enumerate(plist):
+                if any(fp is p and f.certain for fp, f in wrong.get(n, ())):
+                    imported_broken.append({"file": checked.typed.functions[n].ast.span.file, "function": n, **told(n, kind, i, p)})
     result = {"ok": not broken and not holes, "broken": broken, "file": checked.path, "source_revision": revision, "holes": holes, "functions": [
         {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
-         "require": list(tf.requires), "ensure": [told(n, p) for p in promises[n][0]], "calls": [told(n, p) for p in promises[n][1]]} for n, tf in own],
+         "require": list(tf.requires),
+         "ensure": [told(n, "ensure", i, p) for i, p in enumerate(promises[n][0])],
+         "calls": [told(n, "calls", i, p) for i, p in enumerate(promises[n][1])]} for n, tf in own],
         "extensions": {"active": [e.name for e in checked.active], "hook_trace": checked.context.hook_trace},
         "diagnostics": whole_copies(checked.typed, in_loops_only=copies == "loops") if copies else []}
     if imported_broken:
