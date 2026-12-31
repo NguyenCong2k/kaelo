@@ -20,10 +20,10 @@ def _parameters(ex: dict, result, takes) -> list[str]:
     return params + ["..."] * ex["variadic"]
 
 
-def declaration(name: str, ex: dict, typed) -> str:
+def declaration(name: str, ex: dict, typed, target: str | None = None) -> str:
     """The LLVM line that declares a C function."""
     gives = ex["return_type"]
-    result, takes = signature(gives, zip(ex["param_types"], ex["param_modes"]), typed.target, typed.structs)
+    result, takes = signature(gives, zip(ex["param_types"], ex["param_modes"]), target or typed.build.target, typed.structs)
     if ex["through"]:
         return f"@{SHIM}{name} = external constant ptr"
     out = result.result if result else c_ext(gives) + ll_type(gives) if gives else "void"
@@ -112,7 +112,7 @@ class CMixin:
 
     def needs_c_wrapper(self, tf) -> bool:
         """C passes a structure in another way than Kaelo does; and where the caller takes stops, somebody has to stand between."""
-        if self.typed.takes_stops and any(a.name == "export_c" for a in tf.ast.attributes):
+        if self.config.takes_stops and any(a.name == "export_c" for a in tf.ast.attributes):
             return True
         takes = [tf.param_types.get(p.node_id, p.type) for p in tf.ast.params if p.mode != "inout"]
         return any(a.name == "export_c" for a in tf.ast.attributes) and any(t in self.structs for t in (tf.ast.return_type, *takes))
@@ -122,7 +122,7 @@ class CMixin:
         fn, gives = self.fn, self.fn.return_type
         types = [self.tf.param_types.get(p.node_id, p.type) for p in fn.params]
         result, takes = signature(gives, [(t, p.mode) for t, p in zip(types, fn.params)], self.target, self.structs)
-        g = type(self)(self.tf, self.typed)
+        g = type(self)(self.tf, self.typed, self.config)
         g.lines, g.started = ["entry:"], True
         params, args = [], []
         if result and not result.pieces:
@@ -157,7 +157,7 @@ class CMixin:
             out = c_ext(gives) + self.ll_type(gives)
         gives = "void" if out == "void" else out.split()[-1] if result is None else out
         says = ["", f"; what C calls for {self.canonical}"]
-        if not self.typed.takes_stops:
+        if not self.config.takes_stops:
             g.emit("ret void" if out == "void" else f"ret {gives} {value}")
             return [*says, f"define {public(self.target)}{out} @kaelo_{self.canonical}({', '.join(params)}) #0 {{", *g.lines, "}"]
         # All that goes in and out lies in one place, so that `kaelort_take` in runtime.c can make this call without knowing what it is.

@@ -139,6 +139,83 @@ class Architecture(unittest.TestCase):
         cycles = sorted({tuple(sorted(d for d in vs if m in cl[d])) for m, vs in cl.items() if len([d for d in vs if m in cl[d]]) > 1})
         self.assertEqual(cycles, [], f"import cycle in tools/: {cycles}")
 
+    def test_no_top_level_import_cycles(self):
+        """Top-level imports across all compiler layers form a DAG."""
+        mods = {}
+        for folder in MAY_USE:
+            for file in sources(folder):
+                rel = file.relative_to(ROOT).with_suffix("")
+                key = ".".join(rel.parts).removesuffix(".__init__")
+                mods[key] = file
+        graph = {m: set() for m in mods}
+        for key, file in mods.items():
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+            for node in tree.body:
+                if isinstance(node, ast.Import):
+                    deps = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    base = (key if file.name == "__init__.py" else key.rpartition(".")[0]).split(".")
+                    src = ".".join(base[:len(base) + 1 - node.level] + ([node.module] if node.module else [])) if node.level else node.module
+                    deps = ([src] if node.module else []) + [f"{src}.{a.name}" for a in node.names if src]
+                else:
+                    continue
+                for target in deps:
+                    if target in mods and target != key:
+                        graph[key].add(target)
+
+        def reach(start):
+            seen, stack = set(), [start]
+            while stack:
+                cur = stack.pop()
+                if cur not in seen:
+                    seen.add(cur)
+                    stack.extend(graph[cur] - seen)
+            return seen
+
+        cl = {m: reach(m) for m in mods}
+        cycles = sorted({tuple(sorted(d for d in vs if m in cl[d])) for m, vs in cl.items() if len([d for d in vs if m in cl[d]]) > 1})
+        self.assertEqual(cycles, [], f"top-level import cycle: {cycles}")
+
+    def test_build_config_is_frozen_and_separate(self):
+        """Build options live on frozen BuildConfig, not as flat mutable fields on TypedProgram."""
+        from dataclasses import FrozenInstanceError, fields
+        from core.config import BuildConfig
+        from sema.common import TypedProgram
+        cfg = BuildConfig()
+        with self.assertRaises(FrozenInstanceError):
+            cfg.target = "linux-x64"
+        removed = {
+            "target", "cpu", "profile", "checked", "debug_traps", "takes_stops",
+            "emit_exe", "emit_test_runner", "lto", "sanitize", "heap_stats",
+            "check_entry_contracts", "keep_contracts", "clang_flags", "gpu",
+        }
+        tp_fields = {f.name for f in fields(TypedProgram)}
+        self.assertEqual(set(), tp_fields & removed)
+        self.assertIn("build", tp_fields)
+
+    def test_builtin_ops_inventory(self):
+        """core.ops.BUILTIN_OPS covers all APIS, MUTATING_KINDS, and static literal builtin kinds in sema/."""
+        from codegen.library import CODEGEN_OPS
+        from core.ops import BUILTIN_OPS, MUTATING_KINDS
+        from interp.library import INTERP_OPS
+        from sema.names.library import APIS
+        api_kinds = {entry[3] for entry in APIS.values()}
+        self.assertEqual(set(CODEGEN_OPS), api_kinds)
+        self.assertEqual(set(INTERP_OPS), api_kinds)
+        for kind in api_kinds:
+            self.assertIn(f"lib_{kind}", BUILTIN_OPS)
+        for kind in MUTATING_KINDS:
+            self.assertIn(kind, BUILTIN_OPS)
+            self.assertTrue(BUILTIN_OPS[kind].mutates_receiver)
+        literal_kinds = set()
+        for file in sources("sema"):
+            text = file.read_text(encoding="utf-8")
+            for m in re.finditer(r'builtin_calls\[[^\]]+\]\s*=\s*\{\s*"kind"\s*:\s*"([a-z0-9_]+)"', text):
+                if not m.group(1).endswith("_"):
+                    literal_kinds.add(m.group(1))
+        missing = sorted(literal_kinds - set(BUILTIN_OPS))
+        self.assertEqual([], missing, f"sema emits builtin kinds missing from core/ops.py: {missing}")
+
     def test_the_map_is_complete(self):
         text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         there = {f.name for f in ROOT.rglob("*") if f.is_file() and ".kaelo-cache" not in f.parts and ".git" not in f.parts}

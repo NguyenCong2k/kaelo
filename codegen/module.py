@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from core.config import BuildConfig
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import TRIPLES, enum_slot_count, in_box, is_pointer, ll_type
 from sema import TypedProgram
@@ -37,14 +38,15 @@ class FunctionEmitter(BaseMixin, ClearMixin, CMixin, ExpressionsMixin, Container
     """Writes one function."""
 
 
-def generate(typed: TypedProgram) -> tuple[str | None, list[Diagnostic]]:
+def generate(typed: TypedProgram, config: BuildConfig | None = None) -> tuple[str | None, list[Diagnostic]]:
+    cfg = config or typed.build
     typed.runtime_object, typed.glue, typed.literals, typed.constant_lists, typed.symbol_uses, typed.outlined = None, {}, [], {}, {}, {}
-    typed.debug_info = DebugInfoBuilder(typed.ast.span.file, target=typed.target) if typed.profile == "debug" else None
+    typed.debug_info = DebugInfoBuilder(typed.ast.span.file, target=cfg.target) if cfg.profile == "debug" else None
     from . import card
-    typed.card = card.Card(typed) if typed.gpu and typed.target in card.TARGETS else None
+    typed.card = card.Card(typed, cfg) if cfg.gpu and cfg.target in card.TARGETS else None
     parts, inner_types, wrong = [], [], []
     for name in typed.function_order:
-        emitter = FunctionEmitter(typed.functions[name], typed)
+        emitter = FunctionEmitter(typed.functions[name], typed, cfg)
         try:
             parts += ["\n".join(emitter.generate()), *emitter.extra_functions]
             inner_types += emitter.extra_types
@@ -59,7 +61,7 @@ def generate(typed: TypedProgram) -> tuple[str | None, list[Diagnostic]]:
         return None, wrong
     parts += typed.glue.values()
     parallel = any(tf.parallel_info for tf in typed.functions.values())
-    externs = {name: declaration(name, ex, typed) for name, ex in typed.externs.items()}
+    externs = {name: declaration(name, ex, typed, cfg.target) for name, ex in typed.externs.items()}
 
     # The runtime is linked when the code names something that only the runtime has. 128-bit division is a call that clang adds later.
     bare = [re.sub(r";[^\n]*", "", part) for part in parts]
@@ -67,28 +69,28 @@ def generate(typed: TypedProgram) -> tuple[str | None, list[Diagnostic]]:
     own = {name for part in bare for name in re.findall(r"^define [^\n]*?@(\w+)\(", part, re.M)}
     library = bool(named - own - set(externs) - heap.FUNCTIONS - {"llvm"}) or any(
         t in ("i128", "u128") for tf in typed.functions.values() for t in tf.expr_types.values())
-    runtime = library or parallel or typed.debug_traps or typed.takes_stops or typed.profile == "debug" or typed.emit_test_runner
+    runtime = library or parallel or cfg.debug_traps or cfg.takes_stops or cfg.profile == "debug" or cfg.emit_test_runner
 
-    if typed.emit_test_runner:
+    if cfg.emit_test_runner:
         parts.append(_test_entry(typed, parallel))
-    elif typed.emit_exe:
+    elif cfg.emit_exe:
         parts.append(_program_entry(typed, parallel, runtime))
-    memory = heap_types(typed)
+    memory = heap_types(typed, cfg)
     containers = [*(f"{vec_ll_type(t)} = type {{ ptr, i64, i64 }}" for t in memory["lists"]), *["%arena = type { ptr, i64, i64 }"] * memory["arena"]]
     if runtime or named & heap.FUNCTIONS:
-        own_heap = library and typed.target == "win64" and not typed.heap_stats and typed.emit_exe
-        containers.append(heap.heap(typed.target, typed.heap_stats, own_heap))
-    head = [*(f'target triple = "{x}"' for x in [TRIPLES.get(typed.target)] if x), INTRINSICS, *_kept(typed), *externs.values(),
+        own_heap = library and cfg.target == "win64" and not cfg.heap_stats and cfg.emit_exe
+        containers.append(heap.heap(cfg.target, cfg.heap_stats, own_heap))
+    head = [*(f'target triple = "{x}"' for x in [TRIPLES.get(cfg.target)] if x), INTRINSICS, *_kept(typed, cfg), *externs.values(),
             *_types(typed), *containers, *inner_types, *typed.literals]
     text = "\n".join(head) + "\n\n" + "\n\n".join(parts)
     attributes = "nounwind"
-    if typed.target.startswith("linux") and any(typed.in_memory.values()):
+    if cfg.target.startswith("linux") and any(typed.in_memory.values()):
         attributes += ' "probe-stack"="inline-asm"'  # a large frame must not step over the page that guards the stack; Windows checks by itself
-    if typed.sanitize:
-        attributes += f" sanitize_{typed.sanitize}"
+    if cfg.sanitize:
+        attributes += f" sanitize_{cfg.sanitize}"
     if runtime:
         try:
-            text, attributes = _with_runtime(typed, text, attributes)
+            text, attributes = _with_runtime(typed, cfg, text, attributes)
         except (OSError, ValueError) as why:
             return None, [Diagnostic(ErrorCode.E402_CODEGEN_ERROR, str(why))]
     text += f"\n\nattributes #0 = {{ {attributes} }}\n"
@@ -100,9 +102,9 @@ def generate(typed: TypedProgram) -> tuple[str | None, list[Diagnostic]]:
     return text, []
 
 
-def _kept(typed) -> list[str]:
+def _kept(typed, cfg: BuildConfig) -> list[str]:
     """A file without an entry is built to be looked at: its functions stay, but nobody outside sees them."""
-    if not typed.functions or "main" in typed.functions or typed.emit_test_runner or any(
+    if not typed.functions or "main" in typed.functions or cfg.emit_test_runner or any(
             a.name in ("export_c", "test") for tf in typed.functions.values() for a in tf.ast.attributes):
         return []
     names = [f"ptr @kaelo_{name}" for name in typed.function_order]
@@ -141,8 +143,8 @@ def _test_entry(typed, parallel) -> str:
     return _main([f"%code = call i32 @kaelort_test_worker_main(i32 %argc, ptr %argv, ptr @.tests, i64 {len(tests)})"], parallel)
 
 
-def _with_runtime(typed, text, attributes) -> tuple[str, str]:
-    found = cached_runtime(typed)
-    if typed.lto:  # the linker has no -mavx2: every function carries its CPU features
+def _with_runtime(typed, cfg: BuildConfig, text, attributes) -> tuple[str, str]:
+    found = cached_runtime(typed, cfg)
+    if cfg.lto:  # the linker has no -mavx2: every function carries its CPU features
         attributes += " " + found.split("\n", 1)[0].removeprefix("; cpu ")
     return text + "\n\n" + found, attributes

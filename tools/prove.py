@@ -134,8 +134,9 @@ class Bodiless(Exception):
 
 
 class Prover:
-    def __init__(self, typed):
+    def __init__(self, typed, checked: bool | None = None):
         self.typed, self.done, self.busy = typed, {}, set()
+        self.checked = typed.build.checked if checked is None else checked
         self.same_lists = {name for name, tf in typed.functions.items() if tf.module_id == "$std" and tf.ast.name.startswith("equal_lists__")}
         self.relied = {}  # name -> the functions whose contract or body had a part in what was found out about it
         self.walks = {}  # name -> the walk that `done` comes from
@@ -151,17 +152,10 @@ class Prover:
         if self._indirect_req_sigs is None:
             sigs = set()
             for tf in self.typed.functions.values():
-                if tf.before:
-                    for canonical, params, ret in tf.before.fn_refs:
-                        target = self.typed.functions.get(canonical)
-                        if target and target.requires and not of_library(target.ast.span):
-                            sigs.add((params, ret))
-                    continue
-                for info in tf.fn_ptr_calls.values():
-                    if info.get("kind") == "fn_ref":
-                        target = self.typed.functions.get(info["canonical"])
-                        if target and target.requires and not of_library(target.ast.span):
-                            sigs.add((tuple(info["params"]), info["ret"]))
+                for canonical, params, ret in tf.fn_refs():
+                    target = self.typed.functions.get(canonical)
+                    if target and target.requires and not of_library(target.ast.span):
+                        sigs.add((params, ret))
             self._indirect_req_sigs = sigs
         return self._indirect_req_sigs
 
@@ -195,7 +189,8 @@ class Prover:
         """(each `ensure`, each `require` of a function it calls)"""
         tf = self.typed.functions[name]
         if tf.before:
-            if tf.before.ensures is None or (tf.before.indirect_sigs and any(sig in self.indirect_require_sigs() for sig in tf.before.indirect_sigs)):
+            sigs = tf.indirect_sigs()
+            if tf.before.ensures is None or (sigs and any(sig in self.indirect_require_sigs() for sig in sigs)):
                 raise Bodiless(name)
             parts = []
             for kind, part in (("ensure", tf.before.ensures), ("calls", tf.before.calls)):
@@ -336,7 +331,7 @@ class _Walk(LoopProofs):
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
-        if not self.typed.checked:
+        if not self.prover.checked:
             raise GiveUp("--fast arithmetic")
         if tf.extern_calls:
             raise GiveUp("extern call")

@@ -23,14 +23,14 @@ def on_gpu(tf) -> bool:
 
 class Stay:
     """Knows it for one program."""
-    def __init__(self, typed):
-        self.typed, self.known = typed, {}
+    def __init__(self, typed, config=None):
+        self.typed, self.config, self.known = typed, config or typed.build, {}
 
     def lends(self, name) -> bool:
         """Whether lists may stay on the card during the function: it says where they have to come home."""
         if name not in self.known:
             tf = self.typed.functions[name]
-            checked = (*(tf.ast.requires[i] for i in self.typed.checked_requires(tf)), *(ens for ens, _ in tf.promised(self.typed.profile)))
+            checked = (*(tf.ast.requires[i] for i in self.typed.checked_requires(tf, self.config)), *(ens for ens, _ in tf.promised(self.config.profile)))
             self.known[name] = False  # while it is looked at
             self.known[name] = on_gpu(tf) and self.simple(tf, tf.ast.body) and all(self.quiet(tf, x) for x in checked)
         return self.known[name]

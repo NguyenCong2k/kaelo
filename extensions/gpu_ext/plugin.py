@@ -242,7 +242,7 @@ def _gpu_on_sema(typed, ctx: ExtensionContext):
     if diags:
         ctx.diagnostics.extend(diags)
         return None
-    typed.gpu = backend == "card" and ctx.mode != "test"  # a test runs where every machine can run it
+    ctx.metadata["gpu_enabled"] = backend == "card" and ctx.mode != "test"  # a test runs where every machine can run it
     info: dict[str, Any] = {"backend": backend, "functions": names}
     if backend == "wgsl" and ctx.mode in ("release", "debug"):
         from extensions.gpu_ext import wgsl as _wgsl

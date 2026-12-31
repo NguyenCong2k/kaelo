@@ -605,17 +605,19 @@ def _binding_schema(typed, gate_info):
     return fns, structs, exports, abi_hash
 
 
-def abi_metadata_ir(typed, gate_info):
+def abi_metadata_ir(typed, gate_info, config=None):
     """Expose a read-only compatibility identifier for paired wrappers."""
+    cfg = config or typed.build
     digest = _binding_schema(typed, gate_info)[-1]
     return (f'\n@.binding_abi = private constant [65 x i8] c"{digest}\\00"\n'
-            f'define {public(typed.target)}ptr @KaeloAbiHashV05() {{\n'
+            f'define {public(cfg.target)}ptr @KaeloAbiHashV05() {{\n'
             '  ret ptr @.binding_abi\n}\n') + (
-            f'define {public(typed.target)}void @KaeloTakeStops(i32 %on) {{\n  call void @kaelort_take_stops(i32 %on)\n  ret void\n}}\n'
-            f'define {public(typed.target)}ptr @KaeloStopText() {{\n  %text = call ptr @kaelort_stop_text()\n  ret ptr %text\n}}\n' if typed.takes_stops else "")
+            f'define {public(cfg.target)}void @KaeloTakeStops(i32 %on) {{\n  call void @kaelort_take_stops(i32 %on)\n  ret void\n}}\n'
+            f'define {public(cfg.target)}ptr @KaeloStopText() {{\n  %text = call ptr @kaelort_stop_text()\n  ret ptr %text\n}}\n' if cfg.takes_stops else "")
 
 
-def generate_bindings(typed, out_base, dll_name: str, langs, gate_info=None, target: str = "win64"):
+def generate_bindings(typed, out_base, dll_name: str, langs, gate_info=None, target: str = "win64", takes_stops: bool | None = None):
+    stops = typed.build.takes_stops if takes_stops is None else takes_stops
     gate_info = gate_info or {"enabled": False}
     langs = [x.strip().lower() for x in langs if x.strip()]
     fns, structs, exports, abi_hash = _binding_schema(typed, gate_info)
@@ -624,12 +626,12 @@ def generate_bindings(typed, out_base, dll_name: str, langs, gate_info=None, tar
     if "py" in langs:
         py_path = Path(str(out_base) + "_g.py")
         py_path.write_text(_gen_python(fns, structs, exports, gate_info,
-                                       abi_hash, dll_name, target=target, takes_stops=typed.takes_stops), encoding="utf-8", newline="\n")
+                                       abi_hash, dll_name, target=target, takes_stops=stops), encoding="utf-8", newline="\n")
         files["py"] = str(py_path)
     if "cs" in langs:
         cs_path = Path(str(out_base) + ".g.cs")
         cs_path.write_text(_gen_cs(fns, structs, exports, gate_info,
-                                   abi_hash, dll_name, target=target, takes_stops=typed.takes_stops), encoding="utf-8", newline="\n")
+                                   abi_hash, dll_name, target=target, takes_stops=stops), encoding="utf-8", newline="\n")
         files["cs"] = str(cs_path)
     return {
         "langs": langs,

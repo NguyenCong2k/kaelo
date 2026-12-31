@@ -4,14 +4,14 @@ a source that has changed is read again, and what a command loads for the first 
 import marshal
 import os
 import sys
-import time
 from functools import cache
+
+from .cache_policy import DAY, KEPT, STALE_TMP, sweep
+
+__all__ = ["DAY", "KEPT", "STALE_TMP", "Modules", "folder", "modules", "sweep"]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYTHON = os.path.dirname(os.__file__)
-DAY = 24 * 60 * 60
-KEPT = 7 * DAY
-STALE_TMP = 60 * 60  # a command that was stopped leaves a `tmp...` folder: after an hour it goes, even before the daily sweep
 Spec = type(sys.__spec__)
 
 
@@ -108,83 +108,6 @@ class Modules:
                 os.unlink(part)
         except (OSError, SyntaxError):  # nothing can be written here, or somebody is writing a source right now
             pass
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether a process with this id is still running; conservative on platforms where it cannot be asked."""
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        import ctypes
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-        kernel.OpenProcess.restype = ctypes.c_void_p
-        kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-        kernel.GetExitCodeProcess.restype = ctypes.c_int
-        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-        kernel.CloseHandle.restype = ctypes.c_int
-        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
-        finally:
-            kernel.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
-def _lease_held(path: str) -> bool:
-    """A temp folder can keep a `.kaelo-active` file with the pid that owns it; a live owner protects it from age cleanup."""
-    try:
-        with open(os.path.join(path, ".kaelo-active"), "r", encoding="ascii") as file:
-            return _pid_alive(int(file.read().strip()))
-    except (OSError, ValueError):
-        return False
-
-
-def _clear(path: str) -> None:
-    try:
-        if os.path.isdir(path):
-            import shutil
-            shutil.rmtree(path)
-        else:
-            os.unlink(path)
-    except OSError:  # somebody uses it, or it is gone already
-        pass
-
-
-def sweep(here: str):
-    """Once a day, whatever was made too long ago goes away: most of it was made from a source that looks different by now. If somebody
-    needs one of these again, it is made again. Temp folders left behind by a command that was stopped go after an hour, unless a
-    live owner is recorded in their `.kaelo-active` file."""
-    now, mark = time.time(), os.path.join(here, "swept")
-    try:
-        with os.scandir(here) as found:
-            stale = [f.path for f in found
-                     if f.name.startswith(("tmp", "kaelo-work-")) and f.is_dir(follow_symlinks=False)
-                     and now - f.stat().st_mtime > STALE_TMP and not _lease_held(f.path)]
-    except OSError:
-        stale = []
-    for path in stale:
-        _clear(path)
-    try:
-        if os.path.exists(mark) and now - os.stat(mark).st_mtime < DAY:
-            return
-        with open(mark, "w"), os.scandir(here) as found:
-            old = [f.path for f in found if now - f.stat().st_mtime > KEPT and not _lease_held(f.path)]
-    except OSError:
-        return
-    for path in old:
-        _clear(path)
 
 
 def modules() -> Modules:

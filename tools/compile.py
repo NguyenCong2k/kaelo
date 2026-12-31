@@ -13,6 +13,7 @@ from pathlib import Path
 from codegen import generate
 from codegen.c_abi import shims
 from core.clang import cache_dir, clang, digest, ensure_llvm_path, keep, run_clang
+from core.config import BuildConfig
 from core.diagnostics import ErrorCode
 from core.layout import TRIPLES
 from runtime.cache import can_lto, linker_flags
@@ -93,22 +94,31 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
         flags += ["-fsanitize=" + {"address": "address,undefined"}.get(sanitize, sanitize), "-fno-sanitize-recover=all", "-g"]
     # Slightly below the default of 300: a loop that is unrolled as a whole runs out of registers.
     level = ["-O0"] if quick else ["-O0", "-g", *["-gcodeview"] * (target == "win64")] if debug else ["-O3", "-mllvm", "-unroll-threshold=250"]
-    typed.target, typed.cpu, typed.profile, typed.clang_flags = target, cpu, profile, flags
-    typed.takes_stops = with_bindings and not sanitize
-    typed.checked, typed.debug_traps = debug or not fast, debug_traps or debug or kind == "exe" or typed.takes_stops
-    typed.emit_exe, typed.emit_test_runner = kind == "exe" and not test_runner, test_runner
-    typed.lto = kind in ("exe", "dll") and not debug and not test_runner and not sanitize and can_lto(target)
-    typed.sanitize = sanitize
-    typed.heap_stats, typed.check_entry_contracts, typed.keep_contracts = heap_stats, check_entry, keep_contracts
-    doubts, calls = ([], []) if debug else plan_contracts(typed, kind, fast, keep_ensure or keep_contracts)
-    text, wrong = generate(typed)
+    takes_stops = with_bindings and not sanitize
+    config = BuildConfig(
+        target=target, cpu=cpu, profile=profile, clang_flags=tuple(flags),
+        takes_stops=takes_stops,
+        checked=debug or not fast,
+        debug_traps=debug_traps or debug or kind == "exe" or takes_stops,
+        emit_exe=kind == "exe" and not test_runner,
+        emit_test_runner=test_runner,
+        lto=kind in ("exe", "dll") and not debug and not test_runner and not sanitize and can_lto(target),
+        sanitize=sanitize,
+        heap_stats=heap_stats,
+        check_entry_contracts=check_entry,
+        keep_contracts=keep_contracts,
+        gpu=bool(checked.context.metadata.get("gpu_enabled", False)),
+    )
+    doubts, calls = ([], []) if debug else plan_contracts(typed, kind, fast, keep_ensure or keep_contracts, config)
+    text, wrong = generate(typed, config)
     checked.stop_for(wrong)
     text = checked.stage("on_ir", text)
     abi_session = checked.context.metadata.get("abi_session") or {"enabled": False}
     if with_bindings:
-        text += abi_metadata_ir(typed, abi_session)
+        text += abi_metadata_ir(typed, abi_session, config)
     out.parent.mkdir(parents=True, exist_ok=True)
-    made = {"clang_flags": flags, "runtime_object": typed.runtime_object, **(checked.context.metadata.get("build_info") or {})}
+    made = {"clang_flags": flags, "cpu": config.cpu, "takes_stops": config.takes_stops, "runtime_object": typed.runtime_object,
+            **(checked.context.metadata.get("build_info") or {})}
     made.update(not_proven=doubts, unproven_calls=calls)
     if kind == "ll":
         out.write_text(text, encoding="utf-8", newline="\n")
@@ -121,7 +131,7 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
             command.append("-c")
             made["c_objects"] = c_objects(checked, flags, debug and not quick, target, [])
         else:
-            if typed.lto and typed.runtime_object:
+            if config.lto and typed.runtime_object:
                 command += ["-flto", "-Wl,/opt:lldlto=3"]
             dirs, libs, files = link
             files = (*files, *(checked.front.project.files if checked.front.project else ()))
@@ -149,15 +159,16 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     return made
 
 
-def plan_contracts(typed, kind, fast, keep_ensure):
+def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = None):
     """Select release checks before lowering. Only an explicit proof at every direct call
     can remove a precondition. A reference, an external caller or wrapping arithmetic
     makes that proof insufficient."""
-    prover, needed, indirect = Prover(typed), set(), set()
+    cfg = config or typed.build
+    prover, needed, indirect = Prover(typed, checked=cfg.checked), set(), set()
     doubts, open_calls = [], []
     for name, tf in typed.functions.items():
         tf.kept = tf.kept_requires = ()
-        indirect.update(info["canonical"] for info in tf.fn_ptr_calls.values() if info["kind"] == "fn_ref")
+        indirect.update(canonical for canonical, _params, _ret in tf.fn_refs())
         if not prover.has(name):
             continue
         calls = []
@@ -169,11 +180,11 @@ def plan_contracts(typed, kind, fast, keep_ensure):
                 if not p.proven:
                     doubts.append({"file": clause.span.file, "line": p.line, "ensure": p.text, "checked": keep_ensure})
             open_calls.extend((tf.ast.span.file, p) for p in calls if not p.proven)
-        if typed.keep_contracts:
+        if cfg.keep_contracts:
             proven = {p.call_site for p in calls if p.proven}
             needed.update((site.callee, site.require_id) for site, _ in prover.required_calls(tf) if site.callee != "*" and site not in proven)
 
-    if typed.keep_contracts:
+    if cfg.keep_contracts:
         for name, tf in typed.functions.items():
             if not tf.requires or of_library(tf.ast.span):
                 continue
@@ -183,9 +194,9 @@ def plan_contracts(typed, kind, fast, keep_ensure):
     calls = []
     for file, p in open_calls:
         if p.call_site.callee == "*":
-            calls.append({"file": file, "line": p.line, "require": p.text, "checked": bool(typed.keep_contracts), "indirect": True})
+            calls.append({"file": file, "line": p.line, "require": p.text, "checked": bool(cfg.keep_contracts), "indirect": True})
             continue
         callee = typed.functions[p.call_site.callee]
-        checked = any(callee.ast.requires[i].node_id == p.call_site.require_id for i in typed.checked_requires(callee))
+        checked = any(callee.ast.requires[i].node_id == p.call_site.require_id for i in typed.checked_requires(callee, cfg))
         calls.append({"file": file, "line": p.line, "require": p.text, "checked": checked})
     return doubts, calls

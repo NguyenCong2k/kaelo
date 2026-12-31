@@ -55,7 +55,7 @@ def written(program) -> tuple:
 
 def certificate(checked, ns, out: Path, made: dict) -> dict:
     """What there is to say about `out`, which was just built: of what the file itself offers, and of whatever others can call in the library."""
-    typed, found, prover, here = checked.typed, effects(checked.typed), Prover(checked.typed), out.resolve().parent
+    typed, found, prover, here = checked.typed, effects(checked.typed), Prover(checked.typed, checked=not ns.fast), out.resolve().parent
 
     def place(path):
         """Seen from where the note lies, so that it does not say where on this machine."""

@@ -6,6 +6,7 @@ import os
 import sys
 from functools import cache
 
+from .cache_policy import atomic_write_bytes
 from .clang import cache_dir
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,11 +40,4 @@ def load(name: str, made_from: bytes) -> bytes | None:
 
 
 def save(name: str, made_from: bytes, data: bytes):
-    place = cache_dir() / name
-    new = place.with_suffix(f".{os.getpid()}")
-    try:
-        place.parent.mkdir(parents=True, exist_ok=True)
-        new.write_bytes(made_from + data)
-        os.replace(new, place)
-    except OSError:  # nothing can be written here, or another Kaelo reads the old one: then the next one writes it
-        new.unlink(missing_ok=True)
+    atomic_write_bytes(cache_dir() / name, made_from + data)

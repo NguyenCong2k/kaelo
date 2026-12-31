@@ -1,0 +1,196 @@
+"""Single inventory of builtin operation kinds emitted by `sema/` and consumed by `interp/`, `codegen/`, and `tools/`."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class OpSpec:
+    kind: str
+    category: str
+    mutates_receiver: bool = False
+    effect: str | None = None
+
+
+def _spec(kind: str, category: str, mutates_receiver: bool = False, effect: str | None = None) -> tuple[str, OpSpec]:
+    return kind, OpSpec(kind, category, mutates_receiver, effect)
+
+
+_RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
+    # ---- Standard library APIS (33 operations, dispatched via CODEGEN_OPS / INTERP_OPS) ----
+    _spec("lib_env_args", "stdlib", effect="env"),
+    _spec("lib_env_var", "stdlib", effect="env"),
+    _spec("lib_println_str", "stdlib", effect="io"),
+    _spec("lib_print_str", "stdlib", effect="io"),
+    _spec("lib_eprintln", "stdlib", effect="io"),
+    _spec("lib_read_line", "stdlib", effect="io"),
+    _spec("lib_fs_read", "stdlib", effect="fs"),
+    _spec("lib_fs_write", "stdlib", effect="fs"),
+    _spec("lib_fs_append", "stdlib", effect="fs"),
+    _spec("lib_fs_list", "stdlib", effect="fs"),
+    _spec("lib_fs_make_folder", "stdlib", effect="fs"),
+    _spec("lib_fs_remove", "stdlib", effect="fs"),
+    _spec("lib_fs_move", "stdlib", effect="fs"),
+    _spec("lib_fs_copy", "stdlib", effect="fs"),
+    _spec("lib_fs_size", "stdlib", effect="fs"),
+    _spec("lib_fs_modified", "stdlib", effect="fs"),
+    _spec("lib_fs_is_link", "stdlib", effect="fs"),
+    _spec("lib_fs_temp_folder", "stdlib", effect="fs"),
+    _spec("lib_fs_is_folder", "stdlib", effect="fs"),
+    _spec("lib_read_bytes", "stdlib", effect="fs"),
+    _spec("lib_write_bytes", "stdlib", effect="fs"),
+    _spec("lib_fs_exists", "stdlib", effect="fs"),
+    _spec("lib_clock_ns", "stdlib", effect="clock"),
+    _spec("lib_clock_unix", "stdlib", effect="clock"),
+    _spec("lib_clock_local", "stdlib", effect="clock"),
+    _spec("lib_now", "stdlib", effect="clock"),
+    _spec("lib_sleep", "stdlib", effect="clock"),
+    _spec("lib_proc_run", "stdlib", effect="proc"),
+    _spec("lib_exit", "stdlib", effect="proc"),
+    _spec("lib_random_unit", "stdlib", effect="rand"),
+    _spec("lib_random_between", "stdlib", effect="rand"),
+    _spec("lib_secret_differ", "stdlib"),
+    _spec("lib_secret_wipe", "stdlib"),
+
+    # ---- Vectors ----
+    _spec("vec_new", "vec"),
+    _spec("vec_push", "vec", mutates_receiver=True),
+    _spec("vec_pop", "vec", mutates_receiver=True),
+    _spec("vec_try_pop", "vec", mutates_receiver=True),
+    _spec("vec_clear", "vec", mutates_receiver=True),
+    _spec("vec_reserve", "vec", mutates_receiver=True),
+    _spec("vec_resize", "vec", mutates_receiver=True),
+    _spec("vec_truncate", "vec", mutates_receiver=True),
+    _spec("vec_swap", "vec", mutates_receiver=True),
+    _spec("vec_swap_remove", "vec", mutates_receiver=True),
+    _spec("vec_reverse", "vec", mutates_receiver=True),
+    _spec("vec_sort", "vec", mutates_receiver=True),
+    _spec("vec_extend_from_slice", "vec", mutates_receiver=True),
+    _spec("vec_clone", "vec"),
+    _spec("vec_capacity", "vec"),
+
+    # ---- Slices & views ----
+    _spec("slice_view", "slice"),
+    _spec("slice_first", "slice"),
+    _spec("slice_last", "slice"),
+    _spec("slice_fill", "slice", mutates_receiver=True),
+    _spec("slice_swap", "slice", mutates_receiver=True),
+    _spec("slice_copy_from_slice", "slice", mutates_receiver=True),
+    _spec("split_at", "slice"),
+
+    # ---- Arenas ----
+    _spec("arena_new", "arena"),
+    _spec("arena_alloc", "arena"),
+    _spec("arena_mark", "arena"),
+    _spec("arena_rewind", "arena", mutates_receiver=True),
+    _spec("arena_reset", "arena", mutates_receiver=True),
+
+    # ---- Maps & Sets ----
+    _spec("map_slot", "map"),
+    _spec("lib_map_new", "map"),
+    _spec("lib_insert", "map", mutates_receiver=True),
+    _spec("lib_get", "map"),
+    _spec("lib_look", "map"),
+    _spec("lib_remove", "map", mutates_receiver=True),
+    _spec("lib_contains", "map"),
+    _spec("lib_map_clear", "map", mutates_receiver=True),
+    _spec("lib_map_keys", "map"),
+    _spec("lib_set_new", "set"),
+    _spec("lib_set_insert", "set", mutates_receiver=True),
+    _spec("lib_set_remove", "set", mutates_receiver=True),
+    _spec("lib_set_contains", "set"),
+    _spec("lib_set_clear", "set", mutates_receiver=True),
+    _spec("lib_set_keys", "set"),
+
+    # ---- Strings, parsing, formatting ----
+    _spec("lib_new", "text"),
+    _spec("lib_from_str", "text"),
+    _spec("lib_literal", "text"),
+    _spec("lib_utf8", "text"),
+    _spec("lib_trim", "text"),
+    _spec("lib_cut", "text"),
+    _spec("lib_as_str", "text"),
+    _spec("lib_as_bytes", "text"),
+    _spec("lib_split", "text"),
+    _spec("lib_str_clone", "text"),
+    _spec("lib_push_str", "text", mutates_receiver=True),
+    _spec("lib_push_byte", "text", mutates_receiver=True),
+    _spec("lib_push_i64", "text", mutates_receiver=True),
+    _spec("lib_push_u64", "text", mutates_receiver=True),
+    _spec("lib_push_f64", "text", mutates_receiver=True),
+    _spec("lib_push_f32", "text", mutates_receiver=True),
+    _spec("lib_push_word", "text", mutates_receiver=True),
+    _spec("lib_word_at", "text"),
+    _spec("lib_str_contains", "text"),
+    _spec("lib_str_starts_with", "text"),
+    _spec("lib_str_ends_with", "text"),
+    _spec("lib_str_find", "text"),
+    _spec("lib_str_find_last", "text"),
+    _spec("lib_str_parse_i64", "text"),
+    _spec("lib_str_parse_f64", "text"),
+    _spec("lib_text_fixed", "text"),
+    _spec("lib_text_i64", "text"),
+    _spec("lib_text_u64", "text"),
+    _spec("lib_text_f64", "text"),
+    _spec("lib_text_f32", "text"),
+    _spec("lib_cmp", "text"),
+    _spec("lib_eq", "text"),
+    _spec("lib_len", "text"),
+
+    # ---- Option / Result / control / ownership ----
+    _spec("lib_opt_is_some", "control"),
+    _spec("lib_opt_is_none", "control"),
+    _spec("lib_res_is_ok", "control"),
+    _spec("lib_res_is_err", "control"),
+    _spec("lib_try", "control"),
+    _spec("lib_unwrap_or", "control"),
+    _spec("lib_panic", "control"),
+    _spec("lib_hole", "control"),
+    _spec("lib_box", "memory"),
+    _spec("lib_take", "memory"),
+    _spec("lib_copy", "memory"),
+    _spec("deep_clone", "memory"),
+    _spec("lib_sort_by", "seq"),
+    _spec("array_of", "array"),
+    _spec("array_fill", "array"),
+    _spec("constant", "const"),
+
+    # ---- RNG ----
+    _spec("lib_rng_seed", "rng"),
+    _spec("lib_rng_u64", "rng", mutates_receiver=True),
+    _spec("lib_rng_f64", "rng", mutates_receiver=True),
+    _spec("lib_rng_range", "rng", mutates_receiver=True),
+
+    # ---- Concurrency ----
+    _spec("lib_chan_new", "shared"),
+    _spec("lib_chan_send", "shared"),
+    _spec("lib_chan_receive", "shared"),
+    _spec("lib_chan_close", "shared"),
+    _spec("lib_mutex_new", "shared"),
+    _spec("lib_into_inner", "shared"),
+    _spec("lib_atomic_new", "shared"),
+    _spec("lib_atomic_load", "shared"),
+    _spec("lib_atomic_store", "shared"),
+    _spec("lib_atomic_swap", "shared"),
+    _spec("lib_atomic_cmp", "shared"),
+    _spec("lib_atomic_add", "shared"),
+    _spec("lib_atomic_sub", "shared"),
+    _spec("lib_atomic_min", "shared"),
+    _spec("lib_atomic_max", "shared"),
+
+    # ---- FFI & pointers ----
+    _spec("lib_is_null", "ffi"),
+    _spec("lib_as_ptr", "ffi"),
+    _spec("lib_as_mut_ptr", "ffi"),
+    _spec("lib_addr", "ffi"),
+    _spec("lib_c_text", "ffi"),
+    _spec("lib_from_cstr", "ffi"),
+    _spec("lib_cptr_to_slice", "ffi"),
+    _spec("lib_box_into_raw", "ffi"),
+    _spec("lib_box_from_raw", "ffi"),
+    _spec("lib_with_box_mut", "ffi"),
+    _spec("lib_with_cstr", "ffi"),
+)
+
+BUILTIN_OPS: dict[str, OpSpec] = dict(_RAW_OPS)
+MUTATING_KINDS: frozenset[str] = frozenset(kind for kind, spec in BUILTIN_OPS.items() if spec.mutates_receiver)

@@ -79,16 +79,14 @@ def shown(d) -> str:
 
 def compile_library(program, path: Path, build="release", **options):
     """Build a checked program as a shared library; returns (LLVM text, typed program)."""
+    from core.config import BuildConfig
     typed, errors = check_program(program, attribute_policy=ATTRIBUTE_POLICY)
     assert typed and not errors, "\n".join(map(shown, errors))
-    typed.target, typed.profile = "win64" if sys.platform == "win32" else "linux64", build
-    typed.clang_flags = ["-mavx2"]
-    for name, value in options.items():
-        setattr(typed, name, value)
-    ir, errors = generate(typed)
+    cfg = BuildConfig(target="win64" if sys.platform == "win32" else "linux64", profile=build, clang_flags=("-mavx2",), **options)
+    ir, errors = generate(typed, cfg)
     assert ir and not errors, "\n".join(map(shown, errors))
     runtime = [typed.runtime_object] if typed.runtime_object else []
-    done = subprocess.run(["clang", "-shared", BUILDS[build], "-mavx2", *linker_flags(typed.target), "-x", "ir", "-", "-x", "none",
+    done = subprocess.run(["clang", "-shared", BUILDS[build], "-mavx2", *linker_flags(cfg.target), "-x", "ir", "-", "-x", "none",
                            *runtime, "-o", str(path)], input=ir, text=True, capture_output=True)
     assert not done.returncode, done.stderr[:2000]
     return ir, typed

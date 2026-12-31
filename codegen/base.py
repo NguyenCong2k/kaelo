@@ -45,7 +45,7 @@ def old_values(promised) -> list:
     return [x for clause, _ in promised for x in walk(clause) if isinstance(x, OldExpr)]
 
 
-def heap_types(typed: TypedProgram) -> dict:
+def heap_types(typed: TypedProgram, config=None) -> dict:
     """Which lists and arenas the program uses."""
     vec_elems: set[str] = set()
     use_arena = False
@@ -79,8 +79,9 @@ def heap_types(typed: TypedProgram) -> dict:
 
     for t in (*typed.structs, *typed.enums):
         scan_type(t)
+    cfg = config or typed.build
     for tf in typed.functions.values():
-        copied = old_values(tf.promised(typed.profile))
+        copied = old_values(tf.promised(cfg.profile))
         for t in tf.param_types.values():
             scan_type(made("Vec", slice_elem(t)) if copied and slice_elem(t) else t)
         for t in tf.decl_types.values():
@@ -189,10 +190,11 @@ class BaseMixin:
         self.emit(f"call void {glue(self, t, True)}(ptr {kept})")
         return value if self.in_memory(t) else self.get(t, kept)
 
-    def __init__(self, tf: TypedFunction, typed: TypedProgram):
+    def __init__(self, tf: TypedFunction, typed: TypedProgram, config=None):
         self.tf = tf
         self.fn = tf.ast
         self.typed = typed
+        self.config = config or typed.build
         self.structs = typed.structs
         self.enums = typed.enums
         self.canonical = tf.canonical_name or tf.ast.name
@@ -212,9 +214,9 @@ class BaseMixin:
         self.block_return_stack: list[dict] = []
         self.extra_types: list[str] = []
         self.extra_functions: list[str] = []
-        self.target = typed.target
-        self.profile = typed.profile
-        self.checked = typed.checked  # + - * stop the program when the result does not fit
+        self.target = self.config.target
+        self.profile = self.config.profile
+        self.checked = self.config.checked  # + - * stop the program when the result does not fit
         self.debug_info = typed.debug_info
         self._cur_sp_id: int | None = None
         self._cur_node = None
@@ -322,7 +324,7 @@ class BaseMixin:
 
     def is_told(self, tf) -> bool:
         """Does this function get one argument more, the place that called it? Those of the library do, to name it when they stop."""
-        return self.typed.debug_traps and tf.module_id == UNIT
+        return self.config.debug_traps and tf.module_id == UNIT
 
     def caller_of(self, node) -> str:
         """That argument, for a call that stands at `node`: a pointer to a file, a line and a column."""
@@ -346,7 +348,7 @@ class BaseMixin:
         return f"ptr {file}, i64 {line}, i64 {col}"
 
     def emit_trap(self, reason: str | None = None, node=None):
-        if self.typed.debug_traps:
+        if self.config.debug_traps:
             place = self.place_of(node or self._cur_node or self.fn)
             self.emit(f"call void @stop_at(ptr {self._cstr_const(reason or 'guard', 'tr')}, {place})")
         self.emit("call void @llvm.trap()")
@@ -472,7 +474,7 @@ class BaseMixin:
         return self.lower_expr(clause)
 
     def _emit_requires(self):
-        for i in self.typed.checked_requires(self.tf):
+        for i in self.typed.checked_requires(self.tf, self.config):
             req, written = self.fn.requires[i], self.tf.requires[i]
             self._cur_node = req
             ok_v = self._lower_contract_bool(req)

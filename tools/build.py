@@ -56,12 +56,12 @@ def build(ns) -> int:
             library = out.name if kind in ("dll", "so") else out.with_suffix(suffix("dll", target)).name
             abi_session = checked.context.metadata.get("abi_session") or {"enabled": False}
             made["bindgen"] = generate_bindings(checked.typed, base, library, languages, gate_info=abi_session,
-                                                target=target)
+                                                target=target, takes_stops=made["takes_stops"])
     except ValueError as wrong:  # what a function takes or gives has no form in that language
         refuse(str(wrong), code=ErrorCode.E402_CODEGEN_ERROR)
     context = checked.context
     answer = {
-        "ok": True, "file": front.path, "out": str(out), "emit": kind, "profile": profile, "target": target, "cpu": checked.typed.cpu,
+        "ok": True, "file": front.path, "out": str(out), "emit": kind, "profile": profile, "target": target, "cpu": made["cpu"],
         "heap_stats": heap_stats, **made,
         "gpu": context.metadata.get("gpu_info"), "extensions": {"active": [e.name for e in checked.active], "hook_trace": context.hook_trace},
         "functions": [{"name": n, "signature": f.signature_text, "contract_hash": f.contract_hash} for n, f in checked.own_functions()],

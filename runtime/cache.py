@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
+from core.cache_policy import write_lease
 from core.clang import cache_dir, clang as find_clang
 
 SOURCE = Path(__file__).with_name("runtime.c")
@@ -85,19 +86,20 @@ def _declarations(ir):
         yield f"declare {result} @{name}({', '.join(args)})"
 
 
-def cached_runtime(typed):
+def cached_runtime(typed, config=None):
+    cfg = config or typed.build
     clang = find_clang()
     src = SOURCE
-    flags = [*typed.clang_flags, "-ffreestanding", *["-g0"] * (typed.sanitize != "thread"),  # it says where the threads meet
-             "-O0" if typed.profile == "debug" else "-O3"]
-    if typed.target != "win64":
+    flags = [*cfg.clang_flags, "-ffreestanding", *["-g0"] * (cfg.sanitize != "thread"),  # it says where the threads meet
+             "-O0" if cfg.profile == "debug" else "-O3"]
+    if cfg.target != "win64":
         flags.append("-fPIC")
     # Each thread keeps freed strings for itself. The threads of a host that loads a library may end
     # any time, and what they keep would be lost.
-    if not typed.heap_stats and typed.emit_exe:
+    if not cfg.heap_stats and cfg.emit_exe:
         flags.append("-DKAELO_FAST_HEAP")
-    lto = ["-flto"] if typed.lto else []
-    key = (clang, os.stat(clang).st_mtime_ns, flags, typed.target, typed.heap_stats, lto, 6)
+    lto = ["-flto"] if cfg.lto else []
+    key = (clang, os.stat(clang).st_mtime_ns, flags, cfg.target, cfg.heap_stats, lto, 6)
     digest = sha256(b"".join(p.read_bytes() for p in (*sorted(src.parent.glob("*.c")), Path(__file__))) + repr(key).encode()).hexdigest()
     root = cache_dir()
     obj = root / ("runtime_" + digest + ".obj")
@@ -110,7 +112,7 @@ def cached_runtime(typed):
                 return decl.read_text(encoding="utf-8")
             tmp = Path(td)
             # Not matched by the one-hour `tmp*` sweep; the lease also documents the owner for any cleanup tool.
-            (tmp / ".kaelo-active").write_text(str(os.getpid()), encoding="ascii")
+            write_lease(tmp)
             def compile_file(*args):
                 p = subprocess.run([clang, *flags, *args], capture_output=True, text=True)
                 if p.returncode:
@@ -118,7 +120,7 @@ def cached_runtime(typed):
                 return p.stdout
             (tmp / "powers.h").write_text("\n".join(_powers()), encoding="utf-8")
             ir = compile_file(f"-I{tmp}", "-S", "-emit-llvm", str(src), "-o", "-")
-            if typed.target == "win64":
+            if cfg.target == "win64":
                 ir = re.sub(r"(?m)^define dso_local (.*?@kaelort_(?:threads_spawned|handles_closed|pool_shutdown)\()",
                             r"define dllexport \1", ir)
             if lto:
@@ -127,7 +129,7 @@ def cached_runtime(typed):
             (tmp / "rt.ll").write_text(ir, encoding="utf-8")
             if "-Xclang" in flags:  # it is there already: see RACES in tools/build.py
                 del flags[(at := flags.index("-Xclang")):at + 2]
-            compile_file(*lto, *["-fno-sanitize=all"] * bool(typed.sanitize), "-c", str(tmp / "rt.ll"), "-o", str(tmp / obj.name))
+            compile_file(*lto, *["-fno-sanitize=all"] * bool(cfg.sanitize), "-c", str(tmp / "rt.ll"), "-o", str(tmp / obj.name))
             cpu = re.search(r'"target-cpu".*?(?= })', ir)
             lines = [f"; cpu {cpu[0] if cpu else ''}", *_declarations(ir)]
             (tmp / decl.name).write_text("\n".join(lines), encoding="utf-8")

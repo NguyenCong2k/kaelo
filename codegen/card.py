@@ -79,10 +79,11 @@ def goes_there(typed, t, seen=()) -> bool:
 
 class Card:
     """What the card runs of one program."""
-    def __init__(self, typed):
-        self.typed, self.parts, self.types, self.stops, self.loops = typed, [], [], [], []
+    def __init__(self, typed, config=None):
+        self.typed, self.config = typed, config or typed.build
+        self.parts, self.types, self.stops, self.loops = [], [], [], []
         self.kernels = {PTX_START: [], CL_START: []}
-        self.stay = Stay(typed)
+        self.stay = Stay(typed, self.config)
         self.wanted, self.made = [], set()  # functions that a loop calls
 
     def stop(self, reason, node) -> int:
@@ -109,7 +110,7 @@ class Card:
                 if way := calls_itself(name, typed):
                     raise CodegenAbort(Diagnostic(ErrorCode.E216_UNSUPPORTED_TYPE, f"a loop of a @gpu function runs on a graphics card, and there no function calls itself: {' -> '.join(way)}",
                                                   span=tf.ast.span, node_id=tf.ast.node_id, suggested_fix="write it as a loop"))
-                emitter = CardEmitter(replace(tf, ast=replace(tf.ast, attributes=())), typed)
+                emitter = CardEmitter(replace(tf, ast=replace(tf.ast, attributes=())), typed, self.config)
                 self.parts.append("\n".join(emitter.generate()))
             else:
                 self.parts.append(typed.glue[name])
@@ -127,7 +128,7 @@ class Card:
 
     def descriptions(self) -> list[str]:
         """What the runtime reads: the code, the stops, and for each loop what its context holds."""
-        says = self.typed.debug_traps
+        says = self.config.debug_traps
         texts, out = {}, []
 
         def text(x):
@@ -182,8 +183,8 @@ class CardEmitter(FunctionEmitter):
     """Writes one function, or the body of a loop, for the card."""
     divides_wide = True
 
-    def __init__(self, tf, typed):
-        super().__init__(tf, typed)
+    def __init__(self, tf, typed, config=None):
+        super().__init__(tf, typed, config)
         self.debug_info = None
 
     def refuse(self, what, node):
@@ -259,7 +260,7 @@ def use_of(tf, loop, decl) -> int:
 def add_loop(g, s, context, held, tag) -> str | None:
     """The loop `s` of `g` for the card; returns the symbol of its description."""
     typed, info = g.typed, g.tf.parallel_info[s.node_id]
-    there = CardEmitter(g.tf, typed)
+    there = CardEmitter(g.tf, typed, g.config)
     fields = []
     for d, typ, how, at in held:
         elem, written = vec_elem(typ) or slice_elem(typ), d in info["written"]
@@ -353,10 +354,11 @@ def calls_itself(start, typed) -> list[str] | None:
     return visit(start)
 
 
-def check(typed) -> list[Diagnostic]:
+def check(typed, config=None) -> list[Diagnostic]:
     """What stands in the way of running the loops of this program on a card."""
+    cfg = config or typed.build
     typed.glue, typed.literals, typed.constant_lists, typed.symbol_uses, typed.outlined, typed.debug_info = {}, [], {}, {}, {}, None
-    typed.card, wrong = Card(typed), []
+    typed.card, wrong = Card(typed, cfg), []
     for name in typed.function_order:
         tf = typed.functions[name]
         if not on_gpu(tf):
@@ -366,7 +368,7 @@ def check(typed) -> list[Diagnostic]:
             wrong.append(Diagnostic(ErrorCode.E216_UNSUPPORTED_TYPE, f"the @gpu function '{tf.ast.name}' has no 'parallel for'", span=tf.ast.span, node_id=tf.ast.node_id,
                                     suggested_fix="write what happens to one item inside 'parallel for i in 0..out.len { ... }'"))
         try:
-            FunctionEmitter(tf, typed).generate()
+            FunctionEmitter(tf, typed, cfg).generate()
             typed.card.code()
         except CodegenAbort as why:
             wrong.append(why.diagnostic)

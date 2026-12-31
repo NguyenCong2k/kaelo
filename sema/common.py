@@ -5,17 +5,11 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from typing import Any, Callable, NamedTuple
 
+from core.config import BuildConfig
 from core.layout import INT_TYPES, PRIM_SIZES, SIGNED_INTS, in_memory
+from core.ops import MUTATING_KINDS
 from core.tree import Binary, BlockExpr, Call, Cast, IfExpr, Lit, Match, Var, operands
 from core.types import LIVE, args_of, is_a, is_shared
-
-MUTATING_KINDS = frozenset("""
-    vec_push vec_pop vec_clear vec_reserve vec_resize vec_swap vec_reverse vec_extend_from_slice
-    arena_rewind arena_reset lib_insert lib_remove lib_push_str lib_push_i64 lib_push_u64 lib_push_f64 lib_push_f32
-    lib_push_byte lib_map_clear slice_fill slice_swap slice_copy_from_slice
-    lib_rng_u64 lib_rng_f64 lib_rng_range
-    lib_set_insert lib_set_remove lib_set_clear vec_truncate vec_swap_remove vec_try_pop vec_sort
-""".split())
 
 NUMBER_METHODS = {  # name: (the numbers that have it, how many more numbers it takes, what it gives; None: the same type)
     **dict.fromkeys(("sqrt", "floor", "ceil", "round", "sin", "cos", "exp", "ln"), ("float", 0, None)), "pow": ("float", 1, None),
@@ -164,6 +158,26 @@ class TypedFunction:
         """Each `ensure` that is checked when the function ends, with its text."""
         return [both for i, both in enumerate(zip(self.ast.ensures, self.ensures)) if profile == "debug" or i in self.kept]
 
+    def fn_refs(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+        """First-class function references `(canonical, params, ret)`, hiding whether the body came from cache."""
+        if self.before:
+            return tuple(self.before.fn_refs)
+        return tuple(
+            (info["canonical"], tuple(info["params"]), info["ret"])
+            for info in self.fn_ptr_calls.values()
+            if info.get("kind") == "fn_ref"
+        )
+
+    def indirect_sigs(self) -> tuple[tuple[tuple[str, ...], str], ...]:
+        """Indirect call signatures `(params, ret)`, hiding whether the body came from cache."""
+        if self.before:
+            return tuple(self.before.indirect_sigs)
+        return tuple(
+            (tuple(info["params"]), info["ret"])
+            for info in self.fn_ptr_calls.values()
+            if info.get("kind") == "indirect"
+        )
+
 
 @dataclass
 class OpenVar:
@@ -224,22 +238,8 @@ class TypedProgram:
     externs: dict[str, dict] = field(default_factory=dict)
     owning_structs: set[str] = field(default_factory=set)
     ends: dict[str, str] = field(default_factory=dict)  # a struct with a `drop` -> that function
-    # How it is built; tools/build.py decides.
-    target: str = "win64"
-    cpu: str = "avx2"
-    profile: str = "release"            # or "debug": every contract is checked, and a debugger can follow
-    checked: bool = True                # + - * stop the program when the result does not fit
-    debug_traps: bool = False           # it says why and where it stops
-    takes_stops: bool = False           # an @export_c function that stops itself says so to its caller, if that wants it
-    emit_exe: bool = False
-    emit_test_runner: bool = False
-    lto: bool = False
-    sanitize: str | None = None  # "address" or "thread": clang puts checks around every use of memory
-    heap_stats: bool = True
-    check_entry_contracts: bool = False # also in a release, where C calls an @export_c function
-    keep_contracts: bool = False        # keep required entry checks and unproven postconditions in release
-    clang_flags: list[str] = field(default_factory=lambda: ["-mavx2"])
-    gpu: bool = False                   # the loops of @gpu functions run on a graphics card if there is one
+    # Frozen build configuration; tools/compile.py constructs and passes it explicitly.
+    build: BuildConfig = field(default_factory=BuildConfig)
     # What codegen finds out on the way.
     card: Any = None                    # codegen/card.py: what runs there
     runtime_object: str | None = None
@@ -251,11 +251,12 @@ class TypedProgram:
     constant_lists: dict = field(default_factory=dict)
     symbol_uses: dict = field(default_factory=dict)
 
-    def checked_requires(self, tf):
+    def checked_requires(self, tf, config: BuildConfig | None = None):
         """The exact entry checks seen by code generation and GPU residency analysis."""
-        if self.profile == "debug" or self.check_entry_contracts and any(a.name == "export_c" for a in tf.ast.attributes):
+        cfg = config or self.build
+        if cfg.profile == "debug" or cfg.check_entry_contracts and any(a.name == "export_c" for a in tf.ast.attributes):
             return range(len(tf.requires))
-        return tf.kept_requires if self.keep_contracts else ()
+        return tf.kept_requires if cfg.keep_contracts else ()
 
     def lies_in_memory(self, t) -> bool:
         """Whether a list of fixed length lies in the values of this type: for a machine they are addresses, see codegen/base.py."""
