@@ -4,6 +4,8 @@ from __future__ import annotations
 from functools import partial
 
 from core.tree import replace
+from sema.facts.effects import reached, what_runs
+from sema.names.prelude import of_library
 from sema.types.holes import holes_of
 from sema.owners.ownership import whole_copies
 from tools.front import Front
@@ -15,10 +17,15 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
     """Everything there is to say about a file whose checks have all passed; `kaelo check --json` prints it as it is."""
     checked = Front(file, project, include_dirs).read(remember=remember and copies is not True, **extensions)
     own = checked.own_functions()
+    own_names = {n for n, _ in own}
+    extra = ([n for n in sorted(reached({"main"}, what_runs(checked.typed)))
+              if n not in own_names and n in checked.typed.functions and not of_library(checked.typed.functions[n].ast.span)]
+             if "main" in own_names else [])
+    scope = [n for n, _ in own] + extra
     prover = Prover(checked.typed)
     again = partial(examined, file, project, include_dirs, copies, remember=False, **extensions)
     try:
-        promises = {n: prover.promises(n) for n, _ in own}
+        promises = {n: prover.promises(n) for n in scope}
     except Bodiless:
         return again()
     doubts = any(not p.proven for found in promises.values() for part in found for p in part)
@@ -30,7 +37,7 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
         checked.memory.keep(checked.typed, prover, not doubts and not holes and not vacuous)
     if doubts:
         from tools.refute import refuted  # brings the interpreter
-        wrong = refuted(checked.typed, checked.program.span.file, prover, [n for n, _ in own])
+        wrong = refuted(checked.typed, checked.program.span.file, prover, scope)
     else:
         wrong = {}
 
@@ -42,11 +49,19 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
         reason = "counterexample" if f is not None else (promise.reason or ("proven" if promise.proven else "not_proven"))
         return {"line": promise.line, "text": promise.text, "proven": promise.proven, "reason": reason,
                 "wrong_for": f and {"call": f.call, "problem": f.problem, "certain": f.certain}}
-    return {"ok": not broken and not holes, "broken": broken, "file": checked.path, "holes": holes, "functions": [
+    imported_broken = [
+        {"file": checked.typed.functions[n].ast.span.file, "function": n, **told(n, p)}
+        for n in extra for p in (*promises[n][0], *promises[n][1])
+        if any(fp is p and f.certain for fp, f in wrong.get(n, ()))
+    ]
+    result = {"ok": not broken and not holes, "broken": broken, "file": checked.path, "holes": holes, "functions": [
         {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
          "require": list(tf.requires), "ensure": [told(n, p) for p in promises[n][0]], "calls": [told(n, p) for p in promises[n][1]]} for n, tf in own],
         "extensions": {"active": [e.name for e in checked.active], "hook_trace": checked.context.hook_trace},
         "diagnostics": whole_copies(checked.typed, in_loops_only=copies == "loops") if copies else []}
+    if imported_broken:
+        result["imported_broken"] = imported_broken
+    return result
 
 
 def remarks(found):
@@ -87,6 +102,9 @@ def check(ns, remember=True) -> int:
         print_diagnostic(d)
     for line, says, _ in remarks(found):
         print(f"{path}:{line}: {says}")
+    for item in found.get("imported_broken", ()):
+        bad = item["wrong_for"]
+        print(f"{item['file']}:{item['line']}: wrong for {bad['call']}: {bad['problem']}")
     if ns.copies:
         print(f"{path}: {len(copies)} copies")
     elif holes and not found["broken"]:

@@ -296,6 +296,54 @@ fn boom(x: int) -> int {
         self.assertIn("d", err_vars)
         self.assertNotIn("noise", err_vars)
 
+    def test_trace_slice_shadowing_overwrite_branch_and_long_trace(self):
+        """Slicing tracks decl_id across shadowed scopes, ignores unrelated containers, drops overwritten defs, keeps untaken early-exit branches, and retains tail steps beyond 50k events."""
+        path = str(self.file)
+        self.file.write_text("""fn shadowed(x: int) -> int {
+  let y = x * 2
+  if true {
+    let y = 22
+    let _ = y
+  }
+  y
+}
+fn unrelated(x: int) -> int {
+  var junk = [1, 2]
+  junk.push(3)
+  let y = x + 5
+  y
+}
+fn overwritten(x: int) -> int {
+  var y = x + 1
+  y = 7
+  y
+}
+fn branch(x: int) -> int {
+  if x > 5 { return 0 }
+  x + 1
+}
+fn deep(n: int) -> int {
+  var s = 0
+  for i in 0..n { s += 1 }
+  let ans = n + 1
+  ans
+}
+""", encoding="utf-8")
+        sh = json.loads(self.tool("trace", file=path, fn="shadowed", args="3", slice="result"))
+        self.assertEqual([s.get("vars") for s in sh["steps"] if s["event"] == "set"], [{"y": 6}])
+        un = json.loads(self.tool("trace", file=path, fn="unrelated", args="1", slice="result"))
+        self.assertEqual([s.get("vars") for s in un["steps"] if s["event"] == "set"], [{"y": 6}])
+        ov = json.loads(self.tool("trace", file=path, fn="overwritten", args="1", slice="result"))
+        self.assertEqual([s.get("vars") for s in ov["steps"] if s["event"] == "set"], [{"y": 7}])
+        br = json.loads(self.tool("trace", file=path, fn="branch", args="1", slice="result"))
+        self.assertTrue(any(s["event"] == "branch" and s.get("taken") is False for s in br["steps"]))
+        lg = json.loads(self.tool("trace", file=path, fn="deep", args="26000", slice="result", limit=20))
+        self.assertEqual(lg["result"], 26001)
+        self.assertEqual([s["event"] for s in lg["steps"]], ["call", "set", "return"])
+        self.assertTrue(lg["slice"]["truncated"])
+        self.assertGreater(lg["slice"]["evicted"], 0)
+        self.assertEqual(lg["slice"]["missing"], 0)
+
     def test_running_one(self):
         path = str(self.file)
         self.file.write_text('fn twice(n: int) -> int { n * 2 }\nfn main() {\n  print(io.read_line() ?? "nothing")\n  print(env.args())\n  while env.args().len > 1 {}\n}\n',

@@ -88,6 +88,17 @@ class _Machine(Interpreter):
                 self.call_site = tf.call_site(e, name, found.diagnostic.node_id)
             raise
 
+    def eval_expr(self, e, tf, env):
+        fpc = tf.fn_ptr_calls.get(e.node_id)
+        if fpc and fpc.get("kind") == "indirect":
+            try:
+                return super().eval_expr(e, tf, env)
+            except ContractViolation as found:
+                if found.kind == "require" and self.call_site is None:
+                    self.call_site = tf.call_site(e, "*", 0)
+                raise
+        return super().eval_expr(e, tf, env)
+
     def exec_stmt(self, stmt, tf, env):
         self.steps += 1
         if self.steps > self.most or self.steps % 256 == 0 and time.perf_counter() > self.end:
@@ -478,8 +489,13 @@ class AutoTest:
         except ContractViolation as found:
             fn, kind, text, depth = vm.clause
             if kind == "require" and depth == 1:
-                self.refused += 1
-                return None  # the caller is this test
+                if steps[0][0] != "main":
+                    self.refused += 1
+                    return None  # the caller is this test
+                tf_main = self.typed.functions["main"]
+                site = next((tf_main.call_site(c, "main", c.node_id) for c, t in zip(tf_main.ast.requires, tf_main.requires) if t == text), None)
+                says, why = f"{kind} {text}", f" ({found.why})" if found.why else ""
+                return self.bad(found, f"'{says}' does not hold{why}", True, f"main: {says}", site)
             says, why = f"{kind} {text}", f" ({found.why})" if found.why else ""
             clause = says if depth == 1 else f"{fn}: {says}"
             if kind == "require":
@@ -503,8 +519,12 @@ class AutoTest:
             if vm.clause:
                 fn, kind, says, depth = vm.clause
                 if kind == "require" and depth == 1:
-                    self.refused += 1
-                    return None
+                    if steps[0][0] != "main":
+                        self.refused += 1
+                        return None
+                    tf_main = self.typed.functions["main"]
+                    site = next((tf_main.call_site(c, "main", c.node_id) for c, t in zip(tf_main.ast.requires, tf_main.requires) if t == says), None)
+                    return self.bad(found, f"'{kind} {says}' stops the program itself: {text.removeprefix('panic: ')}", True, f"main: {kind} {says}", site)
                 return self.bad(found, f"'{kind} {says}' stops the program itself: {text.removeprefix('panic: ')}", kind == "ensure",
                                 f"{kind} {says}" if depth == 1 else f"{fn}: {kind} {says}")
             return self.bad(found, text.removeprefix("panic: "), False)

@@ -27,6 +27,7 @@ from core.tree import (
 )
 from core.types import args_of, is_a, list_elem, slice_elem, vec_elem
 from sema.common import CallSite, int_bits, int_range
+from sema.names.prelude import of_library
 from sema.owners.places import owner, steps
 from tools import floats as fl
 from tools.floats import FVal
@@ -135,15 +136,42 @@ class Prover:
         self.same_lists = {name for name, tf in typed.functions.items() if tf.module_id == "$std" and tf.ast.name.startswith("equal_lists__")}
         self.relied = {}  # name -> the functions whose contract or body had a part in what was found out about it
         self.walks = {}  # name -> the walk that `done` comes from
+        self._indirect_req_sigs = None
 
     @staticmethod
     def called(tf) -> set:
         return {c for t in (tf.call_targets, tf.method_calls) for c in map(_callee, t.values())}
 
+    def indirect_require_sigs(self) -> set[tuple]:
+        """Signatures `(params, ret)` of functions with `require` that are taken as first-class values."""
+        if self._indirect_req_sigs is None:
+            sigs = set()
+            for tf in self.typed.functions.values():
+                for info in tf.fn_ptr_calls.values():
+                    if info.get("kind") == "fn_ref":
+                        target = self.typed.functions.get(info["canonical"])
+                        if target and target.requires and not of_library(target.ast.span):
+                            sigs.add((tuple(info["params"]), info["ret"]))
+            self._indirect_req_sigs = sigs
+        return self._indirect_req_sigs
+
+    def indirect_calls(self, tf):
+        """Indirect calls through function variables whose signature matches a referenced function with `require`."""
+        sigs = self.indirect_require_sigs()
+        if not sigs:
+            return
+        for n in walk((tf.ast.requires, tf.ast.body, tf.ast.ensures)):
+            info = tf.fn_ptr_calls.get(n.node_id)
+            if info and info.get("kind") == "indirect" and (tuple(info["params"]), info["ret"]) in sigs:
+                yield tf.call_site(n, "*", 0), f"indirect call '{n.name}': target may have a require"
+
     def has(self, name) -> bool:
         """Is there anything to prove?"""
         tf = self.typed.functions[name]
-        return bool(tf.ast.ensures) or any(c in self.typed.functions and self.typed.functions[c].ast.requires for c in self.called(tf))
+        return (bool(tf.ast.ensures)
+                or (name == "main" and bool(tf.ast.requires))
+                or any(c in self.typed.functions and self.typed.functions[c].ast.requires for c in self.called(tf))
+                or any(True for _ in self.indirect_calls(tf)))
 
     def promises(self, name) -> tuple[list[Promise], list[Promise]]:
         """(each `ensure`, each `require` of a function it calls)"""
@@ -170,12 +198,16 @@ class Prover:
     def required_calls(self, tf):
         """The calls still in the typed tree. Rewriting an expression can leave the old
         node in call_targets as well as the new one, e.g. in print(f(x))."""
+        if tf.canonical_name == "main" and tf.requires:
+            for clause, req in zip(tf.ast.requires, tf.requires, strict=True):
+                yield tf.call_site(clause, "main", clause.node_id), f"main: require {req}"
         for n in walk((tf.ast.requires, tf.ast.body, tf.ast.ensures)):
             name = _callee(tf.call_targets.get(n.node_id) or tf.method_calls.get(n.node_id))
             callee = self.typed.functions.get(name)
             if callee and callee.requires:
                 for clause, req in zip(callee.ast.requires, callee.requires, strict=True):
                     yield tf.call_site(n, name, clause.node_id), f"{callee.ast.name}: require {req}"
+        yield from self.indirect_calls(tf)
 
     def _unproven_calls(self, tf, reason: str = "unsupported") -> list[Promise]:
         """Every direct obligation when the body was not followed."""
@@ -250,6 +282,14 @@ class _Walk(LoopProofs):
                 or any(isinstance(n, NOT_FOLLOWED) or getattr(n, "unsafe", False) for s in fn.body for n in walk(s)):
             raise GiveUp("not followed")
         self.entry = state = State({p.node_id: self.fresh(tf.param_types.get(p.node_id, p.type)) for p in fn.params})
+        if self.name == "main" and fn.requires:
+            for clause, text in zip(fn.requires, tf.requires, strict=True):
+                self.fuel_hit = False
+                doubts = self.doubts(clause, state)
+                site = tf.call_site(clause, "main", clause.node_id)
+                if self.fuel_hit:
+                    self.call_fuel[site] = True
+                self.met(site, (f"main: require {text}", doubts))
         for clause in fn.requires:
             state = state and self.trusting(clause, state)
             for part in self.parts(clause):
@@ -285,10 +325,15 @@ class _Walk(LoopProofs):
                             own_fuel[i] = own_fuel[i] or self.fuel_hit
                 finally:
                     self._active_reds = ()
+        call_promises = {
+            site: Promise(site.line, text, not doubts, "proven" if not doubts else ("fuel_exhausted" if self.call_fuel.get(site) else "not_proven"), site)
+            for site, (text, doubts) in self.calls.items()
+        }
+        for site, text in self.prover.indirect_calls(tf):
+            call_promises.setdefault(site, Promise(site.line, text, False, "indirect_call", site))
         return ([Promise(c.span.line, text, not doubts, (vacuous or "proven") if not doubts else ("fuel_exhausted" if hit else "not_proven"))
                  for c, text, doubts, hit in zip(fn.ensures, tf.ensures, own, own_fuel)],
-                {site: Promise(site.line, text, not doubts, "proven" if not doubts else ("fuel_exhausted" if self.call_fuel.get(site) else "not_proven"), site)
-                 for site, (text, doubts) in self.calls.items()})
+                call_promises)
 
     def where_in_doubt(self, tries):
         """What the unknowns may be where something was not shown, a few answers for each such place. It may still hold there."""

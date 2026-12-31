@@ -15,7 +15,6 @@ from core.clang import cache_dir, clang, digest, ensure_llvm_path, keep, run_cla
 from runtime.cache import can_lto, linker_flags
 from sema.names.prelude import of_library
 from sema.types.holes import holes_of
-from tools import tests
 from tools.bindgen import abi_metadata_ir, generate_bindings
 from tools.front import Checked, Front
 from tools.project import link_args
@@ -147,8 +146,7 @@ def plan_contracts(typed, kind, fast, keep_ensure):
     doubts, open_calls = [], []
     for name, tf in typed.functions.items():
         tf.kept = tf.kept_requires = ()
-        if typed.keep_contracts:
-            indirect.update(info["canonical"] for info in tf.fn_ptr_calls.values() if info["kind"] == "fn_ref")
+        indirect.update(info["canonical"] for info in tf.fn_ptr_calls.values() if info["kind"] == "fn_ref")
         if not prover.has(name):
             continue
         calls = []
@@ -162,17 +160,20 @@ def plan_contracts(typed, kind, fast, keep_ensure):
             open_calls.extend((tf.ast.span.file, p) for p in calls if not p.proven)
         if typed.keep_contracts:
             proven = {p.call_site for p in calls if p.proven}
-            needed.update((site.callee, site.require_id) for site, _ in prover.required_calls(tf) if site not in proven)
+            needed.update((site.callee, site.require_id) for site, _ in prover.required_calls(tf) if site.callee != "*" and site not in proven)
 
     if typed.keep_contracts:
         for name, tf in typed.functions.items():
             if not tf.requires or of_library(tf.ast.span):
                 continue
-            all_checks = fast or name in indirect or (kind != "exe" and tf.is_pub) or any(a.name == "export_c" for a in tf.ast.attributes)
+            all_checks = fast or name == "main" or name in indirect or (kind != "exe" and tf.is_pub) or any(a.name == "export_c" for a in tf.ast.attributes)
             tf.kept_requires = tuple(i for i, req in enumerate(tf.ast.requires) if all_checks or (name, req.node_id) in needed)
 
     calls = []
     for file, p in open_calls:
+        if p.call_site.callee == "*":
+            calls.append({"file": file, "line": p.line, "require": p.text, "checked": bool(typed.keep_contracts), "indirect": True})
+            continue
         callee = typed.functions[p.call_site.callee]
         checked = any(callee.ast.requires[i].node_id == p.call_site.require_id for i in typed.checked_requires(callee))
         calls.append({"file": file, "line": p.line, "require": p.text, "checked": checked})
@@ -187,6 +188,7 @@ def build(ns) -> int:
     profile = "debug" if ns.debug else "release"
     ext_enable, ext_disable, ext_options = front.registry.prepare_build(ns, profile, project)
     if ns.with_test is not None and (ns.with_test or project and project.test_before_release and profile == "release"):  # None: nothing of the project may run
+        from tools import tests
         answer = tests.run(front, None if project else front.path, auto=False)
         if not answer["ok"]:
             if not ns.json_mode:

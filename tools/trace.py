@@ -5,12 +5,12 @@ import json
 import math
 import re
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from itertools import count, islice
 
 from core.diagnostics import KaeloDiagnosticError
 from core.tree import (
-    AssignStmt, Call, CompoundAssignStmt, ExprStmt, ForStmt, IfExpr, IfStmt, InOutArg, Index,
+    AssignStmt, BreakStmt, Call, CompoundAssignStmt, ContinueStmt, ExprStmt, ForStmt, IfExpr, IfStmt, InOutArg, Index,
     LetStmt, MethodCall, ParallelForStmt, ReturnStmt, TupleLetStmt, Var, WhileStmt, walk,
 )
 from interp.crew import Crew
@@ -81,11 +81,15 @@ def condition(text):
 SLICE_CAP = 50_000
 
 
-def _read_names(node) -> set[str]:
-    """Every variable name read inside an AST expression/statement (zero re-evaluation)."""
+def _read_decls(node, tf) -> set[int]:
+    """Every resolved local/parameter `decl_id` read inside an AST expression/statement (zero re-evaluation)."""
     if node is None:
         return set()
-    return {n.name for n in walk(node) if isinstance(n, Var) and not n.name.startswith("__")}
+    return {tf.resolved[n.node_id] for n in walk(node) if isinstance(n, Var) and n.node_id in tf.resolved}
+
+
+def _has_early_exit(stmts) -> bool:
+    return any(isinstance(n, (ReturnStmt, BreakStmt, ContinueStmt)) for n in walk(stmts))
 
 
 class _Path(threading.local):
@@ -136,9 +140,11 @@ class _Trace(Interpreter):
         self.failure = None
         # Dynamic backward slicing state (active only when --slice is requested)
         self._frame_ids = count(1)
-        self.records: dict[int, dict] = {}
-        self.deps: dict[int, set[int]] = {}
-        self.frame_defs: dict[int, dict[str, int]] = {}
+        self.records: OrderedDict[int, dict] = OrderedDict()
+        self.deps: OrderedDict[int, set[int]] = OrderedDict()
+        self.pinned: set[int] = set()
+        self.evicted = 0
+        self.frame_defs: dict[int, dict[int, int]] = {}
         self.obj_defs: dict[int, int] = {}
         self.var_last_seq: dict[tuple[str, str], int] = {}
         self.any_var_last_seq: dict[str, int] = {}
@@ -149,7 +155,7 @@ class _Trace(Interpreter):
     def _cur_frame(self):
         return self.path.frames[-1] if self.path.frames else None
 
-    def _deps_of(self, names: set[str], env=None, tf=None, *, consume_rets: bool = False) -> set[int]:
+    def _deps_of(self, decls: set[int], env=None, tf=None, *, consume_rets: bool = False) -> set[int]:
         if not self.slice_target:
             return set()
         fr = self._cur_frame()
@@ -158,37 +164,44 @@ class _Trace(Interpreter):
         fid, ctrl, rets, _ = fr
         out = set(ctrl)
         defs = self.frame_defs.get(fid, {})
-        for n in names:
-            if (seq := defs.get(n)) is not None:
+        for d in decls:
+            if (seq := defs.get(d)) is not None:
                 out.add(seq)
-        if env is not None and tf is not None:
-            for p in tf.ast.params:
-                if p.name in names and p.node_id in env:
-                    if (oseq := self.obj_defs.get(id(env[p.node_id]))) is not None:
-                        out.add(oseq)
-            for k, v in env.items():
-                if (oseq := self.obj_defs.get(id(v))) is not None:
-                    # Also pick up container writes when aliased through local vars
-                    for n in names:
-                        if defs.get(n) is not None and oseq > defs[n]:
-                            out.add(oseq)
+            if env is not None and d in env:
+                val = env[d]
+                if not isinstance(val, (bool, int, float, type(None))) and (oseq := self.obj_defs.get(id(val))) is not None:
+                    out.add(oseq)
         if rets:
             out.update(rets)
             if consume_rets:
                 rets.clear()
         return out
 
-    def _record_def(self, tf, name: str, seq: int, val=None) -> None:
+    def _record_def(self, tf, decl_id: int | None, name: str, seq: int, val=None) -> None:
         if not self.slice_target or not seq:
             return
         fr = self._cur_frame()
-        if fr is not None:
-            self.frame_defs.setdefault(fr[0], {})[name] = seq
+        if fr is not None and decl_id is not None:
+            self.frame_defs.setdefault(fr[0], {})[decl_id] = seq
         fn = plain_name(tf.canonical_name or tf.ast.name)
         self.var_last_seq[(fn, name)] = seq
         self.any_var_last_seq[name] = seq
         if val is not None and not isinstance(val, (bool, int, float, type(None))):
             self.obj_defs[id(val)] = seq
+
+    def _store_slice_event(self, seq: int, step: dict, dep_seqs, *, pin: bool = False) -> None:
+        if len(self.records) >= SLICE_CAP:
+            for old_seq in list(self.records.keys()):
+                if old_seq not in self.pinned:
+                    del self.records[old_seq]
+                    self.deps.pop(old_seq, None)
+                    self.evicted += 1
+                    break
+        self.records[seq] = step
+        if pin:
+            self.pinned.add(seq)
+        if dep_seqs:
+            self.deps[seq] = set(dep_seqs) - {seq}
 
     def reach_out(self, what):
         if what != "sleep":
@@ -229,10 +242,7 @@ class _Trace(Interpreter):
                     step["vars"] = vis
             if len(compact(step)) + 1 > 3500:
                 step = {"seq": seq, "event": kind, "line": span.line, "depth": self.path.depth, "omitted": True}
-            if len(self.records) < SLICE_CAP:
-                self.records[seq] = step
-            if dep_seqs:
-                self.deps[seq] = set(dep_seqs) - {seq}
+            self._store_slice_event(seq, step, dep_seqs, pin=(kind == "call" and self.path.depth == 0))
             if hit:
                 self.matched_seq = seq
                 self.callers = self.stack()
@@ -276,7 +286,7 @@ class _Trace(Interpreter):
                     self.error_seed.update(fr[2])
                     self.error_seed.update(fr[3])
                     if self.path.cur_stmt is not None:
-                        self.error_seed.update(self._deps_of(_read_names(self.path.cur_stmt)))
+                        self.error_seed.update(self._deps_of(_read_decls(self.path.cur_stmt, tf)))
                     for seq in self.frame_defs.get(fr[0], {}).values():
                         if not self.error_seed:
                             self.error_seed.add(seq)
@@ -290,7 +300,7 @@ class _Trace(Interpreter):
             call_deps = self.path.pending_call_deps
             self.path.pending_call_deps = None
             if call_deps is None and site:
-                call_deps = self._deps_of(_read_names(site[1]), consume_rets=True)
+                call_deps = self._deps_of(_read_decls(site[1], site[0]), consume_rets=True)
         if site:
             self.path.calls.append(site)
         self.path.depth += 1
@@ -342,24 +352,25 @@ class _Trace(Interpreter):
                 if fr is not None:
                     fr[1].append(cseq)
                 for p, (_, v) in zip(tf.ast.params, pairs):
-                    self._record_def(tf, p.name, cseq, v)
+                    self._record_def(tf, p.node_id, p.name, cseq, v)
         try:
             super()._holds(kind, clauses, texts, tf, env)
         except KaeloDiagnosticError:
             if self.slice_target:
                 for clause in clauses:
-                    self.error_seed.update(self._deps_of(_read_names(clause), env, tf))
+                    self.error_seed.update(self._deps_of(_read_decls(clause, tf), env, tf))
             raise
 
     def _match_body(self, arm, tf, env, bind_id=None):
         # Channel iteration and while-let also bind their values through a match arm.
-        pairs = [(arm.pattern.bind_name, env[bind_id])] if bind_id is not None else [
-            (b.name, env[b.node_id]) for b in arm.pattern.bindings or () if b.node_id in env]
-        if pairs:
+        bound = [(bind_id, arm.pattern.bind_name, env[bind_id])] if bind_id is not None else [
+            (b.node_id, b.name, env[b.node_id]) for b in arm.pattern.bindings or () if b.node_id in env]
+        if bound:
+            pairs = [(name, val) for _, name, val in bound]
             dseqs = self._deps_of(set(), env, tf, consume_rets=True) if self.slice_target else None
             sseq = self.event("set", tf, arm.span, pairs, dep_seqs=dseqs)
-            for k, v in pairs:
-                self._record_def(tf, k, sseq, v)
+            for decl_id, name, val in bound:
+                self._record_def(tf, decl_id, name, sseq, val)
         return super()._match_body(arm, tf, env, bind_id)
 
     def _exec_loop_body(self, body, tf, env, label=None):
@@ -370,12 +381,12 @@ class _Trace(Interpreter):
         ldeps = None
         if self.slice_target:
             hdr = stmt.test if isinstance(stmt, WhileStmt) else stmt.iterable
-            ldeps = self._deps_of(_read_names(hdr), env, tf, consume_rets=True)
+            ldeps = self._deps_of(_read_decls(hdr, tf), env, tf, consume_rets=True)
         lseq = self.event("loop", tf, stmt.span, pairs, dep_seqs=ldeps)
         pushed = False
         if self.slice_target and lseq:
-            for k, v in pairs:
-                self._record_def(tf, k, lseq, v)
+            if not isinstance(stmt, WhileStmt):
+                self._record_def(tf, stmt.node_id, stmt.var, lseq, env[stmt.node_id])
             fr = self._cur_frame()
             if fr is not None:
                 fr[1].append(lseq)
@@ -394,14 +405,13 @@ class _Trace(Interpreter):
             # The element may lie outside the preview. Do not evaluate its index again.
             self.path.indexed[id(node)] = {"index": idx, "value": value}
 
-    def changed(self, target, tf, env, span, rhs_names=None):
+    def changed(self, target, tf, env, span, rhs_decls=None):
         element = self.path.indexed.pop(id(target), {})
         root = owner(target)
         if isinstance(root, Var) and (key := tf.resolved.get(root.node_id)) in env:
-            names = set(rhs_names or ()) | _read_names(target)
-            dseqs = self._deps_of(names, env, tf, consume_rets=True) if self.slice_target else None
+            dseqs = self._deps_of(rhs_decls or set(), env, tf, consume_rets=True) if self.slice_target else None
             sseq = self.event("set", tf, span, [(root.name, env[key])], dep_seqs=dseqs, **element)
-            self._record_def(tf, root.name, sseq, env[key])
+            self._record_def(tf, key, root.name, sseq, env[key])
 
     def eval_expr(self, e, tf, env):
         # Claim the marker before a recursive call can evaluate the same test again.
@@ -414,7 +424,7 @@ class _Trace(Interpreter):
         if isinstance(e, (Call, MethodCall)):
             outer, self.path.site = self.path.site, (tf, e, None)
             if self.slice_target:
-                self.path.pending_call_deps = self._deps_of(_read_names(e), env, tf)
+                self.path.pending_call_deps = self._deps_of(_read_decls(e, tf), env, tf)
             try:
                 value = super().eval_expr(e, tf, env)
             finally:
@@ -423,7 +433,7 @@ class _Trace(Interpreter):
         else:
             value = super().eval_expr(e, tf, env)
         if condition:
-            bdeps = self._deps_of(_read_names(e), env, tf, consume_rets=True) if self.slice_target else None
+            bdeps = self._deps_of(_read_decls(e, tf), env, tf, consume_rets=True) if self.slice_target else None
             bseq = self.event("branch", tf, e.span, dep_seqs=bdeps, taken=bool(value))
             if self.slice_target and bseq and (fr := self._cur_frame()) is not None:
                 if isinstance(self.path.cur_stmt, IfStmt) and e is self.path.cur_stmt.test:
@@ -431,7 +441,7 @@ class _Trace(Interpreter):
                 else:
                     fr[3].add(bseq)
         if isinstance(e, (Call, MethodCall)):
-            call_reads = _read_names(e) if self.slice_target else None
+            call_reads = _read_decls(e, tf) if self.slice_target else None
             for a in e.args:
                 if isinstance(a, InOutArg):
                     self.changed(a.expr, tf, env, e.span, call_reads)
@@ -448,6 +458,7 @@ class _Trace(Interpreter):
         prev_stmt = self.path.cur_stmt
         self.path.cur_stmt = stmt
         ctrl_mark = len(self._cur_frame()[1]) if self.slice_target and self._cur_frame() else 0
+        keep_branch_ctrl = self.slice_target and isinstance(stmt, IfStmt) and _has_early_exit((stmt.then_body, stmt.else_body))
         try:
             super().exec_stmt(stmt, tf, env)
         except KaeloDiagnosticError as e:
@@ -455,11 +466,11 @@ class _Trace(Interpreter):
             raise
         except BaseException:
             if self.slice_target and isinstance(stmt, ReturnStmt) and (fr := self._cur_frame()) is not None:
-                fr[3] = self._deps_of(_read_names(stmt.value), env, tf, consume_rets=True)
+                fr[3] = self._deps_of(_read_decls(stmt.value, tf), env, tf, consume_rets=True)
             raise
         finally:
             self.path.cur_stmt = prev_stmt
-            if self.slice_target and (fr := self._cur_frame()) is not None and len(fr[1]) > ctrl_mark:
+            if self.slice_target and not keep_branch_ctrl and (fr := self._cur_frame()) is not None and len(fr[1]) > ctrl_mark:
                 del fr[1][ctrl_mark:]
             if loop:
                 self.path.loops.pop()
@@ -470,25 +481,31 @@ class _Trace(Interpreter):
                     if call.name == "$std::equal_lists":
                         self.path.calls[-1] = caller, call, env.get(stmt.node_id)
         if isinstance(stmt, LetStmt):
-            dseqs = self._deps_of(_read_names(stmt.value), env, tf, consume_rets=True) if self.slice_target else None
+            dseqs = self._deps_of(_read_decls(stmt.value, tf), env, tf, consume_rets=True) if self.slice_target else None
             sseq = self.event("set", tf, stmt.span, [(stmt.name, env[stmt.node_id])], dep_seqs=dseqs)
-            self._record_def(tf, stmt.name, sseq, env[stmt.node_id])
+            self._record_def(tf, stmt.node_id, stmt.name, sseq, env[stmt.node_id])
         elif isinstance(stmt, TupleLetStmt):
             info = tf.tuple_lets[stmt.node_id]
             ids = [d for d, _, _ in info["decls"]] if "decls" in info else [info["left_decl"], info["right_decl"]]
-            dseqs = self._deps_of(_read_names(stmt.value), env, tf, consume_rets=True) if self.slice_target else None
-            pairs = [(n, env[d]) for n, d in zip(stmt.names, ids) if d in env]
-            sseq = self.event("set", tf, stmt.span, pairs, dep_seqs=dseqs)
-            for k, v in pairs:
-                self._record_def(tf, k, sseq, v)
+            dseqs = self._deps_of(_read_decls(stmt.value, tf), env, tf, consume_rets=True) if self.slice_target else None
+            bound = [(d, n, env[d]) for n, d in zip(stmt.names, ids) if d in env]
+            sseq = self.event("set", tf, stmt.span, [(n, v) for _, n, v in bound], dep_seqs=dseqs)
+            for d, n, v in bound:
+                self._record_def(tf, d, n, sseq, v)
         elif (target := written(stmt)) is not None:
-            rhs = stmt.value if isinstance(stmt, (AssignStmt, CompoundAssignStmt)) else None
-            rhs_names = _read_names(rhs) | (_read_names(target) if isinstance(stmt, CompoundAssignStmt) else set()) if self.slice_target else None
-            self.changed(target, tf, env, stmt.span, rhs_names)
+            if self.slice_target:
+                rhs = stmt.value if isinstance(stmt, (AssignStmt, CompoundAssignStmt)) else None
+                if isinstance(stmt, AssignStmt) and isinstance(target, Var):
+                    rhs_decls = _read_decls(rhs, tf)
+                else:
+                    rhs_decls = _read_decls(rhs, tf) | _read_decls(target, tf)
+            else:
+                rhs_decls = None
+            self.changed(target, tf, env, stmt.span, rhs_decls)
         elif self.slice_target and isinstance(stmt, ReturnStmt) and (fr := self._cur_frame()) is not None:
-            fr[3] = self._deps_of(_read_names(stmt.value), env, tf, consume_rets=True)
+            fr[3] = self._deps_of(_read_decls(stmt.value, tf), env, tf, consume_rets=True)
         elif self.slice_target and isinstance(stmt, ExprStmt) and (fr := self._cur_frame()) is not None:
-            fr[3] = self._deps_of(_read_names(stmt.expr), env, tf, consume_rets=True)
+            fr[3] = self._deps_of(_read_decls(stmt.expr, tf), env, tf, consume_rets=True)
 
     def build_slice(self) -> tuple[list[dict], dict]:
         """Compute backward dynamic slice from `self.slice_target` over recorded dependency edges."""
@@ -520,6 +537,7 @@ class _Trace(Interpreter):
             for parent in self.deps.get(cur, ()):
                 if parent not in reachable:
                     stack.append(parent)
+        missing = sum(1 for s in reachable if s not in self.records)
         ordered = [self.records[s] for s in sorted(reachable) if s in self.records]
         if len(ordered) > self.limit:
             ordered = ordered[-self.limit:]
@@ -533,7 +551,11 @@ class _Trace(Interpreter):
             kept.append(step)
             used += sz
         kept.reverse()
-        meta = {"target": target, "kept": len(kept), "causal": len(reachable), "recorded": len(self.records)}
+        meta = {
+            "target": target, "kept": len(kept), "causal": len(reachable),
+            "recorded": len(self.records), "truncated": bool(self.evicted or missing),
+            "evicted": self.evicted, "missing": missing,
+        }
         return kept, meta
 
 

@@ -60,7 +60,12 @@ def run_with_peak_mb(exe: Path) -> tuple[list[str], float]:
         peak_mb = pmc.PeakWorkingSetSize / (1024 * 1024) if ok else 0.0
         return out.split(), peak_mb
     done = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
-    return done.stdout.split(), 0.0
+    peak_mb = 0.0
+    if os.name != "nt":
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        peak_mb = rss / (1024 * 1024) if sys.platform == "darwin" else rss / 1024.0
+    return done.stdout.split(), peak_mb
 
 
 def p95(samples: list[float]) -> float:

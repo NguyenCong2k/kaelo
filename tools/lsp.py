@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from core.diagnostics import ParseError
+from core.diagnostics import ParseError, Span
 from core.tree import Function, Param, Var, replace, walk
 from core.types import is_a, list_elem
 from sema.forms.functions import FILES, PRELUDE
@@ -105,6 +105,10 @@ class Server:
             found = examined(str(text.path), copies="loops")
             for line, says, kind in remarks(found):
                 marks[uri].append({"range": text.range(line), "severity": {"wrong": ERROR, "warn": WARNING, "open": INFORMATION, "proven": HINT}[kind], "source": "kaelo", "message": says})
+            for item in found.get("imported_broken", ()):
+                bad = item["wrong_for"]
+                there, at = self.where(Span(item["file"], item["line"], 1, 1), text)
+                marks.setdefault(there, []).append({"range": at, "severity": ERROR, "source": "kaelo", "message": f"wrong for {bad['call']}: {bad['problem']}"})
             for d in found["diagnostics"]:
                 there, at = self.where(d.span, text)
                 marks.setdefault(there, []).append({

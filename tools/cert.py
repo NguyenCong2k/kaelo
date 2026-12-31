@@ -78,7 +78,8 @@ def certificate(checked, ns, out: Path, made: dict) -> dict:
         if any(a.name == "export_c" for a in tf.ast.attributes) or name in own and (tf.is_pub or tf.ast.name == "main"):
             promises, calls = prover.promises(name)
             functions.append({"name": name, "signature": tf.signature_text, "uses": sorted(found[name]), "require": list(tf.requires),
-                              "ensure": [{"text": p.text, "proven": p.proven} for p in promises], "not_shown": list(dict.fromkeys(p.text for p in calls if not p.proven))})
+                              "ensure": [{"text": p.text, "proven": p.proven, "reason": p.reason or ("proven" if p.proven else "not_proven")} for p in promises],
+                              "not_shown": list(dict.fromkeys(p.text for p in calls if not p.proven))})
     units = [u for u in typed.namespace.units if u.unit_id != UNIT and Path(u.path).is_file() and not u.path.endswith(".h")]
     project = checked.front.project
     how = {name: value for name in says_how(checked.front.registry) if (value := getattr(ns, name, None)) not in (None, False, [])}
@@ -181,7 +182,13 @@ def cert(ns) -> int:
         for text in f["require"]:
             print(f"    asks for: {text}")
         for p in f["ensure"]:
-            print(f"    {'proven' if p['proven'] else 'not proven'}: ensure {p['text']}")
+            reason = p.get("reason", "proven" if p["proven"] else "not_proven")
+            if p["proven"] and reason == "vacuous_require":
+                print(f"    vacuously proven (contradictory require): ensure {p['text']}")
+            elif p["proven"] and reason == "unreachable_return":
+                print(f"    vacuously proven (never returns normally): ensure {p['text']}")
+            else:
+                print(f"    {'proven' if p['proven'] else 'not proven'}: ensure {p['text']}")
         for text in f["not_shown"]:
             print(f"    not proven: {text}")
     if says["built"]["how"].get("unchecked_entry"):

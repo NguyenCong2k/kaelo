@@ -477,6 +477,55 @@ fn main() {
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("'require x > 10' does not hold", ran.stdout + ran.stderr)
 
+    def test_main_require_cross_module_indirect_and_vacuous_cert(self):
+        """Regression tests for main() require, imported violations, indirect fn-ptr obligations, and vacuous cert reasons."""
+        exe_ext = ".exe" if os.name == "nt" else ".out"
+        # 1. P0: main() require false fails check AND traps under --keep-contracts before printing 777
+        entry = self.write("entry.klo", "fn main() require false { print(777) }\n")
+        done = kaelo("check", entry)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual((self.json("check", entry, ok=False)["broken"],), (True,))
+        exe = self.tmp / ("entry" + exe_ext)
+        self.assertEqual(kaelo("build", entry, "--keep-contracts", "-o", exe).returncode, 0)
+        ran = subprocess.run([exe], capture_output=True, text=True)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertNotIn("777", ran.stdout)
+        # Valid main() require true passes check and runs
+        ok_entry = self.write("ok_entry.klo", "fn main() require true { print(777) }\n")
+        self.assertEqual(kaelo("check", ok_entry).returncode, 0)
+        self.assertEqual(kaelo("run", ok_entry).stdout.strip(), "777")
+
+        # 2. P1: cross-module require violation reachable from main() fails check
+        self.write("inner.klo", "fn need(n: int) -> int require n > 0 { n }\npub fn wrap(x: int) -> int { need(x) }\n")
+        cross = self.write("cross.klo", 'import "inner.klo"\nfn main() { print(inner.wrap(0)) }\n')
+        cross_data = self.json("check", cross, ok=False)
+        self.assertTrue(cross_data["broken"])
+        self.assertEqual(len(cross_data.get("imported_broken", ())), 1)
+        self.assertIn("inner.klo", kaelo("check", cross).stdout)
+
+        # 3. P1: indirect calls through fn pointers fail check on bad call and appear in build unproven_calls
+        ptr = self.write("ptr.klo", "fn need(n: int) require n > 0 { print(n) }\nfn apply(f: fn(int), x: int) { f(x) }\nfn main() { apply(need, 0) }\n")
+        self.assertTrue(self.json("check", ptr, ok=False)["broken"])
+        ptr_build = self.json("build", ptr, "-o", self.tmp / ("ptr" + exe_ext))
+        self.assertTrue(any(c.get("indirect") and not c["checked"] for c in ptr_build["unproven_calls"]), ptr_build["unproven_calls"])
+        ptr_keep = self.json("build", ptr, "--keep-contracts", "-o", self.tmp / ("ptr_k" + exe_ext))
+        self.assertTrue(any(c.get("indirect") and c["checked"] for c in ptr_keep["unproven_calls"]), ptr_keep["unproven_calls"])
+        self.assertNotEqual(subprocess.run([self.tmp / ("ptr_k" + exe_ext)], capture_output=True, text=True).returncode, 0)
+
+        caller = self.write("caller.klo", "fn need(n: int) require n > 0 { print(n) }\nfn main() {\n  let f: fn(int) = need\n  f(0)\n}\n")
+        self.assertTrue(self.json("check", caller, ok=False)["broken"])
+        caller_build = self.json("build", caller, "-o", self.tmp / ("caller" + exe_ext))
+        self.assertTrue(any(c.get("indirect") for c in caller_build["unproven_calls"]), caller_build["unproven_calls"])
+
+        # 4. P2: cert preserves vacuous proof reason in JSON and human output
+        vac = self.write("vac.klo", "pub fn vac(x: int) -> int require false ensure result == 10 { 99 }\nfn main() {}\n")
+        vac_exe = self.tmp / ("vac" + exe_ext)
+        built_vac = self.json("build", vac, "--cert", "-o", vac_exe)
+        cert_json = json.loads(Path(built_vac["cert"]).read_text(encoding="utf-8"))
+        vac_fn = next(f for f in cert_json["functions"] if f["name"] == "vac")
+        self.assertEqual(vac_fn["ensure"][0]["reason"], "vacuous_require")
+        self.assertIn("vacuously proven (contradictory require)", kaelo("cert", vac_exe).stdout)
+
     def test_what_is_not_proven_is_said_and_can_be_kept(self):
         source = self.write("k.klo", """fn half(x: int) -> int ensure result == x / 2 { x / 2 }
 fn add[T](mut v: [int], x: T) -> int
