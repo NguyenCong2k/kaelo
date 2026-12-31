@@ -378,6 +378,17 @@ fn main() { print(apply(passer())) }
         start.sweep(str(self.folder.path))
         self.assertEqual((False, True), (stopped.exists(), running.exists()), "a temp folder left by a stopped command goes after an hour")
 
+    def test_live_temp_lease_survives_sweep(self):
+        """A temp folder whose `.kaelo-active` names a live process is not deleted; a dead lease does not protect it."""
+        busy, stale = self.folder.path / "tmpbusy", self.folder.path / "tmpstalelease"
+        for folder, owner in ((busy, os.getpid()), (stale, 0)):
+            folder.mkdir()
+            (folder / ".kaelo-active").write_text(str(owner), encoding="ascii")
+            os.utime(folder, (time.time() - start.STALE_TMP - 60,) * 2)
+        start.sweep(str(self.folder.path))
+        self.assertTrue(busy.exists(), "a live owner keeps its temp folder")
+        self.assertFalse(stale.exists(), "an invalid or dead lease is still cleaned after an hour")
+
 
 if __name__ == "__main__":
     unittest.main()

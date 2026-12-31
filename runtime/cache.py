@@ -104,11 +104,13 @@ def cached_runtime(typed):
     decl = obj.with_suffix(".ll")
     if not (obj.is_file() and decl.is_file()):
         root.mkdir(parents=True, exist_ok=True)
-        with _build_lock(obj.with_suffix(".lock")), tempfile.TemporaryDirectory(dir=root) as td:
+        with _build_lock(obj.with_suffix(".lock")), tempfile.TemporaryDirectory(prefix="kaelo-work-", dir=root) as td:
             if obj.is_file() and decl.is_file():
                 typed.runtime_object = str(obj)
                 return decl.read_text(encoding="utf-8")
             tmp = Path(td)
+            # Not matched by the one-hour `tmp*` sweep; the lease also documents the owner for any cleanup tool.
+            (tmp / ".kaelo-active").write_text(str(os.getpid()), encoding="ascii")
             def compile_file(*args):
                 p = subprocess.run([clang, *flags, *args], capture_output=True, text=True)
                 if p.returncode:

@@ -110,6 +110,47 @@ class Modules:
             pass
 
 
+def _pid_alive(pid: int) -> bool:
+    """Whether a process with this id is still running; conservative on platforms where it cannot be asked."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel.GetExitCodeProcess.restype = ctypes.c_int
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.CloseHandle.restype = ctypes.c_int
+        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _lease_held(path: str) -> bool:
+    """A temp folder can keep a `.kaelo-active` file with the pid that owns it; a live owner protects it from age cleanup."""
+    try:
+        with open(os.path.join(path, ".kaelo-active"), "r", encoding="ascii") as file:
+            return _pid_alive(int(file.read().strip()))
+    except (OSError, ValueError):
+        return False
+
+
 def _clear(path: str) -> None:
     try:
         if os.path.isdir(path):
@@ -123,11 +164,14 @@ def _clear(path: str) -> None:
 
 def sweep(here: str):
     """Once a day, whatever was made too long ago goes away: most of it was made from a source that looks different by now. If somebody
-    needs one of these again, it is made again. Temp folders left behind by a command that was stopped go after an hour."""
+    needs one of these again, it is made again. Temp folders left behind by a command that was stopped go after an hour, unless a
+    live owner is recorded in their `.kaelo-active` file."""
     now, mark = time.time(), os.path.join(here, "swept")
     try:
         with os.scandir(here) as found:
-            stale = [f.path for f in found if f.name.startswith("tmp") and f.is_dir(follow_symlinks=False) and now - f.stat().st_mtime > STALE_TMP]
+            stale = [f.path for f in found
+                     if f.name.startswith("tmp") and f.is_dir(follow_symlinks=False)
+                     and now - f.stat().st_mtime > STALE_TMP and not _lease_held(f.path)]
     except OSError:
         stale = []
     for path in stale:
