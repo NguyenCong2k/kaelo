@@ -122,7 +122,7 @@ class CMixin:
         fn, gives = self.fn, self.fn.return_type
         types = [self.tf.param_types.get(p.node_id, p.type) for p in fn.params]
         result, takes = signature(gives, [(t, p.mode) for t, p in zip(types, fn.params)], self.target, self.structs)
-        g = type(self)(self.tf, self.typed, self.config)
+        g = type(self)(self.tf, self.typed, self.config, self.result)
         g.lines, g.started = ["entry:"], True
         params, args = [], []
         if result and not result.pieces:
