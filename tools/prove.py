@@ -1508,35 +1508,36 @@ class _Walk(LoopProofs):
                 if self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self._is_row_major_idx(s.target.index, i_decl, j_decl, cols_expr, locals_in):
                     return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
         if self._red_target is not None:
-            acc_decl, op, acc_typ, red_key, hit_key = self._red_target
-            if op == "+" and isinstance(s, CompoundAssignStmt) and s.op in ("+", "+%") and isinstance(s.target, Var) \
-                    and self.tf.resolved.get(s.target.node_id) == acc_decl:
-                val_expr = s.value.expr if (
-                    s.op == "+%" and isinstance(s.value, Cast) and acc_typ in INT_TYPES
-                    and self.type_of(s.value.expr) == acc_typ and s.value.type in INT_TYPES
-                    and int_bits(s.value.type) > int_bits(acc_typ)
-                ) else s.value
+            rt = self._red_target
+            if rt.op == "+" and isinstance(s, CompoundAssignStmt) and s.op in ("+", "+%") and isinstance(s.target, Var) \
+                    and self.tf.resolved.get(s.target.node_id) == rt.acc_decl:
+                if s.op == "+%":
+                    if not (isinstance(s.value, Cast) and rt.acc_typ in INT_TYPES
+                            and self.type_of(s.value.expr) == rt.acc_typ and s.value.type in INT_TYPES
+                            and int_bits(s.value.type) > int_bits(rt.acc_typ)):
+                        rt.multi = True
+                        return [state.put(rt.hit_key, "multi")]
+                    val_expr = s.value.expr
+                else:
+                    val_expr = s.value
                 out = []
                 for st, v in self.eval(val_expr, state):
-                    if acc_typ in FLOAT_TYPES:
-                        if st.env[hit_key] == TRUE:
-                            out.append(st.put(hit_key, "multi"))
-                        else:
-                            out.append(st.put(red_key, v).put(hit_key, TRUE))
-                        continue
-                    cur = st.env[red_key]
-                    for st2, added in self.compute("+", cur, v, acc_typ, st):
-                        out.append(st2.put(red_key, added))
+                    if st.env[rt.hit_key] == TRUE:
+                        rt.multi = True
+                        out.append(st.put(rt.hit_key, "multi"))
+                    else:
+                        out.append(st.put(rt.red_key, v).put(rt.hit_key, TRUE))
                 return out
-            if op in ("max", "min") and isinstance(s, AssignStmt) and isinstance(s.target, Var) \
-                    and self.tf.resolved.get(s.target.node_id) == acc_decl and isinstance(s.value, MethodCall) \
-                    and s.value.name == op and len(s.value.args) == 1:
+            if rt.op in ("max", "min") and isinstance(s, AssignStmt) and isinstance(s.target, Var) \
+                    and self.tf.resolved.get(s.target.node_id) == rt.acc_decl and isinstance(s.value, MethodCall) \
+                    and s.value.name == rt.op and len(s.value.args) == 1:
                 out = []
                 for st, v in self.eval(s.value.args[0], state):
-                    if st.env[hit_key] == TRUE:
-                        out.append(st.put(hit_key, "multi"))
+                    if st.env[rt.hit_key] == TRUE:
+                        rt.multi = True
+                        out.append(st.put(rt.hit_key, "multi"))
                     else:
-                        out.append(st.put(red_key, v).put(hit_key, TRUE))
+                        out.append(st.put(rt.red_key, v).put(rt.hit_key, TRUE))
                 return out
         target, step = s.target, isinstance(s, CompoundAssignStmt)
         decl, path, inside, _ = self.place(target)

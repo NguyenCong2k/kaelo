@@ -1,6 +1,8 @@
 """Pointwise map (1D, strided, 2D) and reduction (`+`, `max`, `min` on int and float) summaries for `tools/prove.py`."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from core.layout import FLOAT_TYPES, INT_TYPES
 from core.tree import (
     AssignStmt, Binary, BreakStmt, Cast, ClosureExpr, CompoundAssignStmt, ContinueStmt, DeferStmt,
@@ -11,7 +13,7 @@ from core.types import list_elem, slice_elem
 from sema.common import affine_index, int_range
 from tools import floats as fl
 from tools.floats import FVal
-from tools.linear import FALSE, TRUE, both, either, eq, is_number as _is_number, le, lt, negated, number, plus, times
+from tools.linear import FALSE, both, either, eq, is_number as _is_number, le, lt, negated, number, plus, times
 
 UNFOLLOWED_LOOP_NODES = (
     ForStmt, ParallelForStmt, WhileStmt, BreakStmt, ContinueStmt, ReturnStmt,
@@ -19,8 +21,29 @@ UNFOLLOWED_LOOP_NODES = (
 )
 
 
+@dataclass
+class _RedTarget:
+    acc_decl: int
+    op: str
+    acc_typ: str
+    red_key: tuple
+    hit_key: tuple
+    multi: bool = False
+
+
 class LoopProofs:
     """Mixin for `_Walk` summarizing pure element-wise maps and sequential/parallel reductions."""
+
+    def _covers_start(self, start, ran, base_len: int) -> bool:
+        """True if surviving states `ran` cover every feasible path of `start` (no silent trap branch)."""
+        if not ran:
+            return not self.possible(start)
+        deltas = [tuple(f for f in st.facts[base_len:] if f[0] != "wide") for st in ran]
+        if any(not d for d in deltas):
+            if len(ran) == 1 and ran[0].fbounds != start.fbounds:
+                return False
+            return True
+        return self.proven(start, either(*(both(*d) for d in deltas)))
 
     def _bind_pw_elem(self, st, clean_env: dict, dst_decl: int, dst_obj, new_dst, elem: str, val):
         if isinstance(val, FVal):
@@ -398,7 +421,8 @@ class LoopProofs:
                 ok = True
                 if inside is not None:
                     kept_red = self._red_target
-                    self._red_target = (target_decl, op, typ, red_key, hit_key)
+                    rt2 = _RedTarget(target_decl, op, typ, red_key, hit_key)
+                    self._red_target = rt2
                     try:
                         for f1, fb1, val1, hit1 in ran1:
                             merged_fb = {**(base.fbounds or {}), **(fb1 or {})} or None
@@ -407,7 +431,7 @@ class LoopProofs:
                                 continue
                             seed2 = start2.put(loop_decl, self.at).put(red_key, None).put(hit_key, FALSE)
                             ran2 = self.block(body, seed2)
-                            if not ran2 and self.possible(start2):
+                            if rt2.multi or not self._covers_start(start2, ran2, len(start2.facts)):
                                 ok = False
                                 break
                             for st2 in ran2:
@@ -450,13 +474,14 @@ class LoopProofs:
         ran = []
         if inside is not None:
             kept_red, kept_calls = self._red_target, dict(self.calls)
-            self._red_target = (target_decl, op, typ, red_key, hit_key)
+            rt = _RedTarget(target_decl, op, typ, red_key, hit_key)
+            self._red_target = rt
             seed = inside.put(loop_decl, self.at).put(red_key, None).put(hit_key, FALSE)
             try:
                 ran = self.block(body, seed)
             finally:
                 self._red_target = kept_red
-            if any(st.env.get(hit_key) == "multi" for st in ran):
+            if rt.multi or any(st.env.get(hit_key) == "multi" for st in ran):
                 self.calls = kept_calls
                 return None
         if inside is not None and not ran:
@@ -517,13 +542,14 @@ class LoopProofs:
         ran = []
         if inside is not None:
             kept_red, kept_calls = self._red_target, dict(self.calls)
-            self._red_target = (target_decl, op, typ, red_key, hit_key)
-            seed = inside.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, TRUE if op == "+" else FALSE)
+            rt = _RedTarget(target_decl, op, typ, red_key, hit_key)
+            self._red_target = rt
+            seed = inside.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, FALSE)
             try:
                 ran = self.block(body, seed)
             finally:
                 self._red_target = kept_red
-            if any(st.env.get(hit_key) == "multi" for st in ran):
+            if rt.multi or any(st.env.get(hit_key) == "multi" for st in ran):
                 self.calls = kept_calls
                 return None
             if op == "+" and not self._reduce_safe(base, op, typ, init, b, ran, red_key):
@@ -548,25 +574,34 @@ class LoopProofs:
                 ok = True
                 if inside is not None:
                     kept_red = self._red_target
-                    self._red_target = (target_decl, op, typ, red_key, hit_key)
+                    rt2 = _RedTarget(target_decl, op, typ, red_key, hit_key)
+                    self._red_target = rt2
                     try:
                         for f1, val1, hit1 in ran1:
                             start2 = base.add(*f1)
                             if start2 is None:
                                 continue
-                            seed2 = start2.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, TRUE if op == "+" else FALSE)
+                            seed2 = start2.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, FALSE)
                             ran2 = self.block(body, seed2)
-                            if not ran2 and self.possible(start2):
+                            if rt2.multi or not self._covers_start(start2, ran2, len(start2.facts)):
                                 ok = False
                                 break
                             for st2 in ran2:
                                 h2, v2 = st2.env[hit_key], st2.env[red_key]
-                                if h2 == "multi" or not self.proven(st2, self.compared("==", hit1, h2)):
+                                if h2 == "multi":
                                     ok = False
                                     break
-                                if hit1 != FALSE and (v2 is None or val1 is None or not self.proven(st2, either(negated(hit1), eq(val1, v2)))):
-                                    ok = False
-                                    break
+                                if op == "+":
+                                    if v2 is None or val1 is None or not self.proven(st2, eq(val1, v2)):
+                                        ok = False
+                                        break
+                                else:
+                                    if not self.proven(st2, self.compared("==", hit1, h2)):
+                                        ok = False
+                                        break
+                                    if hit1 != FALSE and (v2 is None or val1 is None or not self.proven(st2, either(negated(hit1), eq(val1, v2)))):
+                                        ok = False
+                                        break
                             if not ok:
                                 break
                     finally:
@@ -619,7 +654,7 @@ class LoopProofs:
                 if isinstance(n.target, Var) and self.tf.resolved.get(n.target.node_id) in locals_in and self.tf.resolved.get(n.target.node_id) != local_decl:
                     continue
                 return None
-        if any(isinstance(n, Var) and self.tf.resolved.get(n.node_id) == local_decl and n.node_id not in acc_ids for n in body_nodes):
+        if any(isinstance(n, Var) and self.tf.resolved.get(n.node_id) in (local_decl, acc_decl) and n.node_id not in acc_ids for n in body_nodes):
             return None
         return self._run_reduce(body, ginfo["start"], ginfo["end"], loop_decl, acc_decl, local_decl, op, loop_decl, state)
 

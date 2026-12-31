@@ -1879,6 +1879,118 @@ fn mut_b(n: int) -> int
         self.assertEqual((False, "not_proven"), (found["mut_a"][0][0].proven, found["mut_a"][0][0].reason))
         self.assertEqual((False, "not_proven"), (found["mut_b"][0][0].proven, found["mut_b"][0][0].reason))
 
+    def test_multi_update_and_trapping_ref_reduction_soundness(self):
+        """Multiple updates per iteration and trapping reference branches never produce false reduction proofs."""
+        found = self.promises("""
+fn zero() -> int { 0 }
+fn par_multi_i8(flag: bool) -> int
+  ensure result == 0
+{
+  if flag {
+    var s: i8 = -1
+    parallel for i in 0..1 {
+      s += 127
+      s += 1
+    }
+    return s as int
+  }
+  0
+}
+fn seq_multi_i8(flag: bool) -> int
+  ensure result == zero()
+{
+  if flag {
+    var s: i8 = -1
+    for i in 0..1 {
+      s += 127
+      s += 1
+    }
+    return s as int
+  }
+  0
+}
+fn ref_neg1() -> i8 {
+  var t: i8 = -1
+  for i in 0..2 { t += 0 }
+  t
+}
+fn partial_multi_i8() -> i8
+  ensure result == ref_neg1()
+{
+  var s: i8 = -1
+  for i in 0..2 {
+    if i == 0 {
+      s += 127
+      s += 1
+    } else { s += 0 }
+  }
+  s
+}
+fn ref_prefix_overflow() -> i8 {
+  var t: i8 = 100
+  for i in 0..1 {
+    t += 50
+    t += -50
+  }
+  t
+}
+fn prefix_overflow_calc() -> i8
+  ensure result == ref_prefix_overflow()
+{
+  var s: i8 = 100
+  for i in 0..1 { s += 0 }
+  s
+}
+fn ref_trap_branch(a: [int]) -> int {
+  var s = 0
+  for i in 0..a.len {
+    if a[i] == 0 { let _ = 1 / 0 }
+    s += 1
+  }
+  s
+}
+fn fast_vs_trap_ref(a: [int]) -> int
+  require a.len <= 100
+  ensure result == ref_trap_branch(a)
+{
+  var s = 0
+  parallel for i in 0..a.len { s += 1 }
+  s
+}
+fn ref_trap_float(a: [float]) -> float {
+  var s = 0.0
+  for i in 0..a.len {
+    if a[i] == 0.0 { let _ = 1 / 0 }
+    s += 1.0
+  }
+  s
+}
+fn fast_vs_trap_float(a: [float]) -> float
+  require a.len <= 100
+  ensure (result - ref_trap_float(a)).abs() <= 1.0
+{
+  var s = 0.0
+  parallel for i in 0..a.len { s += 1.0 }
+  s
+}
+fn ref_cond_count(a: [int]) -> int {
+  var s = 0
+  for i in 0..a.len { s += (a[i] > 0) as int }
+  s
+}
+fn par_cond_count(a: [int]) -> int
+  require a.len <= 1000
+  ensure result == ref_cond_count(a)
+{
+  var s = 0
+  parallel for i in 0..a.len { if a[i] > 0 { s += 1 } }
+  s
+}
+""")
+        for bad in ("par_multi_i8", "seq_multi_i8", "partial_multi_i8", "prefix_overflow_calc", "fast_vs_trap_ref", "fast_vs_trap_float"):
+            self.assertFalse(found[bad][0][0].proven, bad)
+        self.assertTrue(found["par_cond_count"][0][0].proven)
+
     def test_the_arithmetic_against_trying_all_numbers(self):
         rnd = random.Random(7)
         def formula(depth):
