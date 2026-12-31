@@ -256,9 +256,11 @@ def _numbers(removed, wish) -> dict | None:
 
 def _dbm_and_equalities(sums: dict, lo: dict, hi: dict, fuel) -> tuple[dict[int, tuple[int, int]], bool]:
     """Sparse Difference Bound Matrix (DBM) over `u - v <= d` constraints:
-    - Detects negative cycles in O(V*E) via Bellman-Ford.
-    - Propagates difference bounds into unary `lo`/`hi` intervals.
-    - Extracts exact difference equalities `u == v + d` as a union-find map `a -> (root, offset)`.
+    - Detects every negative cycle in O(V*E) via Bellman-Ford (super-source 0).
+    - Closes unary bounds through the difference graph to a fixed point (`lo`/`hi` are updated in place).
+    - Extracts all implied difference equalities (including transitive zero cycles) from
+      strongly connected components of tight (zero reduced-cost) edges as a union-find map
+      `a -> (root, offset)` meaning `x_a == x_root + offset`.
     Returns (rep_map, True if impossible)."""
     edges: dict[tuple[int, int], int] = {}
     nodes: set[int] = set()
@@ -277,38 +279,29 @@ def _dbm_and_equalities(sums: dict, lo: dict, hi: dict, fuel) -> tuple[dict[int,
                 edges[u, v] = d
     if not edges:
         return {}, False
-    # Check 2-cycles and collect direct equalities u - v <= d and v - u <= -d
-    rep: dict[int, tuple[int, int]] = {}
-
-    def find(a: int) -> tuple[int, int]:
-        r, off = rep.get(a, (a, 0))
-        if r != a:
-            r2, off2 = find(r)
-            rep[a] = (r2, off + off2)
-            return rep[a]
-        return r, off
-
-    for (u, v), d in edges.items():
-        rev = edges.get((v, u))
-        if rev is not None:
-            if d + rev < 0:
-                return {}, True
-            if d + rev == 0:
-                ru, ou = find(u)
-                rv, ov = find(v)
-                if ru == rv:
-                    if ou != ov + d:
-                        return {}, True
-                elif ru < rv:
-                    rep[rv] = (ru, ou - ov - d)
-                else:
-                    rep[ru] = (rv, ov + d - ou)
-    # Propagate difference bounds into unary lo/hi (u - v <= d => hi[u] <= hi[v] + d, lo[v] >= lo[u] - d)
+    edge_list = list(edges.items())
+    node_list = list(nodes)
+    # Bellman-Ford potential p: p[u] <= p[v] + d for every constraint x_u - x_v <= d.
+    # A relaxation on the n-th pass is exactly a negative cycle -> no integer solution.
+    p = dict.fromkeys(node_list, 0)
+    for step in range(len(node_list)):
+        changed = False
+        fuel.burn(len(edge_list))
+        for (u, v), d in edge_list:
+            if p[u] > p[v] + d:
+                p[u] = p[v] + d
+                changed = True
+        if not changed:
+            break
+        if step == len(node_list) - 1:
+            return {}, True
+    # Propagate unary bounds to a fixed point. Without a negative cycle, simple paths have
+    # at most len(nodes)-1 edges, so this many passes is complete for difference constraints.
     if lo or hi:
-        for _ in range(3):
+        for _ in range(max(1, len(node_list))):
             changed = False
-            fuel.burn(len(edges))
-            for (u, v), d in edges.items():
+            fuel.burn(len(edge_list))
+            for (u, v), d in edge_list:
                 if v in hi:
                     b = hi[v] + d
                     if u not in hi or b < hi[u]:
@@ -325,24 +318,55 @@ def _dbm_and_equalities(sums: dict, lo: dict, hi: dict, fuel) -> tuple[dict[int,
                             return {}, True
             if not changed:
                 break
-    # Bellman-Ford negative cycle detection (potential function p[u] - p[v] <= d)
-    if len(edges) >= 3:
-        pot = {n: 0 for n in nodes}
-        edge_list = list(edges.items())
-        n_nodes = len(nodes)
-        for step in range(n_nodes):
-            fuel.burn(len(edge_list))
-            updated = False
-            for (u, v), d in edge_list:
-                if pot[u] > pot[v] + d:
-                    pot[u] = pot[v] + d
-                    updated = True
-            if not updated:
-                break
-            if step == n_nodes - 1:
-                return {}, True  # negative cycle => no solution
-    return {a: find(a) for a in list(rep)}, False
-
+    # Tight edges (zero reduced cost) form non-negative weights; an equality holds exactly
+    # between atoms in the same strongly connected component of tight edges.
+    tight = {n: [] for n in node_list}
+    for (u, v), d in edge_list:
+        if d + p[v] - p[u] == 0:
+            tight[v].append(u)  # standard edge v -> u
+    rev = {n: [] for n in node_list}
+    for u in node_list:
+        for v in tight[u]:
+            rev[v].append(u)
+    seen: set = set()
+    order: list = []
+    for start in node_list:
+        if start in seen:
+            continue
+        seen.add(start)
+        stack = [(start, 0)]
+        while stack:
+            u, i = stack[-1]
+            if i < len(tight[u]):
+                stack[-1] = (u, i + 1)
+                v = tight[u][i]
+                if v not in seen:
+                    seen.add(v)
+                    stack.append((v, 0))
+            else:
+                order.append(u)
+                stack.pop()
+    rep: dict[int, tuple[int, int]] = {}
+    seen.clear()
+    for start in reversed(order):
+        if start in seen:
+            continue
+        seen.add(start)
+        comp, stack = [], [start]
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v in rev[u]:
+                if v not in seen:
+                    seen.add(v)
+                    stack.append(v)
+        if len(comp) < 2:
+            continue
+        root = min(comp)
+        for a in comp:
+            if a != root:
+                rep[a] = (root, p[a] - p[root])
+    return rep, False
 
 def _tighten(sums: dict, fuel) -> tuple[dict, dict[int, int], dict[int, int], bool]:
     """Fast integer interval propagation, sparse DBM closure, and pinned/difference-equality substitution before Fourier-Motzkin.

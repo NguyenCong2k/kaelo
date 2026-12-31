@@ -50,9 +50,9 @@ AREAS = {
     },
     "proof": {
         "paths": ("tools/proof/", "tools/prove.py", "tools/floats.py", "tools/linear.py",
-                  "tools/obligations.py", "tests/test_prove.py", "tests/test_linear_hardening.py",
-                  "tests/test_obligations.py"),
-        "tests": ("test_prove", "test_linear_hardening", "test_obligations"),
+                  "tools/obligations.py", "tests/test_prove.py", "tests/test_prover_math.py",
+                  "tests/test_linear_hardening.py", "tests/test_obligations.py"),
+        "tests": ("test_prove", "test_prover_math", "test_linear_hardening", "test_obligations"),
     },
     "loops": {
         "paths": ("tools/loops.py", "tests/test_loops.py"),
