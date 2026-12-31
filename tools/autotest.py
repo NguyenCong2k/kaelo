@@ -16,10 +16,12 @@ test that somebody wrote may do so.
 from __future__ import annotations
 
 import dataclasses
+import math
 import random
 import sys
 import threading
 import time
+from typing import NamedTuple
 
 from core.layout import INT_TYPES
 from core.tree import Lit, Unary, WhileStmt, walk
@@ -60,14 +62,48 @@ class _Endless(Exception):
         self.what, self.span = what, span
 
 
+class ActiveClause(NamedTuple):
+    fn: str
+    kind: str
+    text: str
+    depth: int
+    req_id: int
+
+
+def _json_safe(x):
+    """Convert an interpreted or generated value into a strict JSON-serializable object."""
+    if x is None or isinstance(x, (bool, int, str)):
+        return x
+    if isinstance(x, float):
+        if math.isnan(x):
+            return {"float": "nan"}
+        if math.isinf(x):
+            return {"float": "inf" if x > 0 else "-inf"}
+        if x == 0.0 and math.copysign(1.0, x) < 0:
+            return {"float": "-0.0"}
+        return x
+    if isinstance(x, (bytes, bytearray)):
+        return x.decode("utf-8", "replace")
+    if isinstance(x, (list, tuple)):
+        return [_json_safe(v) for v in x]
+    if isinstance(x, Pairs):
+        return [[_json_safe(k), _json_safe(v)] for k, v in x.items]
+    if isinstance(x, Struct):
+        return {"struct": x.name, "fields": [_json_safe(v) for v in x.fields]}
+    if isinstance(x, Variant):
+        return {"variant": x.name, "fields": [_json_safe(v) for v in x.fields]}
+    return str(x)
+
+
 class _Machine(Interpreter):
     """An interpreter that gives up, and that knows which contract it is computing."""
     def __init__(self, typed, end, most=STEPS, may_reach_out=False):
         super().__init__(typed)
         self.steps, self.depth, self.end, self.most = 0, 0, end, most
         self.may_reach_out = may_reach_out
-        self.clause = None   # (function, "require" or "ensure", its text, how deep the call is, clause node_id)
+        self.clause: ActiveClause | None = None
         self.call_site = None  # innermost caller and call node that broke a `require`
+        self.actual = None  # captured return value when an `ensure` fails
 
     def reach_out(self, what):
         if not self.may_reach_out or what in ("exit", "ffi"):
@@ -76,7 +112,9 @@ class _Machine(Interpreter):
     def _holds(self, kind, clauses, texts, tf, env):
         outer = self.clause
         for clause, text in zip(clauses, texts):
-            self.clause = tf.ast.name, kind, text, self.depth, clause.node_id
+            self.clause = ActiveClause(tf.ast.name, kind, text, self.depth, clause.node_id)
+            if kind == "ensure" and tf.result_decl_id in env:
+                self.actual = _json_safe(plain(env[tf.result_decl_id]))
             super()._holds(kind, (clause,), (text,), tf, env)
         self.clause = outer
 
@@ -88,8 +126,8 @@ class _Machine(Interpreter):
                 self.call_site = tf.call_site(e, name, found.diagnostic.node_id)
             raise
         except KaeloDiagnosticError:
-            if self.clause and self.clause[1] == "require" and self.clause[3] == self.depth + 1 and self.call_site is None:
-                self.call_site = tf.call_site(e, name, self.clause[4])
+            if self.clause and self.clause.kind == "require" and self.clause.depth == self.depth + 1 and self.call_site is None:
+                self.call_site = tf.call_site(e, name, self.clause.req_id)
             raise
 
     def eval_expr(self, e, tf, env):
@@ -102,7 +140,7 @@ class _Machine(Interpreter):
                     self.call_site = tf.call_site(e, "*", 0)
                 raise
             except KaeloDiagnosticError:
-                if self.clause and self.clause[1] == "require" and self.clause[3] == self.depth + 1 and self.call_site is None:
+                if self.clause and self.clause.kind == "require" and self.clause.depth == self.depth + 1 and self.call_site is None:
                     self.call_site = tf.call_site(e, "*", 0)
                 raise
         return super().eval_expr(e, tf, env)
@@ -327,8 +365,14 @@ class Values:
             if x:
                 yield from dict.fromkeys(y for y in (0, 1, -x if x < 0 and int_range(t)[1] >= -x else 0, int(x / 2), x - (1 if x > 0 else -1)) if abs(y) < abs(x) or y > 0 > x)
         elif isinstance(x, float):
-            if x:
-                yield from (y for y in (0.0, 1.0, float(int(x)), float(int(x / 2))) if abs(y) < abs(x) or abs(y) == abs(x) and y > x)
+            if math.isnan(x):
+                yield from (0.0, 1.0)
+            elif math.isinf(x):
+                yield from (0.0, 1.0, -1.0)
+            elif x:
+                whole = float(int(x)) if abs(x) < 1e15 else x
+                half = float(int(x / 2)) if abs(x) < 1e15 else x / 2
+                yield from (y for y in (0.0, 1.0, whole, half) if abs(y) < abs(x) or abs(y) == abs(x) and y > x)
         elif isinstance(x, str):
             yield from dict.fromkeys(y for y in ("", x[:len(x) // 2], x[len(x) // 2:], *(x[:i] + x[i + 1:] for i in range(min(len(x), 12))), "a" * len(x)) if len(y) < len(x) or y < x)
         elif isinstance(x, list):
@@ -392,8 +436,10 @@ def plain(x):
 
 def _largest(x) -> int:
     """The largest number in a made-up value, or the longest list."""
-    if isinstance(x, (int, float)):
-        return abs(int(x))
+    if isinstance(x, float):
+        return 0 if not math.isfinite(x) else min(100, abs(int(x)))
+    if isinstance(x, int):
+        return abs(x)
     if isinstance(x, (Struct, Variant)):
         x = x.fields
     if isinstance(x, Pairs):
@@ -412,10 +458,18 @@ class Finding:
     fix: str
     clause: str = ""  # the contract that does not hold, or that cannot be computed; "name: " in front if it is of another function
     call_site: CallSite | None = None
+    arguments: list = dataclasses.field(default_factory=list)
+    args_text: str = ""
+    shrunk: bool = False
+    actual: object = None
+    target_fn: str = ""
+    raw_args: list | None = None
 
     def to_dict(self):
         result = dataclasses.asdict(self)
         site = result.pop("call_site")
+        result.pop("raw_args", None)
+        result.pop("target_fn", None)
         result["call_line"] = site.line if site else 0
         return result
 
@@ -429,6 +483,7 @@ class Trouble:
     certain: bool = False
     clause: str = ""
     call_site: CallSite | None = None
+    actual: object = None
 
     def same(self, other) -> bool:
         return other is not None and self.key == other.key
@@ -508,7 +563,7 @@ class AutoTest:
             clause = says if depth == 1 else f"{fn}: {says}"
             if kind == "require":
                 return self.bad(found, f"calls '{plain_name(fn)}' against its '{says}'{why}", False, clause, vm.call_site)
-            return self.bad(found, f"'{says}' does not hold{why}", True, clause)
+            return self.bad(found, f"'{says}' does not hold{why}", True, clause, actual=vm.actual)
         except _Endless as found:
             return Trouble("endless", found.span, found.what)
         except _ReachesOut:
@@ -542,8 +597,8 @@ class AutoTest:
         return None
 
     @staticmethod
-    def bad(found, problem, certain, clause="", call_site=None):
-        return Trouble(found.diagnostic.code, found.diagnostic.span, problem, certain, clause, call_site)
+    def bad(found, problem, certain, clause="", call_site=None, actual=None):
+        return Trouble(found.diagnostic.code, found.diagnostic.span, problem, certain, clause, call_site, actual)
 
     def open_fields(self, typ):
         """[(name, type)] of the fields that whoever makes the structure has to give."""
@@ -707,12 +762,12 @@ class AutoTest:
             if time.perf_counter() > self.late:
                 left[0] = 0
             return found.same(self.run(tried))
-        moved = True
+        moved, shrunk = True, False
         while moved and left[0] > 0:
             moved = False
             for i in range(len(steps) - 1, 0, -1):
                 if len(steps) > 2 and same(steps[:i] + steps[i + 1:]):
-                    steps, moved = steps[:i] + steps[i + 1:], True
+                    steps, moved, shrunk = steps[:i] + steps[i + 1:], True, True
                     break
             else:
                 for i, (name, args) in enumerate(steps):
@@ -724,7 +779,7 @@ class AutoTest:
                             if left[0] <= 0:
                                 break
                             if same(tried):
-                                steps, moved = tried, True
+                                steps, moved, shrunk = tried, True, True
                                 break
                         if moved:
                             break
@@ -735,9 +790,17 @@ class AutoTest:
         self.late = usual
         if found.code == "endless" and any(_largest(a) > 60 for _, args in steps for a in args):
             return False  # it is long because it was asked to be
-        fn = self.typed.functions[steps[-1][0]].ast
+        last_name, last_args = steps[-1]
+        tf = self.typed.functions[last_name]
+        fn = tf.ast
+        plain_call = len(steps) == 1 and all(a is not IT for a in last_args)
+        kinds = self.kinds(tf) if plain_call else ()
+        arguments = [_json_safe(a) for a in last_args] if plain_call else []
+        args_text = ", ".join(self.values.text(a, k) for a, k in zip(last_args, kinds)) if plain_call else ""
         self.findings.append(Finding(plain_name(fn.name), self.written(steps), found.problem, found.span.file if found.span else self.path,
-                                     found.span.line if found.span else fn.span.line, found.certain or tested, "", found.clause, found.call_site))
+                                     found.span.line if found.span else fn.span.line, found.certain or tested, "", found.clause, found.call_site,
+                                     arguments, args_text, shrunk, found.actual, last_name if plain_call else "",
+                                     list(last_args) if plain_call else None))
         return True
 
     def written(self, steps) -> str:

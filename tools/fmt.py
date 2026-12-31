@@ -299,9 +299,29 @@ def _one_function(text: str, name: str) -> bool:
     return [f.name for f in functions] == [last]
 
 
+def _find_tf(checked, name: str):
+    """Locate the TypedFunction for `name` (plain function or `Type.method`) inside `checked`."""
+    for canonical, tf in checked.own_functions():
+        short = canonical.rpartition("::")[2]
+        if short == name or canonical == name or tf.ast.name == name:
+            return canonical, tf
+    return None, None
+
+
+def _proven_set(report: dict) -> set[tuple[str, str, str]]:
+    out = set()
+    for fn in report.get("functions", ()):
+        for kind in ("ensure", "calls"):
+            for p in fn.get(kind, ()):
+                if p.get("proven") and p.get("reason", "proven") == "proven":
+                    out.add((fn["name"], kind, p["text"]))
+    return out
+
+
 def replace_fn(ns) -> int:
-    """Nothing is written unless the program is right with the new function."""
+    """Nothing is written unless the program is right with the new function and contracts stay intact."""
     path = Path(ns.file)
+    resolved = path.resolve()
     source, new = read_source(path), (read_source(Path(ns.new)) if ns.new else sys.stdin.read()).strip()
     parse_source(source, str(path))
     place = place_of(source, ns.name)
@@ -316,8 +336,60 @@ def replace_fn(ns) -> int:
         begin = next(p.start for i, p in enumerate(found) if p.text in ("pub", "mut", "fn") and _attributes(found, i) == 0)
         new = old[:begin] + new
     out = formatted(source[:place[0]] + new + source[place[1]:], path)
-    instead[path.resolve()] = out  # the file changes only once all is well
-    Front(ns.file, ns.project_path, ns.include_dirs).read()
+    allow_change = bool(getattr(ns, "allow_contract_change", False))
+    strict = bool(getattr(ns, "strict", False))
+
+    before_checked = None
+    try:
+        before_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
+    except Exception:
+        before_checked = None
+
+    instead[resolved] = out  # the file changes only once all is well; kept on Refused so diagnostics show the candidate line
+    after_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
+    if before_checked is not None and not allow_change:
+        _, old_tf = _find_tf(before_checked, ns.name)
+        _, new_tf = _find_tf(after_checked, ns.name)
+        if old_tf is not None and new_tf is not None and (old_tf.requires or old_tf.ensures):
+            old_uses = set(old_tf.ast.uses or ())
+            new_uses = set(new_tf.ast.uses or ())
+            if old_tf.requires != new_tf.requires or old_tf.ensures != new_tf.ensures or new_uses - old_uses:
+                refuse(
+                    f"contract of '{ns.name}' changed (require, ensure, or uses cannot be silently altered)",
+                    "keep the existing require/ensure/uses clauses, or pass --allow-contract-change to change them explicitly",
+                )
+
+    has_contracts = any(tf.requires or tf.ensures for _, tf in after_checked.own_functions())
+    if has_contracts or strict:
+        from tools.check import examined
+        after_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
+        if after_report["broken"]:
+            bad = [
+                f"{fn['name']}: {p['wrong_for']['call']} — {p['wrong_for']['problem']}"
+                for fn in after_report["functions"]
+                for p in (*fn["ensure"], *fn["calls"])
+                if p.get("wrong_for") and p["wrong_for"].get("certain")
+            ] + [
+                f"{imp['function']}: {imp['wrong_for']['call']} — {imp['wrong_for']['problem']}"
+                for imp in after_report.get("imported_broken", ())
+            ]
+            refuse(
+                f"replacement for '{ns.name}' breaks a contract: {bad[0] if bad else 'counterexample found'}",
+                "fix the implementation so all contracts hold before replacing",
+            )
+        if strict and before_checked is not None:
+            instead.pop(resolved, None)
+            before_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
+            instead[resolved] = out
+            lost = sorted(_proven_set(before_report) - _proven_set(after_report))
+            if lost:
+                fn_n, kind, text = lost[0]
+                refuse(
+                    f"replacement for '{ns.name}' lost proof of {fn_n} ({kind}: {text})",
+                    "preserve existing proofs under --strict, or omit --strict if an unproven contract is intended",
+                )
+    instead.pop(resolved, None)
+
     own = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         own.write_text(out, encoding="utf-8", newline="\n")

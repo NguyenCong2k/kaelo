@@ -67,6 +67,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--copies", action="store_const", const="show", help="list where a whole list or text is copied without 'clone'")
     p.add_argument("--no-copies", action="store_const", const="refuse", dest="copies", help="such a copy is an error")
 
+    p = command("diagnose", "verify contracts, shrink counterexamples, and replay causal traces as JSON", ("diagnose", "diagnose"), "extensions")
+    p.add_argument("--fn", metavar="NAME", help="only functions matching this name")
+    p.add_argument("--limit", type=int, default=5, help="maximum counterexamples to replay with causal trace (5)")
+    p.add_argument("--trace-limit", type=int, default=40, help="maximum causal trace steps per counterexample (40)")
+    p.set_defaults(json_mode=True)
+
     p = command("build", "make a program (.exe) or a library (.dll, .so)", ("build", "build"), "extensions", "link", optional=True)
     p.add_argument("-o", "--out", metavar="FILE", help="what to write; the ending says what it is: .exe .dll .so .obj .o .ll")
     p.add_argument("--emit", choices=("exe", "dll", "so", "obj", "ll"), help="what to make, if the ending does not say it")
@@ -102,9 +108,11 @@ def parser() -> argparse.ArgumentParser:
     p = command("fmt", "lay out the files of a folder in the one way there is", ("fmt", "fmt"), file="target")
     p.add_argument("--check", action="store_true", help="change nothing, and fail if a file is laid out differently")
 
-    p = command("replace-fn", "put a new function in the place of one, if the program is right with it", ("fmt", "replace_fn"))
+    p = command("replace-fn", "put a new function in the place of one, if the program and its contracts stay right", ("fmt", "replace_fn"))
     p.add_argument("name", help="the function, or Type.function")
     p.add_argument("--with", dest="new", metavar="FILE", help="where the new function stands; without it, it is read from the input")
+    p.add_argument("--allow-contract-change", action="store_true", help="allow modifying require, ensure, or uses clauses")
+    p.add_argument("--strict", action="store_true", help="also refuse if any previously proven contract becomes unproven")
 
     command("outline", "show what the files of a folder offer, without the bodies", ("outline", "outline"), file="target")
 

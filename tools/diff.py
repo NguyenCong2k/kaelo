@@ -74,7 +74,7 @@ class _Side:
             self.shown += [f"{p.name} is {values.text(values.taken(a, k), k)} afterwards" for p, k, a in zip(tf.ast.params, kinds, given) if p.mode == "inout"]
             return "gives", plain(result), after, "".join(vm.printed)
         except ContractViolation as found:
-            _, kind, text, depth, _ = vm.clause
+            kind, text, depth = vm.clause.kind, vm.clause.text, vm.clause.depth
             return ("refuses", text) if kind == "require" and depth == 1 else ("stops", f"'{kind} {text}' does not hold")
         except _Endless as found:
             return "stops", found.what

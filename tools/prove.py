@@ -136,6 +136,7 @@ class Prover:
         self.same_lists = {name for name, tf in typed.functions.items() if tf.module_id == "$std" and tf.ast.name.startswith("equal_lists__")}
         self.relied = {}  # name -> the functions whose contract or body had a part in what was found out about it
         self.walks = {}  # name -> the walk that `done` comes from
+        self.giveup_detail = {}  # name -> construct string when GiveUp raised
         self._indirect_req_sigs = None
 
     @staticmethod
@@ -196,6 +197,8 @@ class Prover:
                     own, calls = self.shown(name, trust=False)  # it may not count on itself
             except (GiveUp, RecursionError) as exc:
                 why = _giveup_reason(exc)
+                if why == "unsupported" and str(exc):
+                    self.giveup_detail[name] = str(exc)
                 own, calls = [Promise(c.span.line, text, False, why) for c, text in zip(tf.ast.ensures, tf.ensures)], self._unproven_calls(tf, why)
             self.busy.discard(name)
             self.done[name] = own, calls
@@ -250,6 +253,33 @@ class Prover:
         """May a caller count on what this function promises?"""
         return name not in self.busy and all(p.proven for p in self.promises(name)[0])
 
+    def hint(self, name: str, promise: Promise) -> str | None:
+        """Actionable explanation for why a promise was not proven or was proven vacuously."""
+        reason = promise.reason or ("proven" if promise.proven else "not_proven")
+        if reason == "proven":
+            return None
+        if reason == "vacuous_require":
+            return "preconditions are contradictory (no input can satisfy all require clauses)"
+        if reason == "unreachable_return":
+            return "function never returns normally along any feasible path"
+        if reason == "fuel_exhausted":
+            return "proof step limit reached; simplify branching or extract helper functions with contracts"
+        if reason == "unsupported":
+            detail = self.giveup_detail.get(name)
+            return f"body uses unfollowed construct ({detail}); extract pure logic into a helper function" if detail else "body uses an unfollowed construct; extract pure logic into a helper function"
+        if promise.call_site is not None and promise.call_site.callee == "*":
+            return "indirect function-pointer call may reach a target with a require; add runtime guard or direct call"
+        tf = self.typed.functions.get(name)
+        if tf is not None:
+            param_types = [tf.param_types.get(p.node_id, p.type) for p in tf.ast.params]
+            if any(t in FLOAT_TYPES for t in param_types) and not any("is_finite" in r for r in tf.requires):
+                return "float inputs may be NaN, infinite, or lose precision; add require x.is_finite() and bounded ranges"
+            if promise.call_site is not None:
+                return f"caller preconditions do not imply '{promise.text}'; strengthen require on '{tf.ast.name}'"
+            if any(isinstance(n, (WhileStmt, ForStmt, ParallelForStmt)) for n in walk(tf.ast.body)):
+                return "loop invariant or reduction bound could not be closed; add tighter require bounds or simplify loop updates"
+        return "missing precondition or intermediate contract; add tighter require bounds or helper ensure clauses"
+
 
 def _callee(target):
     return target.get("callee") if isinstance(target, dict) else target
@@ -284,9 +314,18 @@ class _Walk(LoopProofs):
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
-        if not self.typed.checked or tf.extern_calls or any("Ptr[" in t or "RawPtr" in t for t in tf.expr_types.values()) \
-                or any(isinstance(n, NOT_FOLLOWED) or getattr(n, "unsafe", False) for s in fn.body for n in walk(s)):
-            raise GiveUp("not followed")
+        if not self.typed.checked:
+            raise GiveUp("--fast arithmetic")
+        if tf.extern_calls:
+            raise GiveUp("extern call")
+        if any("Ptr[" in t or "RawPtr" in t for t in tf.expr_types.values()):
+            raise GiveUp("raw pointer")
+        for s in fn.body:
+            for n in walk(s):
+                if isinstance(n, NOT_FOLLOWED):
+                    raise GiveUp(type(n).__name__)
+                if getattr(n, "unsafe", False):
+                    raise GiveUp("unsafe")
         self.entry = state = State({p.node_id: self.fresh(tf.param_types.get(p.node_id, p.type)) for p in fn.params})
         if self.name == "main" and fn.requires:
             for clause, text in zip(fn.requires, tf.requires, strict=True):

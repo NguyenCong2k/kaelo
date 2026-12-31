@@ -26,14 +26,21 @@ VERSIONS = "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"
 LONGEST = 40_000  # letters of one answer: nobody reads more
 MOST = 64 << 20  # bytes that a program may print: they lie in a file until it ends
 INTRODUCTION = """Kaelo is a programming language; its files end in .klo. You have hardly seen any of it, and it looks more like others than it is:
-read 'guide' before you write some. Then: 'check' after every change says what is wrong, where, and how to put it right. Leave '???' where you do not
-know what to write, and 'check' says what fits there. 'replace_fn' changes one function, and only if the program is right with it.
+read 'guide' before you write some. Then: 'check' after every change says what is wrong, where, and how to put it right (pass json=true for structured output).
+Leave '???' where you do not know what to write, and 'check' says what fits there.
+Use 'diagnose' for a single-shot JSON report with proven/unproven status, shrunk typed counterexamples, and causal backward trace slices.
+'replace_fn' changes one function atomically and refuses edits that break contracts or silently alter require/ensure/uses (pass strict=true to forbid losing proofs).
 'test' runs the tests and calls every function with made-up values. 'diff' says for which input a new version behaves differently.
-Use 'trace' with a function name and arguments to see calls, branch decisions, loop rounds and variable changes."""
+Use 'trace' with a function name and arguments to see calls, branch decisions, loop rounds and variable changes.
+'build' supports keep_contracts, keep_ensure, debug, fast, and cert; 'cert' verifies a built file against its .cert.json certificate."""
 
 
 def _text(says):
     return {"type": "string", "description": says}
+
+
+def _bool(says):
+    return {"type": "boolean", "description": says}
 
 
 FILE = _text("a .klo file, or a folder with a kaelo.toml")
@@ -44,10 +51,18 @@ SECONDS = {"type": "integer", "minimum": 1, "maximum": 600, "description": "stop
 READS, WRITES, RUNS = {"readOnlyHint": True, "openWorldHint": False}, {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}, {"readOnlyHint": False}
 TOOLS = {
     "guide": ("How Kaelo is written. Without 'topic': what topics there are; 'all': all of the first guide.", {"topic": _text("the title of a topic, or a part of it")}, (), READS),
-    "check": ("Look for mistakes, without building. Says for which input a promise ('ensure') does not hold, and what fits where '???' stands.", {"file": FILE}, ("file",), READS),
+    "check": ("Look for mistakes, without building. Says for which input a promise ('ensure') does not hold, and what fits where '???' stands.",
+              {"file": FILE, "json": _bool("return structured JSON with proof reasons, typed counterexamples, hints, and holes")}, ("file",), READS),
+    "diagnose": ("Verify contracts, find and shrink counterexamples, replay each with a causal backward trace slice, and return one structured JSON report.",
+                 {"file": FILE, "fn": _text("only functions whose name contains this"),
+                  "limit": {"type": "integer", "minimum": 1, "maximum": 20, "description": "maximum counterexamples to replay (5)"},
+                  "trace_limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "maximum causal trace steps per counterexample (40)"},
+                  "seconds": SECONDS}, ("file",), RUNS),
     "outline": ("What the files of a folder offer: types and signatures, without the bodies.", {"target": _text("a .klo file or a folder")}, ("target",), READS),
-    "replace_fn": ("Put a new function in the place of one. If the program is not right with it, the file stays as it was.",
-                   {"file": FILE, "name": _text("the function, or Type.function"), "code": _text("the whole new function: fn name(...) { ... }")}, ("file", "name", "code"), WRITES),
+    "replace_fn": ("Put a new function in the place of one. Refuses if the program fails to compile, breaks a contract, or silently changes require/ensure/uses.",
+                   {"file": FILE, "name": _text("the function, or Type.function"), "code": _text("the whole new function: fn name(...) { ... }"),
+                    "allow_contract_change": _bool("allow changing require, ensure, or uses clauses"),
+                    "strict": _bool("also refuse if any previously proven contract becomes unproven")}, ("file", "name", "code"), WRITES),
     "fmt": ("Lay out a file, or all files of a folder, in the one way there is.", {"target": _text("a .klo file or a folder")}, ("target",), WRITES),
     "diff": ("Call the functions of two versions of a file with many inputs, and say where they behave differently.",
              {"old": _text("the old .klo file"), "new": _text("the new one")}, ("old", "new"), RUNS),
@@ -65,7 +80,15 @@ TOOLS = {
                "skip": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "use next_skip for the next page"},
                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "maximum events (default 100)"},
                "seconds": SECONDS}, ("file", "fn"), RUNS),
-    "build": ("Make a program or a library.", {"file": FILE, "out": _text("what to write; the ending says what it is: .exe .dll .so .o .ll")}, ("file", "out"), RUNS),
+    "build": ("Make a program or a library.",
+              {"file": FILE, "out": _text("what to write; the ending says what it is: .exe .dll .so .o .ll"),
+               "keep_contracts": _bool("keep unproven require and ensure checks in the built binary"),
+               "keep_ensure": _bool("keep unproven ensure checks in the built binary"),
+               "cert": _bool("write a .cert.json certificate next to the built file"),
+               "debug": _bool("build a debug binary with all contract checks"),
+               "fast": _bool("wrapping arithmetic without overflow checks")}, ("file", "out"), RUNS),
+    "cert": ("Verify a built binary and its .cert.json certificate against its source.",
+             {"file": _text("the built file or its .cert.json note"), "seconds": SECONDS}, ("file",), RUNS),
 }
 
 
@@ -84,14 +107,16 @@ def fitting(name, given) -> dict:
     _does, takes, needs, _kind = TOOLS[name]
     if not isinstance(given, dict):
         raise Unfit("the arguments have to be an object")
-    kinds = {"string": str, "integer": int, "array": list}
+    kinds = {"string": str, "integer": int, "array": list, "boolean": bool}
     for key, value in given.items():
         if key not in takes:
             raise Unfit(f"'{name}' takes no '{key}', but: {', '.join(takes)}")
         kind = takes[key]
-        if not isinstance(value, kinds[kind["type"]]) or isinstance(value, bool) or kind["type"] == "array" and not all(isinstance(x, str) for x in value):
+        if (not isinstance(value, kinds[kind["type"]])
+                or (kind["type"] != "boolean" and isinstance(value, bool))
+                or kind["type"] == "array" and not all(isinstance(x, str) for x in value)):
             raise Unfit(f"'{key}' has to be of the type {kind['type']}")
-        if key in PLACES and value.startswith("-"):
+        if key in PLACES and isinstance(value, str) and value.startswith("-"):
             raise Unfit(f"'{key}' begins with '-', like an option" + ("" if key == "name" else f": write './{value}'"))
         if kind["type"] == "integer" and not kind["minimum"] <= value <= kind["maximum"]:
             raise Unfit(f"'{key}' has to be between {kind['minimum']} and {kind['maximum']}")
@@ -162,11 +187,19 @@ def call(name, given) -> dict:
         flag = [f"--{key}={a[key]}" for key in ("filter", "fn", "args") if key in a]
         if name == "guide":
             says, fine = guide(a.get("topic"))
-        elif name in ("check", "outline", "fmt"):
+        elif name == "check":
+            says, fine = in_here(["check", a["file"], *(["--json"] if a.get("json") else [])])
+            says = shortened(says)
+        elif name == "diagnose":
+            dflags = [*(f"--{k.replace('_', '-')}={a[k]}" for k in ("fn", "limit", "trace_limit") if k in a)]
+            says, fine = outside(["diagnose", a["file"], *dflags], seconds=a.get("seconds", 60))
+        elif name in ("outline", "fmt"):
             says, fine = in_here([name, *a.values()])
             says = shortened(says)
         elif name == "replace_fn":
-            says, fine = in_here(["replace-fn", a["file"], a["name"]], a["code"])
+            rflags = [*(["--allow-contract-change"] if a.get("allow_contract_change") else []),
+                      *(["--strict"] if a.get("strict") else [])]
+            says, fine = in_here(["replace-fn", a["file"], a["name"], *rflags], a["code"])
         elif name == "diff":
             says, fine = outside(["diff", a["old"], a["new"]])
         elif name == "trace":
@@ -174,7 +207,10 @@ def call(name, given) -> dict:
             flag += [f"--{k}={a[k]}" for k in ("skip", "limit", "until", "slice") if k in a]
             says, fine = outside([name, a["file"], *flag], seconds=a.get("seconds", 60))
         elif name == "build":
-            says, fine = outside(["build", a["file"], "-o", a["out"]], seconds=300)
+            bflags = [f"--{k.replace('_', '-')}" for k in ("keep_contracts", "keep_ensure", "cert", "debug", "fast") if a.get(k)]
+            says, fine = outside(["build", a["file"], "-o", a["out"], *bflags], seconds=300)
+        elif name == "cert":
+            says, fine = outside(["cert", a["file"], "--json"], seconds=a.get("seconds", 120))
         else:
             says, fine = outside([name, a["file" if name == "run" else "target"], *flag, *["--"] * ("words" in a), *a.get("words", ())], a.get("input", ""), a.get("seconds", 60))
     except Unfit as why:

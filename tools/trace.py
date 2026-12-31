@@ -557,6 +557,47 @@ class _Trace(Interpreter):
         return kept, meta
 
 
+def replay_slice(checked, fn_name: str, raw_args: list, *, slice_target: str = "error", limit: int = 40) -> dict:
+    """Run one interpreted call in-process with dynamic backward slicing using typed `raw_args`."""
+    import random
+    from types import SimpleNamespace
+    from tools.autotest import Values
+
+    tf = checked.typed.functions[fn_name]
+    ns = SimpleNamespace(watch=(), skip=0, limit=limit, until=None, slice_target=slice_target)
+    vm = _Trace(checked.typed, ns)
+    values = Values(checked.typed, set(), set(), random.Random(0))
+    kinds = [tf.param_types.get(p.node_id, p.type) for p in tf.ast.params]
+    args = [values.give(vm, a, k) for a, k in zip(raw_args, kinds)]
+    modes = [p.mode == "inout" for p in tf.ast.params]
+    error_diag = None
+    try:
+        interpreted(lambda: vm.call_function(fn_name, args, modes))
+    except _Matched:
+        pass
+    except Refused as stopped:
+        error_diag = [d.to_dict() for d in stopped.diagnostics]
+    steps, meta = vm.build_slice()
+    lines = list(dict.fromkeys(s["line"] for s in steps if "line" in s))
+    out = {
+        "complete": not meta["truncated"] and meta["kept"] == meta["causal"],
+        "truncated": meta["truncated"],
+        "lines": lines,
+        "causal": meta["causal"],
+        "kept": meta["kept"],
+        "evicted": meta["evicted"],
+        "missing": meta["missing"],
+        "steps": steps,
+    }
+    if vm.failure is not None:
+        out["failed_at"] = vm.failure
+    if vm.callers:
+        out["callers"] = vm.callers
+    if error_diag:
+        out["error"] = error_diag[0]["message"]
+    return out
+
+
 def trace(ns):
     if ns.skip < 0 or not 1 <= ns.limit <= 500:
         refuse("skip must be nonnegative and limit must be between 1 and 500")

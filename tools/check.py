@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from functools import partial
+from hashlib import sha256
+from pathlib import Path
 
 from core.tree import replace
 from sema.facts.effects import reached, what_runs
@@ -13,8 +15,8 @@ from tools.prove import Bodiless, Prover
 from tools.report import Refused, print_diagnostic, print_json
 
 
-def examined(file, project=None, include_dirs=(), copies=False, remember=True, **extensions) -> dict:
-    """Everything there is to say about a file whose checks have all passed; `kaelo check --json` prints it as it is."""
+def examine_with_state(file, project=None, include_dirs=(), copies=False, remember=True, **extensions) -> tuple[dict, object, dict]:
+    """Like `examined`, also returning `(checked, wrong_findings)` for in-process callers such as `tools/diagnose.py`."""
     checked = Front(file, project, include_dirs).read(remember=remember and copies is not True, **extensions)
     own = checked.own_functions()
     own_names = {n for n, _ in own}
@@ -23,7 +25,7 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
              if "main" in own_names else [])
     scope = [n for n, _ in own] + extra
     prover = Prover(checked.typed)
-    again = partial(examined, file, project, include_dirs, copies, remember=False, **extensions)
+    again = partial(examine_with_state, file, project, include_dirs, copies, remember=False, **extensions)
     try:
         promises = {n: prover.promises(n) for n in scope}
     except Bodiless:
@@ -42,26 +44,42 @@ def examined(file, project=None, include_dirs=(), copies=False, remember=True, *
         wrong = {}
 
     broken = any(f.certain for found in wrong.values() for _, f in found)
+    src_path = Path(checked.path)
+    revision = sha256(src_path.read_bytes()).hexdigest()[:16] if src_path.is_file() else ""
 
     def told(name, promise):
         """The promise, and a call that breaks it if one was found."""
         f = next((f for p, f in wrong.get(name, ()) if p is promise), None)
         reason = "counterexample" if f is not None else (promise.reason or ("proven" if promise.proven else "not_proven"))
-        return {"line": promise.line, "text": promise.text, "proven": promise.proven, "reason": reason,
-                "wrong_for": f and {"call": f.call, "problem": f.problem, "certain": f.certain}}
+        hint = None if f is not None else prover.hint(name, promise)
+        wrong_info = f and {
+            "call": f.call, "problem": f.problem, "certain": f.certain,
+            "function": f.function, "arguments": f.arguments, "args_text": f.args_text,
+            "shrunk": f.shrunk, "confirmed": True,
+            **({"actual": f.actual} if f.actual is not None else {}),
+        }
+        entry = {"line": promise.line, "text": promise.text, "proven": promise.proven, "reason": reason, "wrong_for": wrong_info}
+        if hint is not None:
+            entry["hint"] = hint
+        return entry
     imported_broken = [
         {"file": checked.typed.functions[n].ast.span.file, "function": n, **told(n, p)}
         for n in extra for p in (*promises[n][0], *promises[n][1])
         if any(fp is p and f.certain for fp, f in wrong.get(n, ()))
     ]
-    result = {"ok": not broken and not holes, "broken": broken, "file": checked.path, "holes": holes, "functions": [
+    result = {"ok": not broken and not holes, "broken": broken, "file": checked.path, "source_revision": revision, "holes": holes, "functions": [
         {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
          "require": list(tf.requires), "ensure": [told(n, p) for p in promises[n][0]], "calls": [told(n, p) for p in promises[n][1]]} for n, tf in own],
         "extensions": {"active": [e.name for e in checked.active], "hook_trace": checked.context.hook_trace},
         "diagnostics": whole_copies(checked.typed, in_loops_only=copies == "loops") if copies else []}
     if imported_broken:
         result["imported_broken"] = imported_broken
-    return result
+    return result, checked, wrong
+
+
+def examined(file, project=None, include_dirs=(), copies=False, remember=True, **extensions) -> dict:
+    """Everything there is to say about a file whose checks have all passed; `kaelo check --json` prints it as it is."""
+    return examine_with_state(file, project, include_dirs, copies, remember, **extensions)[0]
 
 
 def remarks(found):

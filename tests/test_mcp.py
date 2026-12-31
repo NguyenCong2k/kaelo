@@ -344,6 +344,105 @@ fn deep(n: int) -> int {
         self.assertGreater(lg["slice"]["evicted"], 0)
         self.assertEqual(lg["slice"]["missing"], 0)
 
+    def test_diagnose_structured_check_and_float_refutation(self):
+        """R1/R2/R4/R5: structured check JSON, single-shot diagnose with causal trace replay, float boundary counterexamples, and unproven hints."""
+        path = str(self.file)
+        self.file.write_text("""fn shelf_width(width: int, side: int) -> int
+  require side > 0
+  ensure result > 0
+{
+  let inner = width - 2 * side
+  inner
+}
+fn add_gt(x: float, y: float) -> float
+  require x > 0.0 and y > 0.0
+  ensure result > x
+{
+  x + y
+}
+fn with_defer(x: int) -> int
+  ensure result == x
+{
+  defer { let _ = x }
+  x
+}
+""", encoding="utf-8")
+        chk = json.loads(self.tool("check", ok=False, file=path, json=True))
+        self.assertTrue(chk["broken"])
+        self.assertTrue(chk["source_revision"])
+        fns = {f["name"]: f for f in chk["functions"]}
+        sw_bad = fns["shelf_width"]["ensure"][0]["wrong_for"]
+        self.assertTrue(sw_bad["confirmed"])
+        self.assertEqual(len(sw_bad["arguments"]), 2)
+        self.assertIn("actual", sw_bad)
+        self.assertLessEqual(sw_bad["actual"], 0)
+        # R4: float absorption counterexample (e.g. x=1e20, y=1.0) caught automatically
+        ag_bad = fns["add_gt"]["ensure"][0]["wrong_for"]
+        self.assertIsNotNone(ag_bad)
+        self.assertTrue(ag_bad["certain"])
+        # R5: unproven construct includes actionable hint
+        self.assertIn("DeferStmt", fns["with_defer"]["ensure"][0]["hint"])
+
+        diag = json.loads(self.tool("diagnose", ok=False, file=path))
+        self.assertEqual(diag["status"], "counterexample")
+        self.assertEqual(diag["source_revision"], chk["source_revision"])
+        by_fn = {f["function"]: f for f in diag["findings"]}
+        self.assertIn("shelf_width", by_fn)
+        sw = by_fn["shelf_width"]
+        self.assertEqual(sw["status"], "counterexample")
+        self.assertTrue(sw["confirmed"])
+        self.assertIn("trace", sw)
+        self.assertTrue(sw["trace"]["complete"])
+        self.assertTrue(sw["trace"]["lines"])
+        self.assertTrue(sw["trace"]["steps"])
+        self.assertIn("add_gt", by_fn)
+        self.assertEqual(by_fn["add_gt"]["status"], "counterexample")
+        self.assertIn("with_defer", by_fn)
+        self.assertEqual(by_fn["with_defer"]["status"], "unsupported")
+        self.assertIn("hint", by_fn["with_defer"])
+
+    def test_replace_fn_contract_guardrails(self):
+        """R3: replace_fn rejects contract-breaking bodies, silent contract edits, and strict proof regressions."""
+        path = str(self.file)
+        initial = "fn same(n: int) -> int\n  ensure result == n\n{\n  n\n}\n"
+        self.file.write_text(initial, encoding="utf-8")
+        # 1. Breaking implementation is refused and file stays untouched
+        err1 = self.tool("replace_fn", ok=False, file=path, name="same", code="fn same(n: int) -> int\n  ensure result == n\n{ 0 }")
+        self.assertIn("breaks a contract", err1)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), initial)
+        # 2. Silently removing `ensure` is refused
+        err2 = self.tool("replace_fn", ok=False, file=path, name="same", code="fn same(n: int) -> int { 0 }")
+        self.assertIn("contract of 'same' changed", err2)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), initial)
+        # 3. Silently tightening `require` to dodge failing inputs is refused
+        err3 = self.tool("replace_fn", ok=False, file=path, name="same", code="fn same(n: int) -> int\n  require n == 0\n  ensure result == n\n{ 0 }")
+        self.assertIn("contract of 'same' changed", err3)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), initial)
+        # 4. Strict mode refuses a patch that loses an existing proof
+        err4 = self.tool("replace_fn", ok=False, file=path, name="same", strict=True,
+                         code="fn same(n: int) -> int\n  ensure result == n\n{\n  defer { let _ = n }\n  n\n}")
+        self.assertIn("lost proof", err4)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), initial)
+        # 5. Valid contract-preserving replacement succeeds
+        self.tool("replace_fn", file=path, name="same", strict=True,
+                  code="fn same(n: int) -> int\n  ensure result == n\n{\n  n + 0\n}")
+        self.assertIn("n + 0", self.file.read_text(encoding="utf-8"))
+        # 6. Explicit allow_contract_change permits changing the contract
+        self.tool("replace_fn", file=path, name="same", allow_contract_change=True,
+                  code="fn same(n: int) -> int\n  require n >= 0\n  ensure result == n\n{\n  n\n}")
+        self.assertIn("require n >= 0", self.file.read_text(encoding="utf-8"))
+
+    def test_mcp_build_keep_contracts_and_cert(self):
+        """R1: MCP build supports keep_contracts/cert flags and MCP cert verifies the resulting binary."""
+        path = str(self.file)
+        out = str(self.file.with_suffix(".exe"))
+        self.file.write_text("pub fn inc(n: int) -> int\n  require n >= 0\n  ensure result > n\n{ n + 1 }\nfn main() { print(inc(5)) }\n", encoding="utf-8")
+        built = self.tool("build", file=path, out=out, keep_contracts=True, cert=True)
+        self.assertIn("wrote", built)
+        verified = json.loads(self.tool("cert", file=out))
+        self.assertTrue(verified["ok"])
+        self.assertEqual(verified["differs"], [])
+
     def test_running_one(self):
         path = str(self.file)
         self.file.write_text('fn twice(n: int) -> int { n * 2 }\nfn main() {\n  print(io.read_line() ?? "nothing")\n  print(env.args())\n  while env.args().len > 1 {}\n}\n',

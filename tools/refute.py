@@ -6,8 +6,9 @@ possible, so such an input may be a good one after all: only a call that was run
 """
 from __future__ import annotations
 
-from core.layout import INT_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES
 from core.types import args_of, is_a, list_elem, split_tuple_types
+import math
 from sema.common import int_range
 from sema.facts.effects import reached, what_runs
 from tools.autotest import AutoTest, Finding, Struct, Variant, on_deep_stack
@@ -94,19 +95,94 @@ def in_doubt(prover: Prover, name: str) -> list[Promise]:
     return [p for promises in prover.promises(name) for p in promises if not p.proven]
 
 
+def _float_candidates(fv: FVal | None, typ: str) -> list[float]:
+    """Targeted IEEE 754 boundary values inside a prover float interval `fv`."""
+    is_f32 = typ == "f32"
+    lo = fv.lo if isinstance(fv, FVal) else -math.inf
+    hi = fv.hi if isinstance(fv, FVal) else math.inf
+    may_nan = fv.may_nan if isinstance(fv, FVal) else True
+    raw: list[float] = []
+    if may_nan:
+        raw.append(math.nan)
+    if lo <= 0.0 <= hi:
+        raw.extend([-0.0, 0.0])
+    if math.isfinite(lo):
+        raw.append(lo)
+    if math.isfinite(hi):
+        raw.append(hi)
+    if math.isfinite(lo) and math.isfinite(hi) and lo < hi:
+        mid = lo + (hi - lo) * 0.5
+        if math.isfinite(mid):
+            raw.append(mid)
+    if math.isinf(hi) and hi > 0:
+        raw.append(math.inf)
+    if math.isinf(lo) and lo < 0:
+        raw.append(-math.inf)
+    probes = (
+        (1.0, -1.0, 0.5, 1e-40, 1e-20, 16777217.0, 1e20, 1e30, -1e30)
+        if is_f32 else
+        (1.0, -1.0, 0.5, 1e-310, 1e-200, 9007199254740993.0, 1e20, 1e200, -1e200)
+    )
+    for v in probes:
+        if lo <= v <= hi:
+            raw.append(v)
+    seen, out = set(), []
+    for v in raw:
+        key = ("nan",) if math.isnan(v) else (v, math.copysign(1.0, v) < 0 if v == 0.0 else False)
+        if key not in seen:
+            seen.add(key)
+            out.append(v)
+    return out
+
+
 def inputs(prover: Prover, name: str, values) -> list[list]:
     """Argument lists that may break what `name` promises, or the `require` of a function it calls."""
     if not in_doubt(prover, name):
         return []
     walk, out = prover.walks[name], {}
     fn = walk.tf.ast
+    param_types = [walk.tf.param_types.get(p.node_id, p.type) for p in fn.params]
+    float_idxs = [i for i, t in enumerate(param_types) if t in FLOAT_TYPES]
     for numbers in walk.where_in_doubt(ANSWERS):
         one = _Input(walk, values, numbers)
         try:
-            args = [one.value(walk.entry.env[p.node_id], walk.tf.param_types.get(p.node_id, p.type)) for p in fn.params]
+            args = [one.value(walk.entry.env[p.node_id], t) for p, t in zip(fn.params, param_types)]
         except _TooLong:
             continue
         out.setdefault(repr(args), args)
+    if float_idxs and len(out) < ANSWERS:
+        base_args = next(iter(out.values()), None)
+        if base_args is None:
+            one = _Input(walk, values, {})
+            try:
+                base_args = [one.value(walk.entry.env[p.node_id], t) for p, t in zip(fn.params, param_types)]
+            except _TooLong:
+                base_args = [values.make(t, 0) for t in param_types]
+        cands = {
+            i: _float_candidates(walk._narrow_f(walk.entry.env.get(fn.params[i].node_id), walk.entry), param_types[i])
+            for i in float_idxs
+        }
+        # Single-parameter boundary sweeps first, then pairwise extreme combinations (absorption/underflow).
+        for i in float_idxs:
+            for v in cands[i]:
+                trial = list(base_args)
+                trial[i] = v
+                out.setdefault(repr(trial), trial)
+                if len(out) >= ANSWERS:
+                    break
+            if len(out) >= ANSWERS:
+                break
+        if len(float_idxs) >= 2 and len(out) < ANSWERS:
+            i0, i1 = float_idxs[0], float_idxs[1]
+            for v0 in cands[i0][:8]:
+                for v1 in cands[i1][:6]:
+                    trial = list(base_args)
+                    trial[i0], trial[i1] = v0, v1
+                    out.setdefault(repr(trial), trial)
+                    if len(out) >= ANSWERS:
+                        break
+                if len(out) >= ANSWERS:
+                    break
     return list(out.values())
 
 
