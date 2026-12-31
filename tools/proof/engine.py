@@ -17,9 +17,11 @@ from tools.floats import FVal
 from tools.linear import FALSE, TRUE, Fuel, GiveUp, atom, both, either, eq, impossible, is_number as _is_number, le, lt, negated, number, plus, solutions, times
 from tools.loops import LoopProofs
 from tools.proof.constants import (STEPS, QUESTION, WAYS, TOGETHER, FEW, LAPS, LINKED, SHORT, DOUBTS, NOT_FOLLOWED, COMPARE, LONGEST, TEXT, SAME, LOOKS, SHORTER, NEVER_STOPS, REORDER)
+from tools.proof.float import FloatProofs
+from tools.proof.integer import IntegerProofs
 from tools.proof.state import Bodiless, Obj, Promise, State, Stops, _callee
 
-class _Walk(LoopProofs):
+class _Walk(FloatProofs, IntegerProofs, LoopProofs):
     def __init__(self, prover, name, trust, helped=False):
         self.helped, self.helpers = helped, False  # does it follow short functions? are there any?
         self.prover, self.typed, self.name, self.trust = prover, prover.typed, name, trust
@@ -136,58 +138,6 @@ class _Walk(LoopProofs):
         if typ == "bool":
             return self.some_bool()
         return Obj(typ)
-
-    def _narrow_f(self, v: FVal, state: State | None) -> FVal:
-        if state is not None and state.fbounds and v.expr in state.fbounds:
-            return fl.meet(v, state.fbounds[v.expr])
-        return v
-
-    def _apply_f(self, state: State, formula) -> State | None:
-        if formula[0] == "and":
-            for part in formula[1]:
-                state = self._apply_f(state, part)
-                if state is None:
-                    return None
-            return state
-        if (info := self.f_preds.get(formula)) is not None:
-            truth = True
-        elif (info := self.f_preds.get(negated(formula))) is not None:
-            truth = False
-        else:
-            return state
-        if info[0] == "pred":
-            _, kind, a = info
-            a2 = fl.refine_pred(kind, self._narrow_f(a, state), truth)
-            return None if a2 is None else state.with_fbounds({a2.expr: a2})
-        _, op, a, b = info
-        res = fl.refine_compare(op, self._narrow_f(a, state), self._narrow_f(b, state), truth)
-        if res is None:
-            return None
-        return state.with_fbounds({res[0].expr: res[0], res[1].expr: res[1]})
-
-    def _refine_add(self, state: State, formula) -> State | None:
-        s = state.add(formula)
-        return None if s is None else self._apply_f(s, formula)
-
-    def _f_compare(self, op: str, a: FVal, b: FVal, state: State | None):
-        a, b = self._narrow_f(a, state), self._narrow_f(b, state)
-        if not a.may_nan and not b.may_nan and self.f_diff.get((a.expr, b.expr)) == 0.0:
-            return TRUE if op in ("==", "<=", ">=") else FALSE
-        dec = fl.compare(op, a, b)
-        if dec is not None:
-            return TRUE if dec else FALSE
-        fb = self.some_bool()
-        self.f_preds[fb] = ("cmp", op, a, b)
-        return fb
-
-    def _f_pred(self, kind: str, a: FVal, state: State | None):
-        a = self._narrow_f(a, state)
-        dec = fl.test_pred(kind, a)
-        if dec is not None:
-            return TRUE if dec else FALSE
-        fb = self.some_bool()
-        self.f_preds[fb] = ("pred", kind, a)
-        return fb
 
     def some_bool(self):
         a = next(self.numbers)
@@ -570,62 +520,6 @@ class _Walk(LoopProofs):
     def same_value(self, a, b):
         """Structural identity constraint for `int`/`bool` values; never uses IEEE 754 float `==` (where NaN != NaN)."""
         return self.compared("==", a, b) if _alike(a, b) else TRUE
-
-    def _sum_bounds(self, x, state) -> tuple[int | None, int | None]:
-        """Fast sound constant bounds `(lo, hi)` for a 1-atom linear sum from top-level facts in `state`."""
-        terms, off = x
-        if len(terms) != 1:
-            return None, None
-        v, k = terms[0]
-        lo_v, hi_v = self.ranges.get(v, (None, None))
-        if lo_v is not None and abs(lo_v) > 1_000_000_000:
-            lo_v = None
-        if hi_v is not None and abs(hi_v) > 1_000_000_000:
-            hi_v = None
-        stack = [f for f in state.facts if f[0] != "wide"]
-        while stack:
-            f = stack.pop()
-            if f[0] == "and":
-                stack.extend(f[1])
-            elif f[0] == "le" and len(f[1][0]) == 1:
-                (v2, ck), c = f[1][0][0], f[1][1]
-                if v2 == v:
-                    if ck > 0:
-                        b = (-c) // ck
-                        hi_v = b if hi_v is None else min(hi_v, b)
-                    else:
-                        m = -ck
-                        b = (c + m - 1) // m
-                        lo_v = b if lo_v is None else max(lo_v, b)
-        lo = (None if lo_v is None else k * lo_v + off) if k > 0 else (None if hi_v is None else k * hi_v + off)
-        hi = (None if hi_v is None else k * hi_v + off) if k > 0 else (None if lo_v is None else k * lo_v + off)
-        if lo is not None and abs(lo) > 1_000_000_000:
-            lo = None
-        if hi is not None and abs(hi) > 1_000_000_000:
-            hi = None
-        if lo is not None and hi is not None and lo > hi:
-            return None, None
-        return lo, hi
-
-    def _mccormick(self, a, b, r, state) -> list:
-        """Exact McCormick bilinear envelope inequalities for integer `r == a * b` over `[la, ua] x [lb, ub]`."""
-        la, ua = self._sum_bounds(a, state)
-        lb, ub = self._sum_bounds(b, state)
-        if la is None and ua is None and lb is None and ub is None:
-            return []
-        out = []
-        if la is not None and lb is not None:
-            out.append(le(plus(plus(times(a, lb), times(b, la)), number(-la * lb)), r))
-        if ua is not None and ub is not None:
-            out.append(le(plus(plus(times(a, ub), times(b, ua)), number(-ua * ub)), r))
-        if la is not None and ub is not None:
-            out.append(le(r, plus(plus(times(a, ub), times(b, la)), number(-la * ub))))
-        if ua is not None and lb is not None:
-            out.append(le(r, plus(plus(times(a, lb), times(b, ua)), number(-ua * lb))))
-        if la is not None and ua is not None and lb is not None and ub is not None:
-            corners = (la * lb, la * ub, ua * lb, ua * ub)
-            out += [le(number(min(corners)), r), le(r, number(max(corners)))]
-        return out
 
     def _compare(self, e, state):
         out = []
