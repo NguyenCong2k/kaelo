@@ -350,7 +350,7 @@ def replace_fn(ns) -> int:
     if before_checked is not None and not allow_change:
         _, old_tf = _find_tf(before_checked, ns.name)
         _, new_tf = _find_tf(after_checked, ns.name)
-        if old_tf is not None and new_tf is not None and (old_tf.requires or old_tf.ensures):
+        if old_tf is not None and new_tf is not None:
             old_uses = set(old_tf.ast.uses or ())
             new_uses = set(new_tf.ast.uses or ())
             if old_tf.requires != new_tf.requires or old_tf.ensures != new_tf.ensures or new_uses - old_uses:

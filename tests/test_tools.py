@@ -449,6 +449,36 @@ fn bad(x: int) -> int
         by_fn = {f["name"]: f["ensure"][0]["reason"] for f in data["functions"]}
         self.assertEqual(by_fn, {"vac": "vacuous_require", "stops": "unreachable_return", "unfollowed": "unsupported", "bad": "counterexample"})
 
+    def test_diagnose_cli_and_replace_fn_contract_flags(self):
+        """`kaelo diagnose` replays a counterexample in one shot, and `replace-fn` guards contracts from the CLI too."""
+        bad = self.write("diag.klo", "fn bad(n: int) -> int\n  ensure result > n\n{ n }\n")
+        diag = self.json("diagnose", bad, ok=False)
+        self.assertEqual(diag["status"], "counterexample")
+        self.assertEqual(diag["findings"][0]["function"], "bad")
+        self.assertTrue(diag["findings"][0]["confirmed"])
+        self.assertTrue(diag["findings"][0]["trace"]["steps"])
+        good = self.write("good.klo", "fn good(n: int) -> int\n  ensure result == n\n{ n }\n")
+        self.assertEqual(self.json("diagnose", good)["status"], "proven")
+        # replace-fn: silent contract edits and breaking bodies are refused; explicit allow_contract_change permits the edit
+        source = self.write("same.klo", "fn same(n: int) -> int\n  ensure result == n\n{ n }\n")
+        removed = self.write("removed.txt", "fn same(n: int) -> int { 0 }\n")
+        done = kaelo("replace-fn", source, "same", "--with", removed)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("contract of 'same' changed", done.stdout + done.stderr)
+        self.assertEqual(source.read_text(encoding="utf-8"), "fn same(n: int) -> int\n  ensure result == n\n{ n }\n")
+        # --allow-contract-change is the explicit way past the guard
+        changed = kaelo("replace-fn", source, "same", "--with", removed, "--allow-contract-change")
+        self.assertEqual(changed.returncode, 0, changed.stdout + changed.stderr)
+        self.assertIn("{ 0 }", source.read_text(encoding="utf-8"))
+        guarded = self.write("guarded.klo", "fn same(n: int) -> int\n  ensure result == n\n{ n }\n")
+        new = self.write("new.txt", "fn same(n: int) -> int\n  require n >= 0\n  ensure result == n\n{ n + 0 }\n")
+        self.assertEqual(kaelo("replace-fn", guarded, "same", "--with", new, "--allow-contract-change", "--strict").returncode, 0)
+        self.assertIn("require n >= 0", guarded.read_text(encoding="utf-8"))
+        lost = self.write("lost.txt", "fn same(n: int) -> int\n  require n >= 0\n  ensure result == n\n{\n  defer { let _ = n }\n  n\n}\n")
+        strict = kaelo("replace-fn", guarded, "same", "--with", lost, "--strict")
+        self.assertEqual(strict.returncode, 1, strict.stdout + strict.stderr)
+        self.assertIn("lost proof", strict.stdout + strict.stderr)
+
     def test_gradual_verification_elides_proven_requires(self):
         """With `--keep-contracts`, proven internal `require` checks are omitted in release IR while unproven ones are kept."""
         source = self.write("grad.klo", """fn proven_helper(x: int) -> int

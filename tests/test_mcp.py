@@ -431,6 +431,22 @@ fn with_defer(x: int) -> int
         self.tool("replace_fn", file=path, name="same", allow_contract_change=True,
                   code="fn same(n: int) -> int\n  require n >= 0\n  ensure result == n\n{\n  n\n}")
         self.assertIn("require n >= 0", self.file.read_text(encoding="utf-8"))
+        # 7. A function with only `uses` (no require/ensure) cannot silently gain an effect
+        only_uses = "fn look(p: str) -> bool uses fs { fs.exists(p) }\n"
+        self.file.write_text(only_uses, encoding="utf-8")
+        err5 = self.tool("replace_fn", ok=False, file=path, name="look",
+                         code="fn look(p: str) -> bool uses fs, env { let _ = env.args()\n  fs.exists(p) }")
+        self.assertIn("contract of 'look' changed", err5)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), only_uses)
+        self.tool("replace_fn", file=path, name="look", allow_contract_change=True,
+                  code="fn look(p: str) -> bool uses fs, env { let _ = env.args()\n  fs.exists(p) }")
+        self.assertIn("uses fs, env", self.file.read_text(encoding="utf-8"))
+        # 8. A function without contracts cannot silently gain a `require`
+        self.file.write_text("fn pure(n: int) -> int { n }\n", encoding="utf-8")
+        err6 = self.tool("replace_fn", ok=False, file=path, name="pure",
+                         code="fn pure(n: int) -> int require n > 0 { n }")
+        self.assertIn("contract of 'pure' changed", err6)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "fn pure(n: int) -> int { n }\n")
 
     def test_mcp_build_keep_contracts_and_cert(self):
         """R1: MCP build supports keep_contracts/cert flags and MCP cert verifies the resulting binary."""

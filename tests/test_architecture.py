@@ -50,6 +50,15 @@ class Architecture(unittest.TestCase):
             for name in names:
                 self.assertNotIn(name, text, f"{file.relative_to(ROOT)} names the extension {name}")
 
+    def test_extensions_bring_their_own_attributes(self):
+        """An attribute that an extension registers is not also allowed by sema on its own (a plugin removed would take it away)."""
+        from extensions.registry import CORE_FUNC_ATTRS, CORE_STRUCT_ATTRS, build_default_registry
+        from sema.common import ALLOWED_ATTRIBUTES, ALLOWED_STRUCT_ATTRIBUTES
+        registry = build_default_registry()
+        brought = {a for e in registry.list_extensions() for a in e.attributes}
+        self.assertEqual((set(CORE_FUNC_ATTRS), set(CORE_STRUCT_ATTRS)), (set(ALLOWED_ATTRIBUTES), set(ALLOWED_STRUCT_ATTRIBUTES)))
+        self.assertEqual(set(), brought & (set(ALLOWED_ATTRIBUTES) | set(ALLOWED_STRUCT_ATTRIBUTES)))
+
     def test_checking_needs_neither_interpreter_nor_llvm(self):
         """Nor does it load them: an editor and an AI ask all the time."""
         seen, todo = set(), ["tools.cli", "tools.front"]

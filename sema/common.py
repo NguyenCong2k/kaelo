@@ -22,7 +22,7 @@ NUMBER_METHODS = {  # name: (the numbers that have it, how many more numbers it 
     "abs": ("any", 0, None), "min": ("any", 1, None), "max": ("any", 1, None),
     **dict.fromkeys(("is_nan", "is_inf", "is_finite"), ("float", 0, "bool")), **dict.fromkeys(("popcnt", "ctz", "clz"), ("int", 0, "i64")),
 }
-ALLOWED_ATTRIBUTES = {"export_c", "test"}  # an extension brings its own
+ALLOWED_ATTRIBUTES = {"export_c"}  # what the language itself gives; an extension brings its own through `extra_attributes` (registry.known_attributes())
 ALLOWED_STRUCT_ATTRIBUTES = {"repr_c"}
 
 U64_MAX = (1 << 64) - 1

@@ -10,7 +10,8 @@ from functools import cache
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYTHON = os.path.dirname(os.__file__)
 DAY = 24 * 60 * 60
-KEPT = 30 * DAY
+KEPT = 7 * DAY
+STALE_TMP = 60 * 60  # a command that was stopped leaves a `tmp...` folder: after an hour it goes, even before the daily sweep
 Spec = type(sys.__spec__)
 
 
@@ -109,26 +110,37 @@ class Modules:
             pass
 
 
+def _clear(path: str) -> None:
+    try:
+        if os.path.isdir(path):
+            import shutil
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    except OSError:  # somebody uses it, or it is gone already
+        pass
+
+
 def sweep(here: str):
     """Once a day, whatever was made too long ago goes away: most of it was made from a source that looks different by now. If somebody
-    needs one of these again, it is made again."""
+    needs one of these again, it is made again. Temp folders left behind by a command that was stopped go after an hour."""
     now, mark = time.time(), os.path.join(here, "swept")
+    try:
+        with os.scandir(here) as found:
+            stale = [f.path for f in found if f.name.startswith("tmp") and f.is_dir(follow_symlinks=False) and now - f.stat().st_mtime > STALE_TMP]
+    except OSError:
+        stale = []
+    for path in stale:
+        _clear(path)
     try:
         if os.path.exists(mark) and now - os.stat(mark).st_mtime < DAY:
             return
         with open(mark, "w"), os.scandir(here) as found:
-            old = [f for f in found if now - f.stat().st_mtime > KEPT]
+            old = [f.path for f in found if now - f.stat().st_mtime > KEPT]
     except OSError:
         return
-    for f in old:
-        try:
-            if f.is_dir():  # left behind by a command that was stopped
-                import shutil
-                shutil.rmtree(f.path)
-            else:
-                os.unlink(f.path)
-        except OSError:  # somebody uses it
-            pass
+    for path in old:
+        _clear(path)
 
 
 def modules() -> Modules:

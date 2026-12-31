@@ -30,6 +30,7 @@ from tools.front import Front
 from tools.report import Refused
 
 QUIET = 0.15  # seconds without a new letter: then the file is checked
+LONGEST = 16 << 20  # bytes: a message larger than any source file is read and thrown away, never kept in memory
 ERROR, WARNING, INFORMATION, HINT = 1, 2, 3, 4
 METHOD, FUNCTION, FIELD = 2, 3, 5  # kinds of what can be put in
 WORD = re.compile(r"\w+")
@@ -294,6 +295,15 @@ class Server:
 SIZE = re.compile(rb"content-length: *(\d{1,9})\s*$", re.I)  # wherever in the line: it may follow a message that was longer than it said
 
 
+def _skip(stream, size):
+    """Reads and throws away `size` bytes, so a message that is too large costs no memory."""
+    while size > 0:
+        part = stream.read(min(size, 1 << 20))
+        if not part:
+            return
+        size -= len(part)
+
+
 def _messages(stream, out):
     """Puts each message into the queue `out`, and None at the end, whatever that end is."""
     try:
@@ -303,7 +313,9 @@ def _messages(stream, out):
                 if found := SIZE.search(line):
                     size = int(found[1])
                 line = stream.readline()
-            if size:
+            if size > LONGEST:
+                _skip(stream, size)
+            elif size:
                 with contextlib.suppress(wire.NoMessage):
                     out.put(wire.read(stream.read(size)))
     finally:

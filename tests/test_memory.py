@@ -371,6 +371,12 @@ fn main() { print(apply(passer())) }
         os.utime(old, (time.time() - start.KEPT - 60,) * 2)
         start.sweep(str(self.folder.path))
         self.assertTrue(old.exists(), "once a day is enough")
+        stopped, running = self.folder.path / "tmpstopped", self.folder.path / "tmprunning"
+        stopped.mkdir()
+        running.mkdir()
+        os.utime(stopped, (time.time() - start.STALE_TMP - 60,) * 2)
+        start.sweep(str(self.folder.path))
+        self.assertEqual((False, True), (stopped.exists(), running.exists()), "a temp folder left by a stopped command goes after an hour")
 
 
 if __name__ == "__main__":

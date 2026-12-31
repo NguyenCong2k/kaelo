@@ -38,6 +38,10 @@ A default release can still run with an unmet internal precondition. Use `--keep
 - Kaelo builds and runs programs with the rights of whoever starts it, and nothing keeps such a program away from the files of that user. This includes `kaelo run`, `kaelo test` and `kaelo mcp`: an AI that is connected to `kaelo mcp` can run what it writes. Give it an account or a virtual machine of its own if you do not trust it with your files.
 - `uses` and `--cert` show what a program touches. They inform; nothing holds a running program to them.
 
+## The cache
+
+- Kaelo trusts what lies in `.kaelo-cache/` (or in the user's cache folder when installed): trees, checked functions, the start-up file and the Python files of `kaelo.importer` are loaded from there without asking who wrote them. Whoever can write to that folder can run code with your rights, so do not share a cache folder with people you do not trust. Deleting the folder at any time is safe. Files nobody used for 7 days go away by themselves; temp folders left behind by a stopped command go after an hour.
+
 ## Not there
 
 - Networking, time zones, and packages that others have published.

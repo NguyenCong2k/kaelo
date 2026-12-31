@@ -118,7 +118,7 @@ python -B tests/run_tests.py --sanitize address    # look at every use of memory
 python -B tests/run_tests.py --sanitize thread     # find two threads that touch the same place
 ```
 
-What was done once is remembered in `.kaelo-cache/`, right here: the built runtime, the tree of each file, the functions that were checked. What nobody used for 30 days goes away by itself, Git ignores the folder, and you can remove it at any time. An installed Kaelo keeps it in your user folder instead.
+What was done once is remembered in `.kaelo-cache/`, right here: the built runtime, the tree of each file, the functions that were checked. What nobody used for 7 days goes away by itself, Git ignores the folder, and you can remove it at any time. An installed Kaelo keeps it in your user folder instead.
 
 ## License
 

@@ -143,6 +143,16 @@ class Edited(unittest.TestCase):
         self.send({"id": "half", "method": "\ud800"})
         self.assertEqual(self.hear()["error"]["code"], -32601)
 
+    def test_a_message_too_large_is_skipped(self):
+        """A message larger than any source file is read and thrown away, never kept in memory; the next one is answered."""
+        sys.path.insert(0, str(KAELO.parent))
+        from tools.lsp import LONGEST
+        payload = b" " * (LONGEST + 1)
+        self.server.stdin.write(b"Content-Length: %d\r\n\r\n" % len(payload))
+        self.server.stdin.write(payload)
+        self.server.stdin.flush()
+        self.assertIsNone(self.ask("textDocument/hover", textDocument={"uri": self.uri}, position={"line": 0, "character": 0}))
+
     def test_the_extension(self):
         """It colours each word of the language, and what an editor installs holds all of its files."""
         sys.path.insert(0, str(KAELO.parent))
