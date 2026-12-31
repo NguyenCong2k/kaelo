@@ -1,8 +1,6 @@
 """Pointwise map (1D, strided, 2D) and reduction (`+`, `max`, `min` on int and float) summaries for `tools/prove.py`."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from core.layout import FLOAT_TYPES, INT_TYPES
 from core.tree import (
     AssignStmt, Binary, BreakStmt, Cast, ClosureExpr, CompoundAssignStmt, ContinueStmt, DeferStmt,
@@ -14,21 +12,12 @@ from sema.common import affine_index, int_range
 from tools import floats as fl
 from tools.floats import FVal
 from tools.linear import FALSE, both, either, eq, is_number as _is_number, le, lt, negated, number, plus, times
+from tools.proof.phase import Pointwise1D, Pointwise2D, PointwiseStrided, ReductionTarget
 
 UNFOLLOWED_LOOP_NODES = (
     ForStmt, ParallelForStmt, WhileStmt, BreakStmt, ContinueStmt, ReturnStmt,
     LockStmt, DeferStmt, UnsafeStmt, ClosureExpr, ParallelScopeStmt, InOutArg,
 )
-
-
-@dataclass
-class _RedTarget:
-    acc_decl: int
-    op: str
-    acc_typ: str
-    red_key: tuple
-    hit_key: tuple
-    multi: bool = False
 
 
 class LoopProofs:
@@ -66,7 +55,7 @@ class LoopProofs:
 
     def _pure_loop_locals(self, s):
         """None if `s` is not a pure 0..n loop body without control-flow/external side effects, else (body_nodes, locals_in)."""
-        if self.at_one or not isinstance(s.iterable, RangeExpr) or s.iterable.inclusive:
+        if self.phase.at_one or not isinstance(s.iterable, RangeExpr) or s.iterable.inclusive:
             return None
         if isinstance(s, ForStmt) and (s.inout or s.second or s.pair or s.mutable):
             return None
@@ -142,12 +131,9 @@ class LoopProofs:
             out.append(outside.put(dst_decl, new_dst))
         if inside is not None:
             pw_key = ("_pw", s.node_id)
-            kept_pw, kept_calls = self._pw_target, dict(self.calls)
-            self._pw_target = ("1d", dst_decl, s.node_id, pw_key)
-            try:
+            kept_calls = dict(self.calls)
+            with self.phase_scope(pointwise=Pointwise1D(dst_decl, s.node_id, pw_key)):
                 ran = self.block(s.body, inside.put(s.node_id, self.at).put(dst_decl, new_dst))
-            finally:
-                self._pw_target = kept_pw
             if any(pw_key not in st.env for st in ran):
                 self.calls = kept_calls
                 return None
@@ -220,9 +206,8 @@ class LoopProofs:
         if inside is not None:
             q = self.the("/", self.at, number(stride))
             pw_prefix = ("_pws", s.node_id)
-            kept_pw, kept_calls = self._pw_target, dict(self.calls)
-            self._pw_target = ("strided", dst_decl, s.node_id, stride, pw_prefix)
-            try:
+            kept_calls = dict(self.calls)
+            with self.phase_scope(pointwise=PointwiseStrided(dst_decl, s.node_id, stride, pw_prefix)):
                 for r in range(stride):
                     lane = inside.add(eq(self.at, plus(times(q, stride), number(r))), le(number(0), q), lt(q, b))
                     if lane is None or not self.possible(lane):
@@ -238,8 +223,6 @@ class LoopProofs:
                         bound = self._bind_pw_elem(st, clean_env, dst_decl, dst_obj, new_dst, elem, val)
                         if bound is not None:
                             out.append(bound)
-            finally:
-                self._pw_target = kept_pw
         return self.few(out)
 
     def _same_cols(self, e, cols_expr, locals_in: set[int]) -> bool:
@@ -275,7 +258,7 @@ class LoopProofs:
 
     def pointwise_map_2d(self, s, state):
         """Summarize a pure 2D row-major loop `for i in 0..rows { for j in 0..cols { dst[i * cols + j] = ... } }`."""
-        if self.at_one or not isinstance(s.iterable, RangeExpr) or s.iterable.inclusive or len(s.body) != 1:
+        if self.phase.at_one or not isinstance(s.iterable, RangeExpr) or s.iterable.inclusive or len(s.body) != 1:
             return None
         if isinstance(s, ForStmt) and (s.inout or s.second or s.pair or s.mutable):
             return None
@@ -359,12 +342,10 @@ class LoopProofs:
                 seed = inside.add(le(number(0), qi), lt(qi, rows), le(number(0), rj), lt(rj, cols), eq(plus(qi_cols, rj), self.at))
             if seed is not None:
                 pw_key = ("_pw2d", s.node_id)
-                kept_pw, kept_calls = self._pw_target, dict(self.calls)
-                self._pw_target = ("2d", dst_decl, s.node_id, inner.node_id, cols_expr, locals_in, pw_key)
-                try:
+                kept_calls = dict(self.calls)
+                with self.phase_scope(pointwise=Pointwise2D(dst_decl, s.node_id, inner.node_id, cols_expr,
+                                                             frozenset(locals_in), pw_key)):
                     ran = self.block(inner.body, seed.put(s.node_id, qi).put(inner.node_id, rj).put(dst_decl, new_dst))
-                finally:
-                    self._pw_target = kept_pw
                 if any(pw_key not in st.env for st in ran):
                     self.calls = kept_calls
                     return None
@@ -409,8 +390,8 @@ class LoopProofs:
         base = ends[0][0]
         inside, _outside = self.split(base, both(le(number(0), self.at), lt(self.at, b)))
         red_key, hit_key = ("_rv", red_id), ("_rh", red_id)
-        if self.contract and self._active_reds:
-            for r1 in self._active_reds:
+        if self.phase.contract and self.phase.active_reds:
+            for r1 in self.phase.active_reds:
                 if r1[0] != "float":
                     continue
                 _, res1, op1, typ1, init1, b1, age1, ran1, n_max1, m_init1, m_elem1 = r1
@@ -422,10 +403,8 @@ class LoopProofs:
                     continue
                 ok = True
                 if inside is not None:
-                    kept_red = self._red_target
-                    rt2 = _RedTarget(target_decl, op, typ, red_key, hit_key)
-                    self._red_target = rt2
-                    try:
+                    rt2 = ReductionTarget(target_decl, op, typ, red_key, hit_key)
+                    with self.phase_scope(reduction=rt2):
                         for f1, fb1, val1, hit1 in ran1:
                             merged_fb = {**(base.fbounds or {}), **(fb1 or {})} or None
                             start2 = base.replace(fbounds=merged_fb).add(*f1)
@@ -457,32 +436,27 @@ class LoopProofs:
                                             break
                             if not ok:
                                 break
-                    finally:
-                        self._red_target = kept_red
                 if ok:
                     if op in ("max", "min"):
                         res2 = FVal(typ, ("atom", next(self.numbers)), res1.lo, res1.hi, False)
-                        self.f_diff[(res1.expr, res2.expr)] = 0.0
-                        self.f_diff[(res2.expr, res1.expr)] = 0.0
+                        self.float_facts.diffs[(res1.expr, res2.expr)] = 0.0
+                        self.float_facts.diffs[(res2.expr, res1.expr)] = 0.0
                         return [base.put(acc_decl, res2)]
                     cert = fl.sum_error_bound(typ, n_max1, m_init1, m_elem1)
                     if cert is not None:
                         eps, val_bound = cert
                         res2 = FVal(typ, ("atom", next(self.numbers)), -val_bound, val_bound, False)
-                        self.f_diff[(res1.expr, res2.expr)] = eps
-                        self.f_diff[(res2.expr, res1.expr)] = eps
+                        self.float_facts.diffs[(res1.expr, res2.expr)] = eps
+                        self.float_facts.diffs[(res2.expr, res1.expr)] = eps
                         return [base.put(acc_decl, res2)]
             return None
         ran = []
         if inside is not None:
-            kept_red, kept_calls = self._red_target, dict(self.calls)
-            rt = _RedTarget(target_decl, op, typ, red_key, hit_key)
-            self._red_target = rt
+            kept_calls = dict(self.calls)
+            rt = ReductionTarget(target_decl, op, typ, red_key, hit_key)
             seed = inside.put(loop_decl, self.at).put(red_key, None).put(hit_key, FALSE)
-            try:
+            with self.phase_scope(reduction=rt):
                 ran = self.block(body, seed)
-            finally:
-                self._red_target = kept_red
             if rt.multi or any(st.env.get(hit_key) == "multi" for st in ran):
                 self.calls = kept_calls
                 return None
@@ -543,14 +517,11 @@ class LoopProofs:
         red_key, hit_key = ("_rv", red_id), ("_rh", red_id)
         ran = []
         if inside is not None:
-            kept_red, kept_calls = self._red_target, dict(self.calls)
-            rt = _RedTarget(target_decl, op, typ, red_key, hit_key)
-            self._red_target = rt
+            kept_calls = dict(self.calls)
+            rt = ReductionTarget(target_decl, op, typ, red_key, hit_key)
             seed = inside.put(loop_decl, self.at).put(red_key, number(0) if op == "+" else None).put(hit_key, FALSE)
-            try:
+            with self.phase_scope(reduction=rt):
                 ran = self.block(body, seed)
-            finally:
-                self._red_target = kept_red
             if rt.multi or any(st.env.get(hit_key) == "multi" for st in ran):
                 self.calls = kept_calls
                 return None
@@ -562,8 +533,8 @@ class LoopProofs:
             if base is None:
                 return []
         matched_res = None
-        if self.contract and self._active_reds:
-            for r1 in self._active_reds:
+        if self.phase.contract and self.phase.active_reds:
+            for r1 in self.phase.active_reds:
                 if r1[0] == "float":
                     continue
                 res1, op1, typ1, init1, b1, age1, ran1 = r1
@@ -575,10 +546,8 @@ class LoopProofs:
                     continue
                 ok = True
                 if inside is not None:
-                    kept_red = self._red_target
-                    rt2 = _RedTarget(target_decl, op, typ, red_key, hit_key)
-                    self._red_target = rt2
-                    try:
+                    rt2 = ReductionTarget(target_decl, op, typ, red_key, hit_key)
+                    with self.phase_scope(reduction=rt2):
                         for f1, val1, hit1 in ran1:
                             start2 = base.add(*f1)
                             if start2 is None:
@@ -606,8 +575,6 @@ class LoopProofs:
                                         break
                             if not ok:
                                 break
-                    finally:
-                        self._red_target = kept_red
                 if ok:
                     matched_res = res1
                     break
@@ -622,7 +589,7 @@ class LoopProofs:
         if after is None:
             return []
         after = after.put(acc_decl, res)
-        if not self.contract:
+        if not self.phase.contract:
             base_len = len(base.facts)
             ran_specs = tuple((tuple(f for f in st.facts[base_len:] if f[0] != "wide"), st.env[red_key], st.env[hit_key]) for st in ran)
             after = after.put(("_red", red_id), (res, op, typ, init, b, base.age, ran_specs))
@@ -630,7 +597,7 @@ class LoopProofs:
 
     def pointwise_reduce_gathered(self, ginfo: dict, state):
         """Summarize a lowered `parallel for` reduction (`+=`, `max`, `min`) recorded by sema."""
-        if self.at_one:
+        if self.phase.at_one:
             return None
         body, loop_decl = ginfo["body"], ginfo["loop_decl"]
         acc_decl, local_decl, op = ginfo["acc_decl"], ginfo["local_acc_decl"], ginfo["op"]

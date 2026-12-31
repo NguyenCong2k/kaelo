@@ -255,6 +255,42 @@ class Architecture(unittest.TestCase):
         self.assertIn('INTERP_BUILTIN_OPS["map_slot"]', machine)
         self.assertNotIn("evaluate_library", machine)
 
+    def test_proof_walk_phase_state_is_explicit(self):
+        """Proof phase state lives in WalkPhase/FloatFacts and is switched only through phase_scope."""
+        from dataclasses import fields
+        from tools.proof.phase import FloatFacts, Pointwise1D, Pointwise2D, PointwiseStrided, ReductionTarget, WalkPhase
+        phase_names = {f.name for f in fields(WalkPhase)}
+        self.assertTrue({"pointwise", "reduction", "active_reds", "contract", "computed", "at_one", "fuel_hit"} <= phase_names)
+        self.assertTrue({"preds", "diffs"} <= {f.name for f in fields(FloatFacts)})
+        for cls in (Pointwise1D, PointwiseStrided, Pointwise2D, ReductionTarget):
+            self.assertTrue(fields(cls))
+        legacy = ("_pw_target", "_red_target", "_active_reds", "f_preds", "f_diff", "_in_computed",
+                  "at_one", "fuel_hit", "contract")
+        for rel in ("tools/proof/engine.py", "tools/proof/float.py", "tools/loops.py"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            for name in legacy:
+                self.assertNotIn(f"self.{name}", text, f"{rel} still uses implicit walk state self.{name}")
+        self.assertIn("self.phase = WalkPhase()", (ROOT / "tools/proof/engine.py").read_text(encoding="utf-8"))
+        self.assertIn("self.float_facts = FloatFacts()", (ROOT / "tools/proof/engine.py").read_text(encoding="utf-8"))
+        # The scope restores nested fields even when an inner scope exits.
+        from tools.proof.engine import _Walk
+        walk = object.__new__(_Walk)
+        walk.phase = WalkPhase()
+        with walk.phase_scope(at_one=True, contract="shown"):
+            self.assertTrue(walk.phase.at_one)
+            self.assertEqual("shown", walk.phase.contract)
+            with walk.phase_scope(contract="trusted", fuel_hit=True):
+                self.assertEqual("trusted", walk.phase.contract)
+                self.assertTrue(walk.phase.fuel_hit)
+            self.assertEqual("shown", walk.phase.contract)
+            self.assertFalse(walk.phase.fuel_hit)
+            self.assertTrue(walk.phase.at_one)
+        self.assertFalse(walk.phase.at_one)
+        self.assertIsNone(walk.phase.contract)
+        with self.assertRaises(TypeError):
+            with walk.phase_scope(not_a_phase_field=True):
+                pass
+
     def test_the_map_is_complete(self):
         text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         there = {f.name for f in ROOT.rglob("*") if f.is_file() and ".kaelo-cache" not in f.parts and ".git" not in f.parts}

@@ -1,6 +1,7 @@
 """Symbolic execution engine for Kaelo contracts (moved from tools/prove.py unchanged)."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from itertools import count, islice
 from core.layout import FLOAT_TYPES, INT_TYPES
 from core.tree import (
@@ -19,6 +20,7 @@ from tools.loops import LoopProofs
 from tools.proof.constants import (STEPS, QUESTION, WAYS, TOGETHER, FEW, LAPS, LINKED, SHORT, DOUBTS, NOT_FOLLOWED, COMPARE, LONGEST, TEXT, SAME, LOOKS, SHORTER, NEVER_STOPS, REORDER)
 from tools.proof.float import FloatProofs
 from tools.proof.integer import IntegerProofs
+from tools.proof.phase import FloatFacts, Pointwise1D, Pointwise2D, PointwiseStrided, WalkPhase
 from tools.proof.state import Bodiless, Obj, Promise, State, Stops, _callee
 
 class _Walk(FloatProofs, IntegerProofs, LoopProofs):
@@ -32,21 +34,29 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         self.exits = []      # (state, "return" or "break" or "continue", value or label)
         self.calls = {}      # CallSite -> (its text, doubts)
         self.own = []        # the doubts about each `ensure`: what is true on a way where it is not shown
-        self.at_one = False  # `self.at` is an element that a `forall` speaks about right now
         self.inside = (name,)  # the functions whose body is followed now
-        self.contract = None   # what runs is a contract: "shown" has to be computed without a stop, "trusted" was computed already
         self.each = []  # (guard, a list, the `require forall x in list` about it)
         self.orders = []  # (guard, a list, "<" or "<=" ..., first, last): each of these elements stands so to the next one
         self.spans = []  # (guard, a list, the `require forall i in a..b` that reads it, what it adds to i to do so)
         self.at = atom(next(self.numbers))  # any number at all, a negative one too: `forall i in -5..5`
-        self._in_computed = False
-        self._pw_target = None  # (dst_decl, loop_decl, pw_key) during pointwise map evaluation
-        self._red_target = None  # (acc_decl, op, red_key, hit_key) during pointwise reduction evaluation
-        self._active_reds = ()  # reduction summaries executed along the current path before checking `ensure`
-        self.f_preds: dict[tuple, tuple] = {}  # bool formula -> ("cmp", op, a, b) or ("pred", kind, a) for IEEE 754 float tracking
-        self.f_diff: dict[tuple[tuple, tuple], float] = {}  # (expr_a, expr_b) -> certified |a - b| <= eps from Higham's theorem
-        self.fuel_hit = False
+        self.phase = WalkPhase()
+        self.float_facts = FloatFacts()
         self.call_fuel: dict[tuple, bool] = {}
+
+    @contextmanager
+    def phase_scope(self, **changes):
+        """Set named `WalkPhase` fields for one dynamic extent and restore them however it exits."""
+        unknown = set(changes) - set(WalkPhase.__dataclass_fields__)
+        if unknown:
+            raise TypeError(f"unknown proof phase field(s): {', '.join(sorted(unknown))}")
+        previous = {name: getattr(self.phase, name) for name in changes}
+        for name, value in changes.items():
+            setattr(self.phase, name, value)
+        try:
+            yield
+        finally:
+            for name, value in previous.items():
+                setattr(self.phase, name, value)
 
     def run(self):
         fn, tf = self.tf.ast, self.tf
@@ -65,10 +75,10 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         self.entry = state = State({p.node_id: self.fresh(tf.param_types.get(p.node_id, p.type)) for p in fn.params})
         if self.name == "main" and fn.requires:
             for clause, text in zip(fn.requires, tf.requires, strict=True):
-                self.fuel_hit = False
+                self.phase.fuel_hit = False
                 doubts = self.doubts(clause, state)
                 site = tf.call_site(clause, "main", clause.node_id)
-                if self.fuel_hit:
+                if self.phase.fuel_hit:
                     self.call_fuel[site] = True
                 self.met(site, (f"main: require {text}", doubts))
         for clause in fn.requires:
@@ -97,15 +107,13 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                 if how != "return":
                     raise GiveUp("a loop was left in a way that is not followed")
                 end = end if value is None else end.put(tf.result_decl_id, value)
-                self._active_reds = tuple(v for k, v in end.env.items() if isinstance(k, tuple) and k[0] == "_red")
-                try:
+                active = tuple(v for k, v in end.env.items() if isinstance(k, tuple) and k[0] == "_red")
+                with self.phase_scope(active_reds=active):
                     for i, clause in enumerate(fn.ensures):
                         if len(own[i]) < DOUBTS:
-                            self.fuel_hit = False
+                            self.phase.fuel_hit = False
                             own[i] += self.doubts(clause, end)
-                            own_fuel[i] = own_fuel[i] or self.fuel_hit
-                finally:
-                    self._active_reds = ()
+                            own_fuel[i] = own_fuel[i] or self.phase.fuel_hit
         call_promises = {
             site: Promise(site.line, text, not doubts, "proven" if not doubts else ("fuel_exhausted" if self.call_fuel.get(site) else "not_proven"), site)
             for site, (text, doubts) in self.calls.items()
@@ -200,13 +208,13 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         except GiveUp:
             if self.fuel.left < 0:
                 raise
-            self.fuel_hit = True
+            self.phase.fuel_hit = True
             return False  # nobody knows
 
     def proven(self, state, formula, wide=False) -> bool:
         if formula == TRUE:
             return True
-        if self.f_preds and self._apply_f(state, negated(formula)) is None:
+        if self.float_facts.preds and self._apply_f(state, negated(formula)) is None:
             return True
         return self.contradiction((*state.facts, negated(formula)), wide)
 
@@ -220,7 +228,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
     def doubts(self, clause, state) -> list:
         """What is true where the clause may be false; nothing if it is shown."""
         for part in self.parts(clause):
-            if sum(map(self.of_each, walk(part))) > (not self.at_one):
+            if sum(map(self.of_each, walk(part))) > (not self.phase.at_one):
                 return [state.facts]  # all of them would speak about the same element
             try:
                 ways = self.quietly(part, state, "shown")
@@ -271,12 +279,13 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
 
     def quietly(self, e, state, how="trusted"):
         """Contracts do nothing, so what happens in them is no obligation."""
-        kept = self.calls, self.contract
-        self.calls, self.contract = {}, how
-        try:
-            return self.eval(e, state)
-        finally:
-            self.calls, self.contract = kept
+        kept_calls = self.calls
+        with self.phase_scope(contract=how):
+            self.calls = {}
+            try:
+                return self.eval(e, state)
+            finally:
+                self.calls = kept_calls
 
     def met(self, key, found):
         """A call keeps a `require` only if it does so on every way."""
@@ -285,7 +294,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
 
     def goes_on(self, state, *formulas):
         """The state after a step that stops the program unless they are true; None when it certainly stops."""
-        if self.contract == "shown" and not self.proven(state, both(*formulas), wide=True):
+        if self.phase.contract == "shown" and not self.proven(state, both(*formulas), wide=True):
             raise Stops((*state.facts, negated(both(*formulas))))
         return state.add(*formulas)
 
@@ -294,16 +303,16 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         they are kept as a "wide" fact, which the others do not look at."""
         (lo, hi), narrow = int_range(typ), int_bits(typ) < 40
         limits = both(le(number(lo), r), le(r, number(hi)))
-        if self.contract == "shown":
+        if self.phase.contract == "shown":
             return self.goes_on(state, limits)
         if limits == FALSE:
             return None
         state = state.replace(facts=(*state.facts, ("wide", limits, r)))
-        return state if self.contract else state.add(*[le(number(lo), r)] * (narrow or lo == 0), *[le(r, number(hi))] * narrow)
+        return state if self.phase.contract else state.add(*[le(number(lo), r)] * (narrow or lo == 0), *[le(r, number(hi))] * narrow)
 
     def may_stop(self, state):
         """After a step that is not followed and that may stop the program."""
-        if self.contract == "shown" and self.possible(state):
+        if self.phase.contract == "shown" and self.possible(state):
             raise Stops(state.facts)
 
     # ---- places ----
@@ -446,7 +455,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             fa, fb = self._narrow_f(a, state), self._narrow_f(b, state)
             res = fl.binary(op, fa, fb)
             # Equal extrema can be infinite. Subtracting them then gives NaN.
-            if op == "-" and fa.is_finite and fb.is_finite and (eps := self.f_diff.get((fa.expr, fb.expr))) is not None:
+            if op == "-" and fa.is_finite and fb.is_finite and (eps := self.float_facts.diffs.get((fa.expr, fb.expr))) is not None:
                 res = fl.meet(res, FVal(typ, res.expr, -eps, eps, False))
             return [(state, res)]
         if not (typ in INT_TYPES and _is_number(a) and _is_number(b)):
@@ -497,7 +506,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             return [(state, self.unknown(typ))]
         state = state.add(*facts)
         if state and op in "+-*":
-            if op == "*" and a[0] and b[0] and self.contract == "shown" and not any(f[0] == "wide" and f[2] == r for f in state.facts):
+            if op == "*" and a[0] and b[0] and self.phase.contract == "shown" and not any(f[0] == "wide" and f[2] == r for f in state.facts):
                 raise Stops(state.facts)  # nobody knows if it fits, unless the function computed the same
             state = self.fits(state, r, typ)
         return [] if state is None else [(state, r)]
@@ -727,23 +736,24 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             for guard, about, clause, more in self.spans:
                 if state and about.itself() is obj.itself() and state.age == 0 and (guard == TRUE or self.proven(state, guard)):
                     known, self.spans = self.spans, []
-                    kept = self.contract, self.tf, self.entry
-                    self.contract, self.tf = "trusted", self.root
+                    kept = self.tf, self.entry
+                    self.tf = self.root
                     if self.root_entry is not None:
                         self.entry = self.root_entry
                     try:
-                        at = plus(i, number(more), -1)
-                        base = state.replace(env={**root_env}, age=0)
-                        bounds = self.eval_all((clause.iterable.start, clause.iterable.end), base)
-                        if (of := self._only_certain(bounds, base)) is not None:
-                            s = bounds[0][0]
-                            there = both(le(of[0], at), (le if clause.iterable.inclusive else lt)(at, of[1]))
-                            res = self.for_all(clause, s, at, there)
-                            if (true := self._only_certain(res, s)) is not None:
-                                state = self._refine_add(state.replace(facts=res[0][0].facts, fbounds=res[0][0].fbounds), true)
+                        with self.phase_scope(contract="trusted"):
+                            at = plus(i, number(more), -1)
+                            base = state.replace(env={**root_env}, age=0)
+                            bounds = self.eval_all((clause.iterable.start, clause.iterable.end), base)
+                            if (of := self._only_certain(bounds, base)) is not None:
+                                s = bounds[0][0]
+                                there = both(le(of[0], at), (le if clause.iterable.inclusive else lt)(at, of[1]))
+                                res = self.for_all(clause, s, at, there)
+                                if (true := self._only_certain(res, s)) is not None:
+                                    state = self._refine_add(state.replace(facts=res[0][0].facts, fbounds=res[0][0].fbounds), true)
                     finally:
                         self.spans = known
-                        self.contract, self.tf, self.entry = kept
+                        self.tf, self.entry = kept
             for guard, about, clause in self.each:
                 if state and about.itself() is obj.itself() and state.age == 0 and (guard == TRUE or self.proven(state, guard)):
                     known, self.each = self.each, []  # the clause may read elements itself
@@ -789,9 +799,8 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         inner = state.add(there)
         if inner is None:
             return [(state, TRUE)]
-        kept, self.at_one = self.at_one, True
-        ways = self.eval(e.body, inner.put(e.node_id, value))
-        self.at_one = kept
+        with self.phase_scope(at_one=True):
+            ways = self.eval(e.body, inner.put(e.node_id, value))
         if len(ways) != 1:
             return [(state, self.some_bool())]
         extra = [f for f in ways[0][0].facts[len(inner.facts):] if f[0] != "wide"]  # what a division in it says about its result
@@ -916,15 +925,16 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         if name in self.inside or self.typed.functions[name].extern_calls or callee.ast.return_type in (None, "void") \
                 or any(isinstance(n, (*NOT_FOLLOWED, ParallelForStmt, WhileStmt)) or getattr(n, "unsafe", False) for s in callee.ast.body for n in walk(s)):
             return None
-        kept = self.tf, self.entry, self.exits, self.inside, self._in_computed
-        self.tf, self.entry, self.exits, self.inside, self._in_computed = callee, before, [], (*self.inside, name), True
+        kept = self.tf, self.entry, self.exits, self.inside
+        self.tf, self.entry, self.exits, self.inside = callee, before, [], (*self.inside, name)
         try:
-            self.block(callee.ast.body, before)
+            with self.phase_scope(computed=True):
+                self.block(callee.ast.body, before)
             return None if any(end.age != before.age for end, _, _ in self.exits) else [(end.facts, end.fbounds, value) for end, _, value in self.exits]
         except GiveUp:
             return None
         finally:
-            self.tf, self.entry, self.exits, self.inside, self._in_computed = kept
+            self.tf, self.entry, self.exits, self.inside = kept
 
     def helper(self, name, callee, before):
         """The same for a short function that promises nothing itself, called by one that runs: what is true if it comes back."""
@@ -951,23 +961,23 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         try:
             meets = True
             for i, clause in enumerate(callee.ast.requires):
-                self.fuel_hit = False
+                self.phase.fuel_hit = False
                 doubts = self.doubts(clause, before)
                 site = kept[0].call_site(e, name, clause.node_id)
-                if self.fuel_hit:
+                if self.phase.fuel_hit:
                     self.call_fuel[site] = True
                 meets = meets and not doubts
                 self.met(site, (f"{callee.ast.name}: require {callee.requires[i]}", doubts))
         finally:
             self.tf, self.entry = kept
-        if self.contract and name in self.prover.same_lists and len(self.inside) == 1 and all(isinstance(v, Obj) and list_elem(v.typ) in (*INT_TYPES, *FLOAT_TYPES) for v in values):
+        if self.phase.contract and name in self.prover.same_lists and len(self.inside) == 1 and all(isinstance(v, Obj) and list_elem(v.typ) in (*INT_TYPES, *FLOAT_TYPES) for v in values):
             return [(state, self.same_elements(*values, state))]
-        if self.contract == "shown" and not meets:
+        if self.phase.contract == "shown" and not meets:
             raise Stops(state.facts)
-        ways = self.computed(name, callee, before) if self.contract else None
+        ways = self.computed(name, callee, before) if self.phase.contract else None
         if ways is not None:
             return [(state.replace(facts=facts, fbounds=fb), value) for facts, fb, value in ways]
-        ways = None if self.contract else self.helper(name, callee, before)
+        ways = None if self.phase.contract else self.helper(name, callee, before)
         if ways is not None:
             return [(state.replace(facts=facts, fbounds=fb), value) for facts, fb, value in ways]
         self.may_stop(state)
@@ -995,7 +1005,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             finally:
                 self.tf, self.entry = kept
             if there is None:
-                return [(after, result)] if self.contract else []
+                return [(after, result)] if self.phase.contract else []
             after = after.replace(facts=there.facts, fbounds=there.fbounds)
         return [(after, result)]
 
@@ -1143,39 +1153,38 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             raise GiveUp("ParallelForStmt")
         if isinstance(s, (WhileStmt, ForStmt)):
             if isinstance(s, ForStmt):
-                if self._in_computed or any(self.of_each(n) for c in self.tf.ast.ensures for n in walk(c)):
+                if self.phase.computed or any(self.of_each(n) for c in self.tf.ast.ensures for n in walk(c)):
                     for handler in (self.pointwise_map, self.pointwise_map_strided, self.pointwise_map_2d):
                         if (res := handler(s, state)) is not None:
                             return res
-                if self._in_computed or any(isinstance(n, Call) and self.tf.call_targets.get(n.node_id) in self.typed.functions
+                if self.phase.computed or any(isinstance(n, Call) and self.tf.call_targets.get(n.node_id) in self.typed.functions
                                             for c in self.tf.ast.ensures for n in walk(c)):
                     if (res := self.pointwise_reduce(s, state)) is not None:
                         return res
-            if self._in_computed:
+            if self.phase.computed:
                 raise GiveUp(type(s).__name__)
             return self.loop(s, state)
         raise GiveUp(type(s).__name__)
 
     def assign(self, s, state):
         """As the program does it: `=` takes the value first, `+=` the place; an index is computed once."""
-        if self._pw_target is not None and isinstance(s, AssignStmt) and isinstance(s.target, Index) and isinstance(s.target.obj, Var):
-            mode = self._pw_target[0]
-            if mode == "1d":
-                _, dst_decl, loop_decl, pw_key = self._pw_target
-                if isinstance(s.target.index, Var) and self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self.tf.resolved.get(s.target.index.node_id) == loop_decl:
-                    return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
-            elif mode == "strided":
-                _, dst_decl, loop_decl, stride, pw_prefix = self._pw_target
-                if self.tf.resolved.get(s.target.obj.node_id) == dst_decl:
-                    aff = self._affine_index(s.target.index, loop_decl)
-                    if aff is not None and aff[0] == stride:
-                        return [st.put((pw_prefix, aff[1]), v) for st, v in self.eval(s.value, state)]
-            elif mode == "2d":
-                _, dst_decl, i_decl, j_decl, cols_expr, locals_in, pw_key = self._pw_target
-                if self.tf.resolved.get(s.target.obj.node_id) == dst_decl and self._is_row_major_idx(s.target.index, i_decl, j_decl, cols_expr, locals_in):
-                    return [st.put(pw_key, v) for st, v in self.eval(s.value, state)]
-        if self._red_target is not None:
-            rt = self._red_target
+        pw = self.phase.pointwise
+        if pw is not None and isinstance(s, AssignStmt) and isinstance(s.target, Index) and isinstance(s.target.obj, Var):
+            if isinstance(pw, Pointwise1D):
+                if isinstance(s.target.index, Var) and self.tf.resolved.get(s.target.obj.node_id) == pw.dst_decl \
+                        and self.tf.resolved.get(s.target.index.node_id) == pw.loop_decl:
+                    return [st.put(pw.pw_key, v) for st, v in self.eval(s.value, state)]
+            elif isinstance(pw, PointwiseStrided):
+                if self.tf.resolved.get(s.target.obj.node_id) == pw.dst_decl:
+                    aff = self._affine_index(s.target.index, pw.loop_decl)
+                    if aff is not None and aff[0] == pw.stride:
+                        return [st.put((pw.pw_prefix, aff[1]), v) for st, v in self.eval(s.value, state)]
+            elif isinstance(pw, Pointwise2D):
+                if self.tf.resolved.get(s.target.obj.node_id) == pw.dst_decl \
+                        and self._is_row_major_idx(s.target.index, pw.i_decl, pw.j_decl, pw.cols_expr, pw.locals_in):
+                    return [st.put(pw.pw_key, v) for st, v in self.eval(s.value, state)]
+        rt = self.phase.reduction
+        if rt is not None:
             if rt.op == "+" and isinstance(s, CompoundAssignStmt) and s.op in ("+", "+%") and isinstance(s.target, Var) \
                     and self.tf.resolved.get(s.target.node_id) == rt.acc_decl:
                 if s.op == "+%":

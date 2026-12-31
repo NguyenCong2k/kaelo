@@ -2069,16 +2069,17 @@ fn par_cond_count(a: [int]) -> int
         # _f_compare with certified |a-b| == 0 and non-trivial intervals: only ==, <=, >= are true.
         a = fl.FVal("f64", ("atom", 1), 0.0, 2.0, False)
         b = fl.FVal("f64", ("atom", 2), 0.0, 2.0, False)
+        from tools.proof.phase import FloatFacts, WalkPhase
         walk = object.__new__(_Walk)
-        walk.f_preds = {}
+        walk.phase = WalkPhase()
+        walk.float_facts = FloatFacts(diffs={(a.expr, b.expr): 0.0})
         walk.ranges = {}
         walk.numbers = itertools.count(1)
-        walk.f_diff = {(a.expr, b.expr): 0.0}
         for op in ("==", "<=", ">=", "!=", "<", ">"):
             expected = TRUE if op in ("==", "<=", ">=") else FALSE
             self.assertIs(walk._f_compare(op, a, b, None), expected, op)
         # Without the zero-difference certificate, overlapping intervals are unknown, not decided.
-        walk.f_diff = {}
+        walk.float_facts.diffs = {}
         self.assertNotIn(walk._f_compare("<", a, b, None), (TRUE, FALSE))
 
     def test_gpu_helper_contract_does_not_leak_cpu_identity(self):

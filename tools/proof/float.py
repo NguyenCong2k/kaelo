@@ -20,9 +20,9 @@ class FloatProofs:
                 if state is None:
                     return None
             return state
-        if (info := self.f_preds.get(formula)) is not None:
+        if (info := self.float_facts.preds.get(formula)) is not None:
             truth = True
-        elif (info := self.f_preds.get(negated(formula))) is not None:
+        elif (info := self.float_facts.preds.get(negated(formula))) is not None:
             truth = False
         else:
             return state
@@ -42,13 +42,13 @@ class FloatProofs:
 
     def _f_compare(self, op: str, a: FVal, b: FVal, state: State | None):
         a, b = self._narrow_f(a, state), self._narrow_f(b, state)
-        if not a.may_nan and not b.may_nan and self.f_diff.get((a.expr, b.expr)) == 0.0:
+        if not a.may_nan and not b.may_nan and self.float_facts.diffs.get((a.expr, b.expr)) == 0.0:
             return TRUE if op in ("==", "<=", ">=") else FALSE
         dec = fl.compare(op, a, b)
         if dec is not None:
             return TRUE if dec else FALSE
         fb = self.some_bool()
-        self.f_preds[fb] = ("cmp", op, a, b)
+        self.float_facts.preds[fb] = ("cmp", op, a, b)
         return fb
 
     def _f_pred(self, kind: str, a: FVal, state: State | None):
@@ -57,5 +57,5 @@ class FloatProofs:
         if dec is not None:
             return TRUE if dec else FALSE
         fb = self.some_bool()
-        self.f_preds[fb] = ("pred", kind, a)
+        self.float_facts.preds[fb] = ("pred", kind, a)
         return fb
