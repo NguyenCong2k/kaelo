@@ -431,3 +431,9 @@ Tr?ng th?i: **gi? AST codegen d?ng chung c? l? do; ch?a x?a nh?nh n?o**.
 - **Gate + emission**: `_mir_gate` chấp nhận `inout` entry cho tham số slice (vẫn kiểm `callee_modes == inout`, kiểu caller khớp, mọi tham số `inout` đều có entry); `_emit_function` đã phát đúng chữ ký `ptr noalias %arg_pid_ptr, i64 %arg_pid_len`; `_emit_instr` MCall phát `ptr, i64` cho slice args.
 - **Kiểm chứng**: cập nhật `test_pilot_methods_generics_and_slice_views_match_ast`, `test_pilot_inout_scalar_struct_array_method_match_ast`, `test_pilot_internal_scalar_calls_match_ast`: `fill(mut v, n)` giờ `fill` và `h` đều `"mir"`; thêm so sánh native debug/release AST↔pilot cho `h(5)` (kết quả `5555`). `tests.test_mir_pilot tests.test_mir_parity tests.test_architecture` → **Ran 34 tests in 108.172s ... OK**.
 - **Giới hạn còn lại**: Vec/closure capture/parallel vẫn fallback AST; `sort`/`sort_by` builtin trên slice chưa vào pilot.
+
+### Mở rộng nhóm (3): `Array.sort()` qua `vec_sort` trong pilot
+
+- **Pilot**: `codegen/mir_pilot.py` hỗ trợ Builtin `vec_sort` cho fixed array integer (kể cả field struct in-memory): gate kiểm `Array[T; N]` in-memory, `N > 0`, `T` integer; emitter phát `call void @sort_numbers(ptr <địa chỉ array>, i64 N, i32 kind)` đúng bảng kind của AST (`i` signed=0, unsigned/khác=1, `f`=2, +8 nếu 32-bit). Dùng chung runtime `sort_numbers` với AST nên thứ tự/kết quả khớp; không cần nhánh AST riêng.
+- **Kiểm chứng**: test mới `test_pilot_array_sort_matches_ast`: sort fixed array `[9, x, 2, 5]` và sort field array của struct `H.arr`; IR có `@sort_numbers`; native debug/release AST↔pilot khớp (`24590123`). `tests.test_mir_pilot tests.test_mir_parity tests.test_architecture` → **Ran 35 tests in 112.443s ... OK**; `tests.test_mir_pilot` 16 test OK.
+- **Giới hạn còn lại**: `sort_by`/closure comparator, Vec, closure capture, parallel/GPU vẫn fallback AST.

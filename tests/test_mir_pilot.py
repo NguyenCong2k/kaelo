@@ -563,6 +563,32 @@ class MirPilot(unittest.TestCase):
             self.assertEqual(outcomes[0], outcomes[1], f"trap debug={debug}")
             self.assertIn("slice bounds out of range", outcomes[0][2] + outcomes[0][1])
 
+    def test_pilot_array_sort_matches_ast(self):
+        source = "\n".join([
+            "fn f(x: int) -> int { var a: [int; 4] = [9, x, 2, 5]",
+            "  a.sort()",
+            "  a[0] * 1000 + a[1] * 100 + a[2] * 10 + a[3] }",
+            "struct H { arr: [int; 3] }",
+            "fn g(x: int) -> int { var h = H { arr: [3, x, 1] }",
+            "  h.arr.sort()",
+            "  h.arr[0] * 100 + h.arr[1] * 10 + h.arr[2] }",
+            "fn main() -> int { f(4) * 10000 + g(2) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["f"])
+        self.assertEqual("mir", result.pilot["g"])
+        self.assertIn("call void @sort_numbers", text)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"sort_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([
             "fn half(x: int) -> int { x / 2 }",

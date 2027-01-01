@@ -414,6 +414,20 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                             or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
                         return "__iter_item element type"
                     continue
+                if instr.kind == "vec_sort":
+                    if not instr.has_receiver or len(instr.args) != 1 or instr.result_typ is not None \
+                            or instr.dest is not None:
+                        return "vec_sort signature"
+                    recv = locals_.get(instr.args[0])
+                    if recv is None or not memory_type(recv.typ) \
+                            or _array_parts(recv.typ) is None:
+                        return "vec_sort receiver type"
+                    elem, count = _array_parts(recv.typ)
+                    if not _is_int(elem) or count <= 0:
+                        return "vec_sort element type"
+                    if dict(instr.meta).get("elem") not in (None, elem):
+                        return "vec_sort metadata"
+                    continue
                 if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
                     if not instr.has_receiver or instr.result_typ is not None or instr.dest is not None:
                         return f"{instr.kind} result outside pilot"
@@ -1113,6 +1127,13 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         p._store(instr.dest, res)
         return
     if isinstance(instr, Builtin):
+        if instr.kind == "vec_sort":
+            recv = instr.args[0]
+            recv_typ = p.locals[recv].typ
+            elem, count = _array_parts(recv_typ)
+            kind = {"i": 0, "f": 2}.get(elem[0], 1) + 8 * elem.endswith("32")
+            p.line(f"call void @sort_numbers(ptr {p.addr(recv)}, i64 {count}, i32 {kind})")
+            return
         if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
             recv = instr.args[0]
             recv_typ = p.locals[recv].typ
