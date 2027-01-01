@@ -12,7 +12,7 @@ from core.tree import (
     TupleLit, Unary, Var, children, mentions, walk, replace,
 )
 from core.diagnostics import ErrorCode
-from sema.common import _Scopes, int_bits, int_range, wrap_int
+from sema.common import kept_type, _Scopes, int_bits, int_range, wrap_int
 from sema.names.namespace import ResolutionError
 from core.templates import KNOWN
 from core.types import args_of, is_a, is_fn_ptr_type, is_ptr, items_of, split_tuple_types
@@ -260,7 +260,7 @@ class _ConstantMixin:
             self.current_module = module
             try:
                 typ = self.validate_type(decl.typ, decl) if decl.typ else \
-                    self._kept_type(self.check_expr(self._again(decl.value), _Scopes()))
+                    kept_type(self.check_expr(self._again(decl.value), _Scopes()))
                 if "?" in typ:
                     self.error(ErrorCode.E224_INVALID_CONST, f"constant '{name}' needs a type", decl,
                                suggested_fix=f"write 'const {name}: [int] = []' with the type you want")

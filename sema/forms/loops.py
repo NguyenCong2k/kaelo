@@ -1,6 +1,8 @@
 """Loops over anything that can be walked, and list methods that take a closure, as plain loops."""
 from __future__ import annotations
 
+from sema.common import pair_key
+
 
 from core.layout import NUM_TYPES, SIGNED_INTS
 from core.tree import (
@@ -106,7 +108,7 @@ class _LoopMixin:
 
     def _walked(self, stmt, name, typ):
         """(the variable for the key as the table holds it, what makes `name` of it)"""
-        paired = self._pair_key(typ)
+        paired = pair_key(typ)
         if not paired:
             return (self._hidden(stmt, "key") if name == "_" else name), ()
         text = self._hidden(stmt, "text")

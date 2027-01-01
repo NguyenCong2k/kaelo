@@ -419,6 +419,36 @@ class Architecture(unittest.TestCase):
             with walk.phase_scope(not_a_phase_field=True):
                 pass
 
+    def test_checker_mixin_coupling_does_not_grow(self):
+        """Checker mixins stay inside the recorded cross-call budget while consolidation removes them."""
+        checker = (ROOT / "sema" / "types" / "checker.py").read_text(encoding="utf-8")
+        imported = [n for n in re.findall(r"from [\w.]+ import (\w+)", checker) if n != "annotations"]
+        classes = {}
+        for file in sources("sema"):
+            for node in ast.parse(file.read_text(encoding="utf-8")).body:
+                if isinstance(node, ast.ClassDef) and node.name in imported:
+                    classes[node.name] = node
+        owners, methods = {}, 0
+        for name, cls in classes.items():
+            for fn in cls.body:
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    owners.setdefault(fn.name, set()).add(name)
+                    methods += 1
+        edges, refs = set(), 0
+        for name, cls in classes.items():
+            for fn in cls.body:
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+                        for target in owners.get(node.attr, set()) - {name}:
+                            edges.add((name, target))
+                            refs += 1
+        self.assertEqual(19, len(classes))
+        self.assertLessEqual(len(edges), 126, f"checker mixins gained cross-class calls: {sorted(edges)}")
+        self.assertLessEqual(refs, 1670)
+        self.assertLessEqual(methods, 356)
+
     def test_the_map_is_complete(self):
         text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
         there = {f.name for f in ROOT.rglob("*") if f.is_file() and ".kaelo-cache" not in f.parts and ".git" not in f.parts}

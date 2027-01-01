@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from core.tree import Call, ClosureExpr, InOutArg, Lit, NamedArg, TupleLit, Var
 from core.diagnostics import ErrorCode
 from syntax.parser import parse_source
-from sema.common import VarInfo, _Abort, is_borrow_type, widens
+from sema.common import kept_type, VarInfo, _Abort, is_borrow_type, widens
 from core.templates import KNOWN, fill, with_types
 from core.types import TypeNode, args_of, is_a, parse_fn_ptr_type, type_node
 from sema.names.namespace import ResolutionError
@@ -162,7 +162,7 @@ class _InstancesMixin:
             if "?" in actual:  # an empty list: something else has to say it
                 return
             if isinstance(arg, (Lit, TupleLit)):
-                actual = self._kept_type(actual)
+                actual = kept_type(actual)
             before = found.get(pattern.head)
             if before is None or before != actual and (widens(before, actual) or (before, actual) == ("i64", "f64")
                                                       and self._is_numeric_lit(arg)):

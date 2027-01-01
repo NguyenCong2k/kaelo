@@ -5,6 +5,8 @@ replaced here, once the types of their operands are known.
 """
 from __future__ import annotations
 
+from sema.common import is_int_lit
+
 import re
 
 from core.layout import INT_TYPES, NUM_TYPES
@@ -309,7 +311,7 @@ class _FunctionMixin:
             for x in (rng.start, rng.end)))
 
     def _counts_back(self, index) -> bool:
-        return isinstance(index, Unary) and index.op == "-" and self._is_int_lit(index.operand)
+        return isinstance(index, Unary) and index.op == "-" and is_int_lit(index.operand)
 
     def _from_end(self, obj, index):
         """`v[-1]` is `v[v.len - 1]`."""

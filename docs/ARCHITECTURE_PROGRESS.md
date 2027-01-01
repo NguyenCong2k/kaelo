@@ -815,3 +815,10 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 - `codegen/mir_pilot.py`: `_mir_gate` 363→~55 dòng: `_Gate` giữ typed/evidence/locals và predicate `value_type/memory_type/data_type/p_dest_mismatch`; kiểm tra instruction chia thành `_gate_aggregate`, `_gate_callable`, `_gate_scalar`, `_gate_builtin` tra qua `_GATE_HANDLERS[type(instr)]` (populate lần đầu trong `_mir_gate` để giữ import `mir.ir` lười); terminator/header vẫn trong `_mir_gate`.
 - `_emit_instr` 465→~20 dòng dispatcher sang `_emit_aggregates` (89), `_emit_calls` (55), `_emit_values` (108), `_emit_builtin` (212), giữ nguyên body phát IR và `_PilotUnsupported` cũ.
 - Kiểm chứng: `tests.test_mir_pilot` → **Ran 27 tests in 50.734s OK** (sau `_emit_instr` split; `_mir_gate` split chạy cùng bộ 27 tests OK trước đó).
+
+#### P2 — Giảm phụ thuộc chéo Checker (đợt đầu) + architecture budget test
+
+- Chuyển 5 helper thuần không dùng state của mixin sang `sema/common.py`: `kept_type` (từ `_AdaptMixin._kept_type`), `is_none_value` (`_AdaptMixin._is_none`), `is_int_lit` (`ExpressionsMixin._is_int_lit`), `held_type` (`_ArgumentMixin._holds`), `pair_key` (`_KeyMixin._pair_key`); cập nhật toàn bộ call site ở `adapt`, `exprs`, `stmts`, `calls`, `closures`, `methods`, `arguments`, `constants`, `instances`, `functions`, `loops`, `keys` và bỏ các method trùng.
+- Đo lại bằng cùng script (`self.<method>` trỏ sang mixin khác): mixin 19, method **361→356**, cặp có hướng **129→126**, tham chiếu chéo **1.692→1.670**; số cặp gọi qua lại vẫn 32 (các cạnh còn lại là hợp tác lõi `check_expr`/`_new`/`_replace`/`_bind` giữa các tầng kiểm tra).
+- Thêm test kiến trúc `test_checker_mixin_coupling_does_not_grow` (`tests/test_architecture.py`): chặn method >356, cạnh chéo >126, tham chiếu >1.670 và mixin ≠19 để không tái tích tụ.
+- Kiểm chứng: `tests.test_audit_syntax tests.test_broken_text tests.test_order tests.test_architecture` → **Ran 40 tests in 69.840s OK** (gồm 18 test architecture với budget mới).

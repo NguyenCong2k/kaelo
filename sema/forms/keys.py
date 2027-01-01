@@ -5,16 +5,11 @@ A byte that comes from a text ('a', `s[0]`, `for c in s`) is a u8 like any other
 from __future__ import annotations
 
 from core.tree import Call, Cast, Compare, ExprStmt, IfExpr, InOutArg, Index, Lit, MethodCall, TupleIndex, TupleLit, Var
-from core.types import element, made, split_tuple_types
+from core.types import made, split_tuple_types
 from sema.forms.rewrite import TEXT
 
 
 class _KeyMixin:
-    def _pair_key(self, typ) -> str | None:
-        """The key type of a map or a set whose keys are tuples."""
-        key = element(typ, "HashSet", "HashMap") or ""
-        return key if key.startswith("(") else None
-
     def _packed(self, e, typ):
         """A tuple as the text that stands for it in a table: equal tuples give equal texts."""
         lets = []

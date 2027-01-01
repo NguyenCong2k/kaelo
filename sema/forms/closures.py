@@ -11,7 +11,7 @@ from core.tree import (
     ParallelForStmt, Param, Quantifier, ReturnStmt, Var, bound_names, children, replace,
 )
 from core.diagnostics import ErrorCode
-from sema.common import VarInfo
+from sema.common import held_type, VarInfo
 from core.templates import KNOWN
 from core.types import parse_fn_ptr_type
 from sema.facts.operations import changes_receiver
@@ -104,7 +104,7 @@ class _ClosureMixin:
         for i, (p, a) in enumerate(zip(fn.params[first:], args)):
             sig = parse_fn_ptr_type(p.type)
             closure = a if isinstance(a, ClosureExpr) else self._closure_of(a, scopes, len(sig[0])) \
-                if sig and self._holds(a, scopes) == CLOSURE else None
+                if sig and held_type(a, scopes) == CLOSURE else None
             if sig and closure is not None:
                 taken[i] = closure
         captured = {}

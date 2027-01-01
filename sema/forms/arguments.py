@@ -6,11 +6,6 @@ from core.diagnostics import ErrorCode
 
 
 class _ArgumentMixin:
-    @staticmethod
-    def _holds(e, scopes):
-        info = scopes.lookup(e.name) if isinstance(e, Var) else None
-        return info.type if info else None
-
     # ---- arguments ----
     def _place_arguments(self, args, names, hidden):
         """Slots by parameter name, from positional and named arguments; None if there are more positional arguments than names."""

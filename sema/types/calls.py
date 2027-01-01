@@ -14,7 +14,7 @@ from core.tree import Binary, Call, Cast, Field, Index, InOutArg, Lit, MethodCal
 from core.diagnostics import ErrorCode
 from syntax.display import readable
 from core.types import args_of, is_a, is_fn_ptr_type, is_ptr, list_elem, made, own_elem, parse_fn_ptr_type, slice_elem, type_node, vec_elem
-from sema.common import is_borrow_type, ARENA_TYPE, NUMBER_METHODS, _Abort
+from sema.common import pair_key, kept_type, is_borrow_type, ARENA_TYPE, NUMBER_METHODS, _Abort
 from sema.owners.places import field_path, owner, paths_conflict
 from sema.forms.adapt import UNKNOWN
 from sema.names.namespace import ResolutionError
@@ -380,7 +380,7 @@ class _CallsMixin:
         given = [self.check_expr(a, scopes) for a in e.args]
         if typ == "HashMap[?,?]" and e.name == "insert" and len(given) == 1:
             self.error(ErrorCode.E204_TYPE_MISMATCH, f"'{render(e.obj)}' is a map: it takes a key and a value", e,
-                       suggested_fix=f"write 'var {render(e.obj)}: Set[{self._kept_type(given[0])}] = {{}}' for a set")
+                       suggested_fix=f"write 'var {render(e.obj)}: Set[{kept_type(given[0])}] = {{}}' for a set")
         answer = {"contains": "bool", "is_empty": "bool", "remove": "bool", "clear": "void", "insert": "void"}.get(e.name)
         if answer is None or typ == "Option[?]":
             self._not_known_yet(e, e.obj, typ)
@@ -443,7 +443,7 @@ class _CallsMixin:
         self._default_tells(e, scopes)
         if e.name in ("__or", "is_some", "is_none", "is_ok", "is_err", "map_err", "ok", "and_then"):
             if expected is None and e.name == "__or" and isinstance(e.obj, Call) and e.obj.name == "json::read":
-                expected = self._kept_type(self.check_expr(e.args[0], scopes))
+                expected = kept_type(self.check_expr(e.args[0], scopes))
             asked = self._may_fail(e.obj, scopes, expected if e.name == "__or" else None)
             if asked is not None:
                 return self._replace(e, self._new(e, MethodCall, obj=asked, name=e.name, args=e.args), scopes, in_old)
@@ -462,10 +462,10 @@ class _CallsMixin:
             self._know_map(e.obj, e.args, scopes)
         if obj_t == "Vec[?]" and e.args and e.name in GIVEN_AN_ITEM:
             item = self.check_expr(e.args[-1], scopes)
-            elem = self._kept_type(list_elem(item) or "?" if e.name[:6] == "extend" else item)
+            elem = kept_type(list_elem(item) or "?" if e.name[:6] == "extend" else item)
             if "?" not in elem:
                 self._learn(e.obj, made("Vec", elem))
-        paired = self._pair_key(obj_t)
+        paired = pair_key(obj_t)
         if paired and e.name in ("keys", "to_vec") and not e.args:
             return self._replace(e, self._tuple_keys(e, paired), scopes, in_old)
         if paired and e.args and self.check_expr(e.args[0], scopes, expected=paired) == paired:

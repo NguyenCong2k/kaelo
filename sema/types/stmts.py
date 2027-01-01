@@ -17,7 +17,7 @@ from core.diagnostics import ErrorCode
 from sema.names.library import is_map
 from core.flow import is_panic
 from core.types import args_of, is_a, is_ptr, list_elem, made, own_elem, slice_elem, split_tuple_types, stored_key, vec_elem
-from sema.common import NEVER, STATIC_BORROW, OpenVar, VarInfo, _Abort, is_borrow_type, merge_borrows, storage_origins
+from sema.common import is_int_lit, is_none_value, kept_type, NEVER, STATIC_BORROW, OpenVar, VarInfo, _Abort, is_borrow_type, merge_borrows, storage_origins
 from sema.forms.adapt import _Again
 from sema.forms.methods import kind_of
 from sema.forms.rewrite import TEXT, has_call
@@ -437,8 +437,8 @@ class _StmtsMixin:
             typ = self.check_expr(stmt.value, scopes, expected=wanted)
         else:  # `var best = None`: a later line says of what
             typ = self._store(stmt.value, "Option[?]")
-        if stmt.mutable and not fixed and self._kept_type(typ) != typ:  # a view cannot change; a text of its own can
-            typ = self.check_expr(stmt.value, scopes, expected=self._kept_type(typ))
+        if stmt.mutable and not fixed and kept_type(typ) != typ:  # a view cannot change; a text of its own can
+            typ = self.check_expr(stmt.value, scopes, expected=kept_type(typ))
         return typ
 
     def _define_local(self, stmt, typ, scopes):
@@ -547,7 +547,7 @@ class _StmtsMixin:
         if lets:
             return self._become(stmt, self._scope(stmt, (*lets, self._new(stmt, AssignStmt, target=place, value=stmt.value))), scopes, None)
         ttype = self.check_lvalue(stmt.target, scopes)
-        val_t = self.check_expr(stmt.value, scopes, expected=ttype if "?" not in ttype or self._is_none(stmt.value, scopes) else None)
+        val_t = self.check_expr(stmt.value, scopes, expected=ttype if "?" not in ttype or is_none_value(stmt.value, scopes) else None)
         if val_t != ttype:
             self._learn(stmt.target, val_t)
             self.error(ErrorCode.E204_TYPE_MISMATCH,
@@ -802,12 +802,12 @@ class _StmtsMixin:
                    if typ in FLOAT_TYPES else None)
 
     def check_range(self, rng: RangeExpr, scopes, expected=None) -> str:
-        if self._is_int_lit(rng.start) and not self._is_numeric_lit(rng.end):
+        if is_int_lit(rng.start) and not self._is_numeric_lit(rng.end):
             end_t = self.check_expr(rng.end, scopes)
             if end_t not in INT_TYPES:
                 self._no_range(rng, rng.end, end_t)
             start_t = self.check_expr(rng.start, scopes, expected=end_t)
-        elif self._is_int_lit(rng.end) and not self._is_numeric_lit(rng.start):
+        elif is_int_lit(rng.end) and not self._is_numeric_lit(rng.start):
             start_t = self.check_expr(rng.start, scopes)
             if start_t not in INT_TYPES:
                 self._no_range(rng, rng.start, start_t)

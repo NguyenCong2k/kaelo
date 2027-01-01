@@ -14,7 +14,7 @@ from core.tree import (
 from core.diagnostics import ErrorCode
 from core.templates import known
 from core.types import is_a, list_elem, slice_elem, split_tuple_types, vec_elem
-from sema.common import NUMBER_METHODS
+from sema.common import held_type, NUMBER_METHODS
 from sema.names.library import is_map
 from sema.forms.rewrite import TEXT, is_place
 
@@ -91,7 +91,7 @@ class _MethodMixin:
         if e.name not in LIST_LOOPS or e.name.startswith("sort") or not e.args or isinstance(e.args[-1], Lit):
             return None
         elem = self.check_range(e.obj, scopes)
-        if e.name == "count" and self._holds(e.args[0], scopes) == elem:
+        if e.name == "count" and held_type(e.args[0], scopes) == elem:
             return None
         return self._list_loop(e, e.name, e.args, elem, scopes)
 
@@ -146,7 +146,7 @@ class _MethodMixin:
             made = self._std(e, "grouped" if name == "group_by" else "parted", items, call("map", *args, on=self._again(items)))
             return self._block(e, lets, made) if lets else made
         if name in LIST_LOOPS and not (name == "count" and len(args) == 1 and (
-                isinstance(args[0], Lit) or self._holds(args[0], scopes) == elem)):
+                isinstance(args[0], Lit) or held_type(args[0], scopes) == elem)):
             return self._list_loop(e, name, args, elem, scopes)
         if name == "decode" and elem == "u8" and not args:  # bytes as text, if they are UTF-8
             return call("ok", on=self._new(e, Call, name="String::from_utf8", args=(e.obj,)))

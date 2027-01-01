@@ -14,7 +14,7 @@ from core.tree import (
 from core.diagnostics import ErrorCode
 from core.flow import always_leaves, is_catch_all
 from sema.types.holes import check_hole
-from sema.common import STATIC_BORROW, is_block_expr, is_borrow_type, BINARY_OPS, VarInfo, int_range, storage_origins
+from sema.common import STATIC_BORROW, is_block_expr, is_borrow_type, BINARY_OPS, VarInfo, int_range, storage_origins, is_int_lit, held_type, is_none_value, pair_key
 from sema.owners.places import paths_conflict
 from sema.forms.adapt import UNKNOWN, common_type
 from sema.forms.closures import CLOSURE
@@ -51,10 +51,6 @@ class _Meet(Exception):
 
 class ExpressionsMixin:
     @staticmethod
-    def _is_int_lit(node) -> bool:
-        return isinstance(node, Lit) and isinstance(node.value, int) and not isinstance(node.value, bool)
-
-    @staticmethod
     def _is_float_lit(node) -> bool:
         return isinstance(node, Lit) and isinstance(node.value, float)
 
@@ -80,10 +76,10 @@ class ExpressionsMixin:
         return self._fit(tail, t, own, scopes, in_old) if own else t
 
     def _is_numeric_lit(self, node) -> bool:
-        if self._is_int_lit(node) or self._is_float_lit(node):
+        if is_int_lit(node) or self._is_float_lit(node):
             return True
         if isinstance(node, Unary) and node.op == "-":
-            return self._is_int_lit(node.operand) or self._is_float_lit(node.operand)
+            return is_int_lit(node.operand) or self._is_float_lit(node.operand)
         if isinstance(node, IfExpr) and not node.unsafe and not node.then_stmts and not node.else_stmts and node.then_expr is not None and node.else_expr is not None:
             return self._is_numeric_lit(node.then_expr) and self._is_numeric_lit(node.else_expr)
         return False
@@ -473,7 +469,7 @@ class ExpressionsMixin:
         return check(self, e, scopes, expected, in_old)
 
     def _check_name(self, e, scopes, expected, in_old) -> str:
-        if expected and is_fn_ptr_type(expected) and self._holds(e, scopes) == CLOSURE:
+        if expected and is_fn_ptr_type(expected) and held_type(e, scopes) == CLOSURE:
             closure = self._closure_of(e, scopes, len(parse_fn_ptr_type(expected)[0]))
             return self._replace(e, closure, scopes, in_old, expected)
         given = scopes.lookup(e.name) if self.now.contract == "ensure" and not in_old else None
@@ -735,7 +731,7 @@ class ExpressionsMixin:
         if e.op not in ("==", "!=", "<", "<=", ">", ">="):
             self.error(ErrorCode.E206_BAD_OPERAND, f"unknown comparison '{e.op}'", e)
         for pointer, other in (e.left, e.right), (e.right, e.left):
-            if self._is_none(other, scopes) and not self._is_none(pointer, scopes) and is_ptr(self.check_expr(pointer, scopes, in_old=in_old)):
+            if is_none_value(other, scopes) and not is_none_value(pointer, scopes) and is_ptr(self.check_expr(pointer, scopes, in_old=in_old)):
                 test = self._new(e, MethodCall, obj=pointer, name="is_null", args=())
                 return self._replace(e, test if e.op == "==" else self._new(e, Unary, op="not", operand=test), scopes, in_old)
         lt, rt = self._compared(e.left, e.right, scopes, in_old)
@@ -1060,7 +1056,7 @@ class ExpressionsMixin:
             self._on_unknown(self._new(e, MethodCall, obj=e.obj, name="get", args=()), obj_t, scopes)
         if is_map(obj_t):
             key, value = args_of(obj_t)
-            paired = self._pair_key(obj_t)
+            paired = pair_key(obj_t)
             if paired:
                 key = "String"
                 if self.check_expr(e.index, scopes, expected=paired) == paired:

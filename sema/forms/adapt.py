@@ -22,7 +22,7 @@ from core.types import args_of, element, is_a, is_ptr, list_elem, made, own_elem
 from syntax.types import shown
 from sema.names.namespace import BOX
 from sema.forms.rewrite import TEXT, has_call, is_place
-from sema.common import NEVER, int_bits, int_range, is_borrow_type, widens
+from sema.common import NEVER, int_bits, int_range, is_borrow_type, kept_type, is_none_value, is_int_lit, widens
 
 WORDS = ("i64", "isize", "usize")  # converted into each other, with a check that the value fits
 UNKNOWN = {"Vec[?]": "list", "HashMap[?,?]": "map", "HashSet[?]": "set"}  # containers without an element yet
@@ -370,7 +370,7 @@ class _AdaptMixin:
 
     def _check_index_value(self, e, scopes, in_old=False) -> str:
         """A position may be any integer: one that is negative or too large fails the bounds check."""
-        if isinstance(e, Unary) and e.op == "-" and self._is_int_lit(e.operand):
+        if isinstance(e, Unary) and e.op == "-" and is_int_lit(e.operand):
             self.error(ErrorCode.E208_INDEX_NOT_USIZE, "positions count from 0 and cannot be negative", e,
                        suggested_fix=f"count from the end with 'v[v.len - {e.operand.value}]'")
         typ = self.check_expr(e, scopes, expected="usize", in_old=in_old, exact=True)
@@ -389,7 +389,7 @@ class _AdaptMixin:
         if isinstance(e, Call) and e.name in ("__list", "__repeat"):
             return bool(e.args) and all(map(self._plain_numbers, e.args[:1] if e.name == "__repeat" else e.args))
         number = e.operand if isinstance(e, Unary) and e.op == "-" else e
-        return self._is_int_lit(number) and not number.suffix
+        return is_int_lit(number) and not number.suffix
 
     def _learn(self, e, want):
         """`e` is of the type `want`, says this place. If it is a variable of which that was not known, go back to where it matters.
@@ -649,18 +649,9 @@ class _AdaptMixin:
             stmts.append(self._new(args[0], ExprStmt, expr=call))
         return self._replace(e, self._block(e, stmts, here), scopes)
 
-    @staticmethod
-    def _kept_type(typ) -> str:
-        """The type that can be stored: text becomes a String of its own."""
-        parts = split_tuple_types(typ)
-        return "(" + ", ".join(map(_AdaptMixin._kept_type, parts)) + ")" if parts else "String" if typ == "Str" else typ
-
-    def _is_none(self, x, scopes) -> bool:
-        return isinstance(x, Var) and x.name == "None" and scopes.lookup("None") is None
-
     def _list_element(self, e, scopes) -> str:
         items = e.args[:1] if e.name == "__repeat" else e.args
-        types = [self._kept_type(self.check_expr(x, scopes)) if not self._is_none(x, scopes) else "?" for x in items]
+        types = [kept_type(self.check_expr(x, scopes)) if not is_none_value(x, scopes) else "?" for x in items]
         if not types:
             return "?"
         known = [t for x, t in zip(items, types) if t != "?" and not self._is_numeric_lit(x)] or [t for t in types if t != "?"] or types

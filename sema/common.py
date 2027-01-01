@@ -10,7 +10,7 @@ from core.config import BuildConfig
 from core.layout import INT_TYPES, PRIM_SIZES, SIGNED_INTS, in_memory
 from core.ops import MUTATING_KINDS
 from core.tree import Binary, BlockExpr, Call, Cast, IfExpr, Lit, Match, Var, operands
-from core.types import LIVE, args_of, is_a, is_shared
+from core.types import LIVE, args_of, element, is_a, is_shared, split_tuple_types
 
 NUMBER_METHODS = {  # name: (the numbers that have it, how many more numbers it takes, what it gives; None: the same type)
     **dict.fromkeys(("sqrt", "floor", "ceil", "round", "sin", "cos", "exp", "ln"), ("float", 0, None)), "pow": ("float", 1, None),
@@ -461,3 +461,28 @@ def can_clone(t, structs, enums, seen=()) -> bool:
     fields.extend(ft for _, ps in enums.get(t, ()) for ft in ps)
     fields.extend(args_of(t))
     return all(can_clone(ft, structs, enums, (*seen, t)) for ft in fields)
+
+
+def kept_type(typ: str) -> str:
+    """The type that can be stored: text becomes a String of its own."""
+    parts = split_tuple_types(typ)
+    return "(" + ", ".join(kept_type(p) for p in parts) + ")" if parts else "String" if typ == "Str" else typ
+
+
+def is_none_value(x, scopes) -> bool:
+    return isinstance(x, Var) and x.name == "None" and scopes.lookup("None") is None
+
+
+def is_int_lit(node) -> bool:
+    return isinstance(node, Lit) and isinstance(node.value, int) and not isinstance(node.value, bool)
+
+
+def held_type(e, scopes):
+    info = scopes.lookup(e.name) if isinstance(e, Var) else None
+    return info.type if info else None
+
+
+def pair_key(typ) -> str | None:
+    """The key type of a map or a set whose keys are tuples."""
+    key = element(typ, "HashSet", "HashMap") or ""
+    return key if key.startswith("(") else None
