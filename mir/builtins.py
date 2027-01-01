@@ -12,7 +12,9 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, Context
 from fractions import Fraction
 
 from core.layout import FLOAT_TYPES, INT_TYPES
+from core.types import args_of, is_a, stored_key
 from mir.aggregates import EnumValue, TypeTable
+from mir.ir import TEXT_TYPES
 from mir.collections import (
     AtomicValue, EMPTY, ArrayValue, MapValue, MirValueError, MutexValue, SetValue, SliceValue,
     TextValue, VecValue, clone_value, copy_value, norm_key, sequence_item, sequence_len,
@@ -50,6 +52,730 @@ SUPPORTED_KINDS = frozenset({
     # io
     "lib_print_str", "lib_println_str", "lib_eprintln",
 })
+
+class _SignatureError(Exception):
+    pass
+
+
+def validate_builtin(kind, types: TypeTable, has_receiver: bool, arg_types: tuple[str, ...],
+                     result_typ: str | None, meta: dict, functions=None) -> str | None:
+    """Check the operand types, arity and result of one Builtin; None when it is well typed."""
+    def bad(message):
+        raise _SignatureError(message)
+
+    def norm(t):
+        if t is None:
+            return None
+        return re.sub(r"(?<![A-Za-z0-9_])Str(?![A-Za-z0-9_])", "String", t)
+
+    arg_types = tuple(norm(t) for t in arg_types)
+    result_typ = norm(result_typ)
+
+    def rest():
+        return arg_types[1:] if has_receiver else arg_types
+
+    def recv():
+        if not has_receiver or not arg_types:
+            bad("needs a receiver")
+        return arg_types[0]
+
+    def void():
+        if result_typ is not None:
+            bad(f"must not have a result, got {result_typ!r}")
+
+    def result(expected):
+        if result_typ != expected:
+            bad(f"result has type {result_typ!r}, expected {expected!r}")
+
+    def arity(n):
+        a = rest()
+        if len(a) != n:
+            bad(f"takes {n} argument(s), got {len(a)}")
+        return a
+
+    def integer(t):
+        return t in INT_TYPES
+
+    def text(t):
+        return t in TEXT_TYPES
+
+    def seq_elem(t):
+        if text(t):
+            return "u8"
+        e = types.vec_elem(t) or types.slice_elem(t)
+        if e is not None:
+            return e
+        ap = types.array_parts(t)
+        return ap[0] if ap is not None else None
+
+    def is_seq(t):
+        return text(t) or seq_elem(t) is not None
+
+    def option_arg(t, expected=None):
+        if not t or not is_a(t, "Option"):
+            return None
+        parts = args_of(t)
+        if len(parts) != 1:
+            return None
+        if expected is not None and parts[0] != expected:
+            return None
+        return parts[0]
+
+    def result_option(expected=None):
+        if option_arg(result_typ, expected) is None:
+            bad(f"result must be Option[{expected or '...'}], got {result_typ!r}")
+
+    def result_enum(name, payload_count=None):
+        if not result_typ or not is_a(result_typ, name):
+            bad(f"result must be {name}[...], got {result_typ!r}")
+        parts = args_of(result_typ)
+        if payload_count is not None and len(parts) != payload_count:
+            bad(f"result must be {name} with {payload_count} type argument(s)")
+
+    def remote_receiver():
+        if has_receiver:
+            bad("must not have a receiver")
+
+    try:
+        if kind in ("__len", "lib_len"):
+            r = recv()
+            if not (is_seq(r) or types.map_parts(r) is not None or types.set_elem(r) is not None):
+                bad(f"receiver has no length: {r}")
+            arity(0)
+            result("usize")
+        elif kind == "__getitem":
+            r = recv()
+            (idx,) = arity(1)
+            mp = types.map_parts(r)
+            if mp is not None:
+                if idx != stored_key(mp[0]):
+                    bad(f"index has type {idx}, expected key {stored_key(mp[0])}")
+                result(mp[1])
+            elif is_seq(r):
+                if not integer(idx):
+                    bad(f"index has type {idx}, expected an integer")
+                if text(r):
+                    if result_typ not in INT_TYPES:
+                        bad(f"text byte index has type {result_typ}, expected u8")
+                else:
+                    result(seq_elem(r))
+            else:
+                bad(f"receiver is not indexable: {r}")
+        elif kind == "map_slot":
+            r = recv()
+            (key,) = arity(1)
+            mp = types.map_parts(r)
+            if mp is None:
+                bad(f"receiver is not a map: {r}")
+            if key != stored_key(mp[0]):
+                bad(f"key has type {key}, expected {stored_key(mp[0])}")
+            result(mp[1])
+        elif kind == "__setitem":
+            r = recv()
+            idx, value = arity(2)
+            mp = types.map_parts(r)
+            if mp is not None:
+                if idx != stored_key(mp[0]) or value != mp[1]:
+                    bad(f"map assignment needs ({stored_key(mp[0])}, {mp[1]}), got ({idx}, {value})")
+            elif is_seq(r) and not text(r):
+                if not integer(idx) or value != seq_elem(r):
+                    bad(f"sequence assignment needs (integer, {seq_elem(r)}), got ({idx}, {value})")
+            else:
+                bad(f"receiver is not assignable by index: {r}")
+            if result_typ is not None and result_typ != r:
+                bad(f"result has type {result_typ!r}, expected {r!r} or void")
+        elif kind == "__iter_item":
+            r = recv()
+            (idx,) = arity(1)
+            if not integer(idx):
+                bad(f"index has type {idx}, expected an integer")
+            mp = types.map_parts(r)
+            se = types.set_elem(r)
+            if mp is not None:
+                result(stored_key(mp[0]))
+            elif se is not None:
+                result(se)
+            elif is_seq(r):
+                if text(r):
+                    if result_typ not in INT_TYPES:
+                        bad(f"text iteration has type {result_typ}, expected u8")
+                else:
+                    result(seq_elem(r))
+            else:
+                bad(f"receiver is not iterable: {r}")
+        elif kind == "__clone":
+            r = recv()
+            arity(0)
+            result(r)
+        elif kind == "__const_seq":
+            remote_receiver()
+            elements = rest()
+            ck = None
+            elem = None
+            if types.vec_elem(result_typ or "") is not None:
+                ck, elem = "vec", types.vec_elem(result_typ)
+            elif types.slice_elem(result_typ or "") is not None:
+                ck, elem = "slice", types.slice_elem(result_typ)
+            elif (ap := types.array_parts(result_typ or "")) is not None:
+                ck, (elem, count) = "array", ap
+                if len(elements) != count:
+                    bad(f"array constant takes {count} items, got {len(elements)}")
+            if ck is None:
+                bad(f"result is not a sequence: {result_typ}")
+            for i, t in enumerate(elements):
+                if t != elem:
+                    bad(f"item {i} has type {t}, expected {elem}")
+        elif kind == "lib_box":
+            remote_receiver()
+            (value,) = arity(1)
+            elem = types.vec_elem(result_typ or "")
+            if elem is None or elem != value:
+                bad(f"box of {value} must produce Vec[{value}], got {result_typ}")
+        elif kind == "vec_new":
+            remote_receiver()
+            elem = types.vec_elem(result_typ or "")
+            if elem is None:
+                bad(f"result is not a Vec: {result_typ}")
+            cap = bool(meta.get("has_capacity"))
+            a = rest()
+            if cap:
+                if len(a) != 1 or not integer(a[0]):
+                    bad(f"capacity form takes one integer, got {a}")
+            elif a:
+                bad(f"takes no arguments, got {a}")
+        elif kind == "vec_push":
+            r = recv()
+            elem = types.vec_elem(r)
+            if elem is None:
+                bad(f"receiver is not a Vec: {r}")
+            (value,) = arity(1)
+            if value != elem:
+                bad(f"pushed value has type {value}, expected {elem}")
+            void()
+        elif kind == "vec_pop":
+            r = recv()
+            elem = types.vec_elem(r)
+            if elem is None:
+                bad(f"receiver is not a Vec: {r}")
+            arity(0)
+            result(elem)
+        elif kind == "vec_try_pop":
+            r = recv()
+            elem = types.vec_elem(r)
+            if elem is None:
+                bad(f"receiver is not a Vec: {r}")
+            arity(0)
+            result_option(elem)
+        elif kind == "vec_clear":
+            r = recv()
+            if types.vec_elem(r) is None:
+                bad(f"receiver is not a Vec: {r}")
+            arity(0)
+            void()
+        elif kind == "vec_reserve":
+            r = recv()
+            if types.vec_elem(r) is None:
+                bad(f"receiver is not a Vec: {r}")
+            (cap,) = arity(1)
+            if not integer(cap):
+                bad(f"capacity has type {cap}, expected usize")
+            void()
+        elif kind == "vec_capacity":
+            r = recv()
+            if types.vec_elem(r) is None:
+                bad(f"receiver is not a Vec: {r}")
+            arity(0)
+            result("usize")
+        elif kind == "vec_resize":
+            r = recv()
+            elem = types.vec_elem(r)
+            if elem is None:
+                bad(f"receiver is not a Vec: {r}")
+            n, value = arity(2)
+            if not integer(n) or value != elem:
+                bad(f"resize needs (integer, {elem}), got ({n}, {value})")
+            void()
+        elif kind == "vec_truncate":
+            r = recv()
+            if types.vec_elem(r) is None:
+                bad(f"receiver is not a Vec: {r}")
+            (n,) = arity(1)
+            if not integer(n):
+                bad(f"length has type {n}, expected usize")
+            void()
+        elif kind == "vec_swap":
+            r = recv()
+            if types.vec_elem(r) is None and types.array_parts(r) is None:
+                bad(f"receiver is not a Vec or Array: {r}")
+            i, j = arity(2)
+            if not integer(i) or not integer(j):
+                bad(f"indices must be integers, got ({i}, {j})")
+            void()
+        elif kind == "vec_swap_remove":
+            r = recv()
+            elem = types.vec_elem(r)
+            if elem is None:
+                bad(f"receiver is not a Vec: {r}")
+            (i,) = arity(1)
+            if not integer(i):
+                bad(f"index has type {i}, expected integer")
+            result(elem)
+        elif kind in ("vec_reverse", "vec_sort"):
+            r = recv()
+            if types.vec_elem(r) is None and types.array_parts(r) is None:
+                bad(f"receiver is not a Vec or Array: {r}")
+            arity(0)
+            void()
+        elif kind == "vec_extend_from_slice":
+            r = recv()
+            elem = types.vec_elem(r)
+            if elem is None:
+                bad(f"receiver is not a Vec: {r}")
+            (src,) = arity(1)
+            se = seq_elem(src)
+            if se is None or se != elem:
+                bad(f"source must be a slice/sequence of {elem}, got {src}")
+            void()
+        elif kind in ("vec_clone", "deep_clone"):
+            r = recv()
+            elem = types.vec_elem(result_typ or "")
+            if elem is None or (types.vec_elem(r) is not None and types.vec_elem(r) != elem):
+                bad(f"clone of {r} cannot produce {result_typ}")
+            arity(0)
+        elif kind == "lib_sort_by":
+            r = recv()
+            if seq_elem(r) is None:
+                bad(f"receiver is not a sequence: {r}")
+            natural = meta.get("natural")
+            if natural:
+                if natural not in ("up", "down"):
+                    bad(f"natural sort direction {natural!r} is invalid")
+                arity(0)
+            else:
+                closure = meta.get("closure")
+                if not isinstance(closure, str) or not closure:
+                    bad("sort_by closure is missing")
+                if functions is not None:
+                    target = functions.get(closure)
+                    if target is None:
+                        bad(f"sort_by names unknown closure function {closure!r}")
+                    tloc = target.local_map()
+                    params = [norm(tloc[pid].typ) for pid in target.params]
+                    se = seq_elem(r)
+                    if len(params) < 2 or params[0] != se or params[1] != se:
+                        bad(f"sort_by closure must compare two {se} values, got {params[:2]}")
+                    if target.return_type not in INT_TYPES:
+                        bad(f"sort_by closure must return an integer, got {target.return_type}")
+                    if len(params) - 2 != len(rest()):
+                        bad(f"sort_by closure takes {len(params) - 2} capture(s), got {len(rest())}")
+                    for i, (pt, at) in enumerate(zip(params[2:], rest())):
+                        if pt != at:
+                            bad(f"sort_by capture {i} has type {at}, expected {pt}")
+            void()
+        elif kind == "array_of":
+            remote_receiver()
+            ap = types.array_parts(result_typ or "")
+            if ap is None:
+                bad(f"result is not an Array: {result_typ}")
+            elem, count = ap
+            a = rest()
+            if len(a) != count:
+                bad(f"array literal takes {count} items, got {len(a)}")
+            for i, t in enumerate(a):
+                if t != elem:
+                    bad(f"item {i} has type {t}, expected {elem}")
+        elif kind == "array_fill":
+            remote_receiver()
+            ap = types.array_parts(result_typ or "")
+            if ap is None:
+                bad(f"result is not an Array: {result_typ}")
+            elem, count = ap
+            a = rest()
+            if len(a) not in (1, 2):
+                bad(f"takes 1 or 2 arguments, got {len(a)}")
+            if a[0] != elem:
+                bad(f"fill value has type {a[0]}, expected {elem}")
+            if len(a) == 2 and not integer(a[1]):
+                bad(f"count has type {a[1]}, expected integer")
+        elif kind == "slice_view":
+            r = recv()
+            se = seq_elem(r)
+            if se is None:
+                bad(f"receiver is not a sequence: {r}")
+            full = bool(meta.get("full"))
+            a = rest()
+            if full:
+                if a:
+                    bad(f"full slice takes no bounds, got {a}")
+            else:
+                if len(a) != 2 or not all(integer(t) for t in a):
+                    bad(f"bounded slice needs two integer bounds, got {a}")
+            if types.slice_elem(result_typ or "") != se:
+                bad(f"slice result must be Slice[{se}], got {result_typ}")
+            elem_meta = meta.get("elem")
+            if elem_meta is not None and elem_meta != se:
+                bad(f"slice metadata element {elem_meta} differs from {se}")
+        elif kind in ("slice_first", "slice_last"):
+            r = recv()
+            se = seq_elem(r)
+            if se is None:
+                bad(f"receiver is not a sequence: {r}")
+            arity(0)
+            result_option(se)
+        elif kind == "slice_fill":
+            r = recv()
+            se = seq_elem(r)
+            if se is None:
+                bad(f"receiver is not a sequence: {r}")
+            (value,) = arity(1)
+            if value != se:
+                bad(f"fill value has type {value}, expected {se}")
+            void()
+        elif kind == "slice_swap":
+            r = recv()
+            if seq_elem(r) is None:
+                bad(f"receiver is not a sequence: {r}")
+            i, j = arity(2)
+            if not integer(i) or not integer(j):
+                bad(f"indices must be integers, got ({i}, {j})")
+            void()
+        elif kind == "slice_copy_from_slice":
+            r = recv()
+            se = seq_elem(r)
+            if se is None:
+                bad(f"receiver is not a sequence: {r}")
+            (src,) = arity(1)
+            if seq_elem(src) != se:
+                bad(f"source must hold {se}, got {src}")
+            void()
+        elif kind == "lib_map_new":
+            remote_receiver()
+            if types.map_parts(result_typ or "") is None:
+                bad(f"result is not a Map: {result_typ}")
+            a = rest()
+            if len(a) > 1 or (a and not integer(a[0])):
+                bad(f"takes at most one integer capacity, got {a}")
+        elif kind == "lib_map_clear":
+            r = recv()
+            if types.map_parts(r) is None:
+                bad(f"receiver is not a Map: {r}")
+            arity(0)
+            void()
+        elif kind == "lib_insert":
+            r = recv()
+            mp = types.map_parts(r)
+            if mp is None:
+                bad(f"receiver is not a Map: {r}")
+            k, v = arity(2)
+            if k != stored_key(mp[0]) or v != mp[1]:
+                bad(f"insert needs ({stored_key(mp[0])}, {mp[1]}), got ({k}, {v})")
+            void()
+        elif kind in ("lib_get", "lib_look"):
+            r = recv()
+            mp = types.map_parts(r)
+            if mp is None:
+                bad(f"receiver is not a Map: {r}")
+            (k,) = arity(1)
+            if k != stored_key(mp[0]):
+                bad(f"key has type {k}, expected {stored_key(mp[0])}")
+            result_option(mp[1])
+        elif kind == "lib_contains":
+            r = recv()
+            mp = types.map_parts(r)
+            se = types.set_elem(r)
+            (key,) = arity(1)
+            if mp is not None:
+                if key != stored_key(mp[0]):
+                    bad(f"key has type {key}, expected {stored_key(mp[0])}")
+            elif se is not None:
+                if key != stored_key(se):
+                    bad(f"key has type {key}, expected {stored_key(se)}")
+            else:
+                bad(f"receiver is not a Map or Set: {r}")
+            result("bool")
+        elif kind == "lib_remove":
+            r = recv()
+            mp = types.map_parts(r)
+            if mp is None:
+                bad(f"receiver is not a Map: {r}")
+            (key,) = arity(1)
+            if key != stored_key(mp[0]):
+                bad(f"key has type {key}, expected {stored_key(mp[0])}")
+            result("bool")
+        elif kind == "lib_map_keys":
+            r = recv()
+            mp = types.map_parts(r)
+            if mp is None:
+                bad(f"receiver is not a Map: {r}")
+            arity(0)
+            if types.vec_elem(result_typ or "") != stored_key(mp[0]):
+                bad(f"result must be Vec[{stored_key(mp[0])}], got {result_typ}")
+        elif kind == "lib_set_new":
+            remote_receiver()
+            if types.set_elem(result_typ or "") is None:
+                bad(f"result is not a Set: {result_typ}")
+            arity(0)
+        elif kind == "lib_set_insert":
+            r = recv()
+            se = types.set_elem(r)
+            if se is None:
+                bad(f"receiver is not a Set: {r}")
+            (key,) = arity(1)
+            if key != stored_key(se):
+                bad(f"key has type {key}, expected {stored_key(se)}")
+            result("bool")
+        elif kind == "lib_set_remove":
+            r = recv()
+            se = types.set_elem(r)
+            if se is None:
+                bad(f"receiver is not a Set: {r}")
+            (key,) = arity(1)
+            if key != stored_key(se):
+                bad(f"key has type {key}, expected {stored_key(se)}")
+            result("bool")
+        elif kind in ("lib_set_clear",):
+            r = recv()
+            if types.set_elem(r) is None:
+                bad(f"receiver is not a Set: {r}")
+            arity(0)
+            void()
+        elif kind == "lib_set_keys":
+            r = recv()
+            se = types.set_elem(r)
+            if se is None:
+                bad(f"receiver is not a Set: {r}")
+            arity(0)
+            if types.vec_elem(result_typ or "") != stored_key(se):
+                bad(f"result must be Vec[{stored_key(se)}], got {result_typ}")
+        elif kind == "lib_set_contains":
+            r = recv()
+            se = types.set_elem(r)
+            if se is None:
+                bad(f"receiver is not a Set: {r}")
+            (key,) = arity(1)
+            if key != stored_key(se):
+                bad(f"key has type {key}, expected {stored_key(se)}")
+            result("bool")
+        elif kind in ("lib_mutex_new",):
+            remote_receiver()
+            (value,) = arity(1)
+            if types.mutex_inner(result_typ or "") != value:
+                bad(f"result must be Mutex[{value}], got {result_typ}")
+        elif kind == "mutex_get":
+            r = recv()
+            inner = types.mutex_inner(r)
+            if inner is None:
+                bad(f"receiver is not a Mutex: {r}")
+            arity(0)
+            result(inner)
+        elif kind == "mutex_set":
+            r = recv()
+            inner = types.mutex_inner(r)
+            if inner is None:
+                bad(f"receiver is not a Mutex: {r}")
+            (value,) = arity(1)
+            if value != inner:
+                bad(f"value has type {value}, expected {inner}")
+            void()
+        elif kind == "lib_into_inner":
+            r = recv()
+            inner = types.mutex_inner(r)
+            if inner is None:
+                bad(f"receiver is not a Mutex: {r}")
+            arity(0)
+            result(inner)
+        elif kind == "lib_atomic_new":
+            remote_receiver()
+            (value,) = arity(1)
+            want = {"AtomicI64": "i64", "AtomicBool": "bool"}.get(result_typ or "")
+            if want is None or value != want:
+                bad(f"atomic new needs a matching AtomicI64/AtomicBool, got {result_typ} from {value}")
+        elif kind in ("lib_atomic_load", "lib_atomic_store", "lib_atomic_swap", "lib_atomic_cmp",
+                      "lib_atomic_add", "lib_atomic_sub", "lib_atomic_min", "lib_atomic_max"):
+            r = recv()
+            inner = {"AtomicI64": "i64", "AtomicBool": "bool"}.get(r)
+            if inner is None:
+                bad(f"receiver is not an atomic: {r}")
+            op = kind[len("lib_atomic_"):]
+            a = rest()
+            if op == "load":
+                if a:
+                    bad(f"load takes no arguments, got {a}")
+                result(inner)
+            elif op in ("store", "swap"):
+                if len(a) != 1 or a[0] != inner:
+                    bad(f"{op} takes one {inner}, got {a}")
+                if op == "store":
+                    void()
+                else:
+                    result(inner)
+            elif op == "cmp":
+                if len(a) != 2 or a[0] != inner or a[1] != inner:
+                    bad(f"compare_exchange takes two {inner}, got {a}")
+                result("bool")
+            else:
+                if r != "AtomicI64" or len(a) != 1 or a[0] != "i64":
+                    bad(f"{op} takes one i64 on AtomicI64, got {r} with {a}")
+                result("i64")
+        elif kind in ("lib_new", "lib_from_str"):
+            remote_receiver()
+            a = rest()
+            if kind == "lib_new":
+                if a:
+                    bad(f"lib_new takes no arguments, got {a}")
+            else:
+                if len(a) != 1 or not text(a[0]):
+                    bad(f"from_str takes one text, got {a}")
+            if not text(result_typ or ""):
+                bad(f"result must be text, got {result_typ}")
+        elif kind in ("lib_str_clone", "lib_as_str"):
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            arity(0)
+            if not text(result_typ or ""):
+                bad(f"result must be text, got {result_typ}")
+        elif kind == "lib_as_bytes":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            arity(0)
+            if types.slice_elem(result_typ or "") != "u8":
+                bad(f"result must be Slice[u8], got {result_typ}")
+        elif kind == "lib_push_str":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (part,) = arity(1)
+            if not text(part):
+                bad(f"argument must be text, got {part}")
+            void()
+        elif kind in ("lib_push_i64", "lib_push_u64", "lib_push_f64", "lib_push_f32"):
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            want = {"lib_push_i64": "i64", "lib_push_u64": "u64",
+                    "lib_push_f64": "f64", "lib_push_f32": "f32"}[kind]
+            (value,) = arity(1)
+            if value != want:
+                bad(f"argument has type {value}, expected {want}")
+            void()
+        elif kind in ("lib_push_byte", "lib_push_word"):
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (value,) = arity(1)
+            if not integer(value):
+                bad(f"argument has type {value}, expected an integer")
+            void()
+        elif kind == "lib_word_at":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (index,) = arity(1)
+            if not integer(index):
+                bad(f"index has type {index}, expected integer")
+            if result_typ not in INT_TYPES:
+                bad(f"result has type {result_typ}, expected an integer")
+        elif kind in ("lib_str_contains", "lib_str_starts_with", "lib_str_ends_with"):
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (part,) = arity(1)
+            if not text(part):
+                bad(f"argument must be text, got {part}")
+            result("bool")
+        elif kind in ("lib_str_find", "lib_str_find_last"):
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (part,) = arity(1)
+            if not text(part):
+                bad(f"argument must be text, got {part}")
+            if option_arg(result_typ) not in INT_TYPES:
+                bad(f"result must be Option[usize], got {result_typ}")
+        elif kind == "lib_cmp":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (other,) = arity(1)
+            if not text(other):
+                bad(f"argument must be text, got {other}")
+            if result_typ not in INT_TYPES:
+                bad(f"result has type {result_typ}, expected an integer")
+        elif kind == "lib_eq":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (other,) = arity(1)
+            if not text(other):
+                bad(f"argument must be text, got {other}")
+            result("bool")
+        elif kind == "lib_trim":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            arity(0)
+            if not text(result_typ or ""):
+                bad(f"result must be text, got {result_typ}")
+        elif kind == "lib_cut":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            lo, hi = arity(2)
+            if not integer(lo) or not integer(hi):
+                bad(f"bounds must be integers, got ({lo}, {hi})")
+            if not text(result_typ or ""):
+                bad(f"result must be text, got {result_typ}")
+        elif kind == "lib_split":
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            (sep,) = arity(1)
+            if not text(sep):
+                bad(f"separator must be text, got {sep}")
+            if not text(types.vec_elem(result_typ or "") or ""):
+                bad(f"result must be Vec of text, got {result_typ}")
+        elif kind == "lib_utf8":
+            remote_receiver()
+            (data,) = arity(1)
+            se = seq_elem(data)
+            if se != "u8":
+                bad(f"argument must be a sequence of u8, got {data}")
+            result_enum("Result", 2)
+        elif kind == "lib_text_fixed":
+            remote_receiver()
+            value, digits = arity(2)
+            if value not in FLOAT_TYPES | INT_TYPES or not integer(digits):
+                bad(f"takes (number, integer), got ({value}, {digits})")
+            if not text(result_typ or ""):
+                bad(f"result must be text, got {result_typ}")
+        elif kind in ("lib_text_i64", "lib_text_u64", "lib_text_f64", "lib_text_f32"):
+            remote_receiver()
+            want = kind[len("lib_text_"):]
+            (value,) = arity(1)
+            if value != want:
+                bad(f"argument has type {value}, expected {want}")
+            if not text(result_typ or ""):
+                bad(f"result must be text, got {result_typ}")
+        elif kind in ("lib_str_parse_i64", "lib_str_parse_f64"):
+            r = recv()
+            if not text(r):
+                bad(f"receiver is not text: {r}")
+            arity(0)
+            result_enum("Result", 2)
+        elif kind in ("lib_print_str", "lib_println_str", "lib_eprintln"):
+            remote_receiver()
+            (value,) = arity(1)
+            if not text(value):
+                bad(f"argument must be text, got {value}")
+            void()
+        else:
+            bad(f"unknown builtin kind {kind!r}")
+    except _SignatureError as wrong:
+        return str(wrong)
+    return None
+
 
 # Builtins that can destroy elements through their receiver (lowering uses this to pull drop
 # functions into the MIR program).
@@ -691,18 +1417,26 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         targs(0)
         if not isinstance(recv, MutexValue):
             raise MirValueError("mutex_get receiver")
+        if recv.locked:
+            raise MirValueError("this thread holds this Mutex already")
         if recv.value is EMPTY:
             raise MirValueError("mutex value was already taken")
+        recv.locked = True
         return recv.value
     if kind == "mutex_set":
         if len(rest) != 1 or not isinstance(recv, MutexValue):
             raise MirValueError("mutex_set receiver or arity")
+        if not recv.locked:
+            raise MirValueError("mutex was not locked")
         recv.value = rest[0]
+        recv.locked = False
         return None
     if kind == "lib_into_inner":
         targs(0)
         if not isinstance(recv, MutexValue):
             raise MirValueError("into_inner receiver")
+        if recv.locked:
+            raise MirValueError("this thread holds this Mutex already")
         if recv.value is EMPTY:
             raise MirValueError("mutex value was already taken")
         value, recv.value = recv.value, EMPTY

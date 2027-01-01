@@ -5,9 +5,11 @@ floating-point arithmetic and casts, scalar match, inclusive and labelled loops,
 shift traps, bitwise/comparison/unary operators, explicit narrowing casts, boolean
 short-circuiting, control flow and compound assignments, plus Stage-2 structs/enums/tuples,
 Option/Result, text basics, ownership drops, and Stage-3 vectors/arrays/slices/maps/sets, text
-methods, closures, function pointers and user methods, plus Stage-4 parallel loops/scopes,
-Mutex/lock, atomics, slice quantifiers, inout places and old() snapshots.  Every success case is
-run through all four backends and every trap case must stop in AST, MIR and both native builds.
+methods, closures, function pointers and user methods, Stage-4 parallel loops/scopes,
+Mutex/lock, atomics, slice quantifiers, inout places and old() snapshots, and Stage-5 consistency
+regressions (f32 constants, fixed-array places, mutable closure captures, nested locks).  Every
+success case is run through all four backends and every trap case must stop in AST, MIR and both
+native builds.
 """
 from __future__ import annotations
 
@@ -344,6 +346,59 @@ def make_table() -> _Table:
     table.defs.append("struct S4Outer { c: S4Inner }")
     table.add("s4_nested_method", "x: int", "int",
               "var o = S4Outer { c: S4Inner { n: x } }\n o.c.inc()\n o.c.n", (3,))
+    # Stage-5 consistency regressions: f32 constants/literals, fixed-array places, mutable
+    # closure captures, nested locks and fixed-array contracts.
+    table.defs.append("const S5_X: f32 = 16777216.0")
+    table.defs.append("const S5_Y: f32 = 16777217.0")
+    table.defs.append("const S5_SAME: bool = S5_X == S5_Y")
+    table.defs.append("const S5_EXPR: f32 = (16777216.0 + 1.0) - 16777216.0")
+    table.add("s5_f32_consts", "x: int", "int",
+              "let a: f32 = 16777216.0\n let b: f32 = 16777217.0\n let d: f32 = 1.0\n"
+              " let e = (a + d) - a\n"
+              " (if S5_SAME and a == b { 1 } else { 0 }) * 100 + S5_EXPR as int * 10"
+              " + e as int + x", (5,))
+    table.add("s5_split_fixed", "x: int", "int",
+              "var a: [int; 4] = [1, 2, 3, 4]\n let (l, r) = split_at(mut a, 2)\n"
+              " l[0] = x\n r[0] = x + 1\n a[0] * 10 + a[2]", (9,))
+    table.defs.append("struct S5H { arr: [int; 3] }")
+    table.add("s5_sort_field", "x: int", "int",
+              "var h = S5H { arr: [3, 1, 2] }\n h.arr.sort()\n h.arr[0] + x", (1,))
+    table.add("s5_slice_field", "x: int", "int",
+              "var h = S5H { arr: [3, 1, 2] }\n let s = h.arr.as_mut_slice()\n"
+              " s[0] = x\n h.arr[0]", (9,))
+    table.add("s5_sort_tuple", "x: int", "int",
+              "var t: ([int; 3], int) = ([3, 1, 2], 0)\n t.0.sort()\n t.0[0] + x", (1,))
+    table.add("s5_sort_direct", "x: int", "int",
+              "var a: [int; 3] = [3, 1, 2]\n a.sort_by(|p, q| p - q)\n a[0] + x", (1,))
+    table.defs.append("struct S5S { x: int }")
+    table.add("s5_closure_struct", "x: int", "int",
+              "var h = S5S { x: x }\n var v = [3, 1, 2]\n"
+              " v.sort_by(|p, q| { h.x += 1\n p - q })\n"
+              " h.x * 100 + v[0] * 10 + v[2]", (1,))
+    table.defs.append("struct S5C { n: int, v: [int]\n mut fn inc() { self.n += 1\n"
+                      " self.v.push(1) } }")
+    table.add("s5_closure_field", "x: int", "int",
+              "var h = S5C { n: x, v: [] }\n var v = [3, 1, 2]\n"
+              " v.sort_by(|p, q| { h.inc()\n p - q })\n"
+              " h.n * 1000 + h.v.len as int * 100 + v[0] * 10 + v[2]", (1,))
+    table.add("s5_closure_fixed_array", "x: int", "int",
+              "var cap: [int; 3] = [0; 3]\n var v = [3, 1, 2]\n"
+              " v.sort_by(|p, q| { cap[0] += 1\n cap[2] = cap[0]\n p - q })\n"
+              " cap[0] * 100 + cap[2] * 10 + v[0] + x", (1,))
+    table.add("s5_closure_owned_reassign", "x: int", "int",
+              "var w = [1, 2]\n var v = [3, 1, 2]\n"
+              " v.sort_by(|p, q| { w = [p, q]\n p - q })\n"
+              " w[0] * 1000 + w[1] * 100 + v[0] * 10 + v[2] + x", (1,))
+    table.defs.append("fn s5_put(mut v: [int; 4])\n ensure v[0] == old(v[0]) + 1"
+                      " and v.len == old(v.len)\n{ let (l, r) = split_at(mut v, 2)\n"
+                      " l[0] += 1\n let _z = r.len }")
+    table.add("s5_ensure_fixed", "x: int", "int",
+              "var a: [int; 4] = [1, 2, 3, 4]\n s5_put(mut a)\n a[0] * 10 + a[1] + x", (3,))
+    table.defs.append("struct S5M { m: Mutex[int]\n mut fn outer() -> int {"
+                      " lock q = self.m { return self.inner() } }\n"
+                      " fn inner() -> int { lock q = self.m { return 1 } } }")
+    table.add("s5_mutex_twice", "x: int", "int",
+              "var a = S5M { m: Mutex.new(x) }\n a.outer()", (1,), trap=True)
     return table
 
 

@@ -135,10 +135,11 @@ class SetValue:
 
 class MutexValue:
     """A shared cell: `lock` reads and writes `value`; `into_inner` empties it."""
-    __slots__ = ("value",)
+    __slots__ = ("value", "locked")
 
     def __init__(self, value):
         self.value = value
+        self.locked = False
 
 
 EMPTY = object()

@@ -65,6 +65,13 @@ class Copy:
 
 
 @dataclass(frozen=True)
+class Alias:
+    """Share `source`'s storage with `dest` without value copying (for mutation through places)."""
+    dest: int
+    source: int
+
+
+@dataclass(frozen=True)
 class Binary:
     dest: int
     op: str
@@ -252,7 +259,7 @@ class Invoke:
 
 
 Instruction = (
-    Const | Copy | Binary | Unary | Compare | Cast | Call | Intrinsic | Move | Drop | Forget |
+    Const | Copy | Alias | Binary | Unary | Compare | Cast | Call | Intrinsic | Move | Drop | Forget |
     MakeStruct | MakeEnum | MakeTuple | GetField | GetTuple | EnumTest | GetVariantField |
     ReleaseVariant | TextLength | TextEqual | TextConvert | Builtin | FnRef | Invoke
 )

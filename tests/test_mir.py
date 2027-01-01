@@ -1642,10 +1642,153 @@ fn map_counts2() -> int { let v = [3, 1, 2, 1, 3]
             with self.subTest(name=name, args=args):
                 self.assert_same(typed, program, name, args)
 
+    def test_core_semantics_regressions(self):
+        source = """
+const F32_X: f32 = 16777216.0
+const F32_Y: f32 = 16777217.0
+const F32_SAME: bool = F32_X == F32_Y
+const F32_EXPR: f32 = (16777216.0 + 1.0) - 16777216.0
+struct RegC2 { n: int, v: [int]
+  mut fn inc() { self.n += 1
+    self.v.push(1) } }
+struct RegHolder { arr: [int; 3], c: RegC2, s: RegS }
+struct RegS { x: int }
+struct RegM { m: Mutex[int]
+  mut fn outer() -> int { lock q = self.m { return self.inner() } }
+  fn inner() -> int { lock q = self.m { return 1 } } }
+struct RegBC { v: [int], n: int }
+fn f32_consts() -> int {
+  let a: f32 = 16777216.0
+  let b: f32 = 16777217.0
+  let d: f32 = 1.0
+  let e = (a + d) - a
+  (if F32_SAME and a == b { 1 } else { 0 }) * 100 + F32_EXPR as int * 10 + e as int
+}
+fn split_fixed() -> int {
+  var a: [int; 4] = [1, 2, 3, 4]
+  let (l, r) = split_at(mut a, 2)
+  l[0] = 9
+  r[0] = 8
+  a[0] * 10 + a[2]
+}
+fn sort_field() -> int {
+  var h = RegHolder { arr: [3, 1, 2], c: RegC2 { n: 1, v: [] }, s: RegS { x: 1 } }
+  h.arr.sort()
+  h.arr[0]
+}
+fn slice_field() -> int {
+  var h = RegHolder { arr: [3, 1, 2], c: RegC2 { n: 1, v: [] }, s: RegS { x: 1 } }
+  let s = h.arr.as_mut_slice()
+  s[0] = 9
+  h.arr[0]
+}
+fn sort_tuple() -> int {
+  var t: ([int; 3], int) = ([3, 1, 2], 0)
+  t.0.sort()
+  t.0[0]
+}
+fn sort_direct() -> int {
+  var a: [int; 3] = [3, 1, 2]
+  a.sort_by(|p, q| p - q)
+  a[0]
+}
+fn closure_struct() -> int {
+  var h = RegS { x: 1 }
+  var v = [3, 1, 2]
+  v.sort_by(|p, q| { h.x += 1
+    p - q })
+  h.x * 1000 + v[0] * 100 + v[1] * 10 + v[2]
+}
+fn closure_field() -> int {
+  var h = RegHolder { arr: [3, 1, 2], c: RegC2 { n: 1, v: [] }, s: RegS { x: 1 } }
+  var v = [3, 1, 2]
+  v.sort_by(|p, q| { h.c.inc()
+    p - q })
+  h.c.n * 10000 + h.c.v.len as int * 1000 + v[0] * 100 + v[1] * 10 + v[2]
+}
+fn closure_nested() -> int {
+  var h = RegHolder { arr: [3, 1, 2], c: RegC2 { n: 1, v: [] }, s: RegS { x: 1 } }
+  var v = [3, 1, 2]
+  v.sort_by(|p, q| { h.arr.swap(0, 1)
+    p - q })
+  h.arr[0] * 100 + h.arr[1] * 10 + h.arr[2] + v[0]
+}
+fn closure_owned_vec() -> int {
+  var b = RegBC { v: [1], n: 0 }
+  var arr = [3, 1, 2]
+  arr.sort_by(|p, q| { b.n += 1
+    b.v.push(2)
+    p - q })
+  b.n * 1000 + b.v.len as int * 100 + arr[0] * 10 + arr[2]
+}
+fn closure_string() -> int {
+  var txt = "a"
+  var arr = [3, 1, 2]
+  arr.sort_by(|p, q| { txt.push_str("b")
+    p - q })
+  txt.len as int * 100 + arr[0] * 10 + arr[2]
+}
+fn closure_fixed_array() -> int {
+  var cap: [int; 3] = [0, 0, 0]
+  var arr = [3, 1, 2]
+  arr.sort_by(|p, q| { cap[0] += 1
+    cap[2] = cap[0]
+    p - q })
+  cap[0] * 1000 + cap[2] * 100 + arr[0] * 10 + arr[2]
+}
+fn closure_owned_reassign() -> int {
+  var v = [1, 2]
+  var arr = [3, 1, 2]
+  arr.sort_by(|p, q| { v = [p, q]
+    p - q })
+  v[0] * 1000 + v[1] * 100 + arr[0] * 10 + arr[2]
+}
+fn put_fixed(mut v: [int; 4])
+  ensure v[0] == old(v[0]) + 1 and v.len == old(v.len)
+{ let (l, r) = split_at(mut v, 2)
+  l[0] += 1
+  let _z = r.len }
+fn ensure_split() -> int {
+  var a: [int; 4] = [1, 2, 3, 4]
+  put_fixed(mut a)
+  a[0] * 10 + a[1]
+}
+fn mutex_twice() -> int {
+  var a = RegM { m: Mutex.new(1) }
+  a.outer()
+}
+fn map_array_copy() -> int {
+  var m: Map[str, [int; 2]] = {}
+  m["a"] = [1, 2]
+  m["b"] = m["a"]
+  m["b"][0] = 30
+  m["b"][0] + m["a"][0] + m["a"][1]
+}
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["f32_consts", "split_fixed", "sort_field", "slice_field", "sort_tuple",
+                 "sort_direct", "closure_struct", "closure_field", "closure_nested",
+                 "closure_owned_vec", "closure_string", "closure_fixed_array",
+                 "closure_owned_reassign", "ensure_split", "mutex_twice", "map_array_copy"]
+        program = lower_program(typed, names)
+        for name in names:
+            with self.subTest(name=name):
+                self.assert_same(typed, program, name)
+        with self.assertRaises(MirTrap) as raised:
+            run(program, "mutex_twice")
+        self.assertIn("this thread holds this Mutex already", str(raised.exception))
+
+        _, errors = check("fn f() -> int { let x: f32 = 16777217\n 1 }")
+        self.assertTrue(any("no exact f32" in d.message for d in errors), errors)
+        _, errors = check("const C: f32 = 16777217\nfn f() -> int { 1 }")
+        self.assertTrue(any("no exact f32" in d.message for d in errors), errors)
+
     def test_verifier_builtin_and_function_pointer_matrix(self):
         from mir import (
-            Block, Branch, Builtin, Const, Copy, Drop, FnRef, Invoke, Jump, Local, MirFunction,
-            MirProgram, MirVerifyError, Return, TrapText, verify_program,
+            Alias, Block, Branch, Builtin, Call, Const, Copy, Drop, FnRef, Invoke, Jump, Local,
+            MakeStruct, MirFunction, MirProgram, MirVerifyError, Return, StructDef, TrapText,
+            verify_program,
         )
 
         def fn(name, locals_, instructions, term, *, ret="i64", params=()):
@@ -1705,6 +1848,8 @@ fn map_counts2() -> int { let v = [3, 1, 2, 1, 3]
                             Builtin(2, "lib_into_inner", (0,), "i64", True, (), ()),
                             Drop(1), Drop(0)),
                            Return(2)),)),
+            MirProgram((fn("alias", (Local(0, "a", "i64"), Local(1, "b", "i64")),
+                           (Const(0, 1, "i64"), Alias(1, 0)), Return(1)),)),
         ]
         for program in valid:
             verify_program(program)
@@ -1751,7 +1896,73 @@ fn map_counts2() -> int { let v = [3, 1, 2, 1, 3]
                  Block("a", (Const(1, "x", "Str"),), Jump("join")),
                  Block("b", (), Jump("join")),
                  Block("join", (), TrapText(1))), "entry")),
+            ("push_int_receiver", "receiver is not a Vec", fn(
+                "push_int_receiver", (i64x, ri),
+                (Const(3, 1, "i64"), Builtin(None, "vec_push", (0, 3), None, True, (), ())),
+                Return(0), params=(0,))),
+            ("vec_pop_result", "result has type 'usize'", fn(
+                "vec_pop_result",
+                (Local(0, "v", "Vec[i64]", mutable=True), Local(4, "n", "usize")),
+                (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                 Builtin(4, "vec_pop", (0,), "usize", True, (), ())),
+                Return(4))),
+            ("vec_new_result", "result is not a Vec", fn(
+                "vec_new_result", (ri,),
+                (Builtin(3, "vec_new", (), "i64", False, (), ()),), Return(3))),
+            ("slice_view_result", "slice result must be Slice", fn(
+                "slice_view_result",
+                (Local(0, "v", "Vec[i64]", mutable=True), Local(4, "bad", "i64")),
+                (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                 Builtin(4, "slice_view", (0,), "i64", True, (), (("full", True),))),
+                Return(4))),
         ]
+        g_owned = MirFunction("g_owned", (0,), None,
+                              (Local(0, "v", "Vec[i64]", kind="param", owned=True),),
+                              (Block("entry", (), Return(None)),), "entry", param_modes=("",))
+        struct_bad = StructDef("BoxV", (("v", "Vec[i64]"),))
+        more_bads = [
+            ("use_after_call", "possibly uninitialized local 0",
+             MirProgram((fn("use_after_call",
+                            (Local(0, "v", "Vec[i64]", owned=True), Local(1, "n", "usize")),
+                            (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                             Call(None, "g_owned", (0,), None),
+                             Builtin(1, "__len", (0,), "usize", True, (), ())),
+                            Return(1), ret="usize"), g_owned))),
+            ("use_after_struct", "possibly uninitialized local 0",
+             MirProgram((fn("use_after_struct",
+                            (Local(0, "v", "Vec[i64]", owned=True),
+                             Local(1, "s", "BoxV", owned=True), Local(2, "n", "usize")),
+                            (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                             MakeStruct(1, "BoxV", (0,)),
+                             Builtin(2, "__len", (0,), "usize", True, (), ())),
+                            Return(2), ret="usize"),), (struct_bad,), (), frozenset({"BoxV"}))),
+            ("duplicate_struct_owned", "moves the same owned local more than once",
+             MirProgram((fn("duplicate_struct_owned",
+                            (Local(0, "v", "Vec[i64]", owned=True),
+                             Local(1, "s", "TwoV", owned=True)),
+                            (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                             MakeStruct(1, "TwoV", (0, 0))),
+                            Return(None), ret=None),),
+                        (StructDef("TwoV", (("a", "Vec[i64]"), ("b", "Vec[i64]"))),),
+                        (), frozenset({"TwoV"}))),
+            ("duplicate_invoke_owned", "gives away the same owned local more than once",
+             MirProgram((fn("duplicate_invoke_owned",
+                            (Local(0, "v", "Vec[i64]", owned=True),
+                             Local(1, "f", "fn(Vec[i64], Vec[i64]) -> i64"), ri),
+                            (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                             FnRef(1, "two_vecs", "fn(Vec[i64], Vec[i64]) -> i64"),
+                             Invoke(3, 1, (0, 0), "i64")), Return(3)),
+                        MirFunction("two_vecs", (0, 1), "i64",
+                                    (Local(0, "a", "Vec[i64]", kind="param", owned=True),
+                                     Local(1, "b", "Vec[i64]", kind="param", owned=True),
+                                     ri), (Block("entry", (Const(3, 1, "i64"),), Return(3)),),
+                                    "entry", param_modes=("", ""))))),
+        ]
+        for label, needle, program in more_bads:
+            with self.subTest(label=label):
+                with self.assertRaises(MirVerifyError) as raised:
+                    verify_program(program)
+                self.assertIn(needle, str(raised.exception))
         for label, needle, bad_fn in bads:
             with self.subTest(label=label):
                 with self.assertRaises(MirVerifyError) as raised:

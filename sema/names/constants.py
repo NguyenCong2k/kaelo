@@ -6,7 +6,7 @@ name calls that once, as late as every use allows. The constant of another modul
 """
 import operator
 from core.constants import constant_type, shared_type
-from core.layout import FLOAT_TYPES, INT_TYPES, NUM_TYPES, float_fits
+from core.layout import FLOAT_TYPES, INT_TYPES, NUM_TYPES, float_fits, round_float
 from core.tree import (
     AssignStmt, Binary, BoolOp, Call, Cast, Compare, EnumInit, ExprStmt, Function, IfExpr, IfStmt, LetStmt, Lit, Match, Quantifier, ReturnStmt, StructLit,
     TupleLit, Unary, Var, children, mentions, walk, replace,
@@ -135,7 +135,15 @@ class Constants:
                 raise self._bad(f"this number is {e.suffix}, and {t} is wanted here", e)
             v = e.value
             if t in FLOAT_TYPES and type(v) is int:
-                v = float(v)
+                try:
+                    converted = round_float(v, t)
+                except (OverflowError, ValueError):
+                    raise self._bad(f"this value does not fit in {t}", e) from None
+                if not float_fits(converted, t):
+                    raise self._bad(f"this value does not fit in {t}", e)
+                if int(converted) != v:
+                    raise self._bad(f"this number has no exact {t} value", e)
+                v = converted
         elif isinstance(e, Unary) and e.op == "-" and isinstance(e.operand, Lit) and t in INT_TYPES:
             if e.operand.suffix and t != e.operand.suffix:
                 raise self._bad(f"this number is {e.operand.suffix}, and {t} is wanted here", e)
@@ -163,7 +171,11 @@ class Constants:
             else:
                 v = OPS[e.op](a, b)
         elif isinstance(e, Cast) and e.type == t:
-            v = (int if t in INT_TYPES else float)(self.eval(mod, e.expr, constant_type(e.expr, known)))
+            inner = self.eval(mod, e.expr, constant_type(e.expr, known))
+            if t == "f32" and type(inner) is int:
+                v = round_float(inner, "f32")
+            else:
+                v = (int if t in INT_TYPES else float)(inner)
         elif isinstance(e, BoolOp):
             v = sub(e.left) and sub(e.right) if e.op == "and" else sub(e.left) or sub(e.right)
         else:
@@ -173,6 +185,7 @@ class Constants:
         if t in INT_TYPES and type(v) is int and int_range(t)[0] <= v <= int_range(t)[1]:
             return v
         if t in FLOAT_TYPES and type(v) is float:
+            v = round_float(v, t)
             if not float_fits(v, t):
                 raise self._bad(f"this value does not fit in {t}", e)
             return v

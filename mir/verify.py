@@ -13,9 +13,9 @@ from core.layout import FLOAT_TYPES, INT_TYPES, float_fits
 from sema.common import int_range
 
 from mir.aggregates import TypeTable
-from mir.builtins import SUPPORTED_KINDS as BUILTIN_KINDS
+from mir.builtins import SUPPORTED_KINDS as BUILTIN_KINDS, validate_builtin
 from mir.ir import (
-    Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField, FnRef, Invoke,
+    Alias, Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField, FnRef, Invoke,
     GetTuple, GetVariantField, Intrinsic, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction,
     MirProgram, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, TEXT_TYPES, TextConvert,
     TextEqual, TextLength, Trap, TrapText, Unary, Unreachable,
@@ -126,11 +126,11 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                         _fail(fn, f"Const value {instr.value} is outside {instr.typ}")
                 defined.add(instr.dest)
                 writes[instr.dest] = writes.get(instr.dest, 0) + 1
-            elif isinstance(instr, Copy):
-                dest = local(instr.dest, f"block {block.label} Copy dest")
-                src = local(instr.source, f"block {block.label} Copy source")
+            elif isinstance(instr, (Copy, Alias)):
+                dest = local(instr.dest, f"block {block.label} {type(instr).__name__} dest")
+                src = local(instr.source, f"block {block.label} {type(instr).__name__} source")
                 if dest.typ != src.typ:
-                    _fail(fn, f"Copy {instr.dest} <- {instr.source} mismatches {dest.typ} vs {src.typ}")
+                    _fail(fn, f"{type(instr).__name__} {instr.dest} <- {instr.source} mismatches {dest.typ} vs {src.typ}")
                 defined.add(instr.dest)
                 writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Binary):
@@ -304,6 +304,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                         _fail(fn, f"MakeStruct {instr.typ} field {i} has type {arg.typ}, expected {ft}")
                     if types.is_owned(ft) and not arg.owned:
                         _fail(fn, f"MakeStruct {instr.typ} field {i} moves an unowned local {aid}")
+                owned_fields = [aid for aid, (_fname, ft) in zip(instr.fields, fields) if types.is_owned(ft)]
+                if len(set(owned_fields)) != len(owned_fields):
+                    _fail(fn, f"MakeStruct {instr.typ} moves the same owned local more than once")
                 if types.is_owned(instr.typ) and not dest.owned:
                     _fail(fn, f"MakeStruct {instr.typ} must store its owned result in an owned local")
                 defined.add(instr.dest)
@@ -328,6 +331,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                         _fail(fn, f"MakeEnum field {i} has type {arg.typ}, expected {ft}")
                     if types.is_owned(ft) and not arg.owned:
                         _fail(fn, f"MakeEnum field {i} moves an unowned local {aid}")
+                owned_fields = [aid for aid, ft in zip(instr.fields, payload) if types.is_owned(ft)]
+                if len(set(owned_fields)) != len(owned_fields):
+                    _fail(fn, f"MakeEnum {instr.typ} moves the same owned local more than once")
                 if types.is_owned(instr.typ) and not dest.owned:
                     _fail(fn, f"MakeEnum {instr.typ} must store its owned result in an owned local")
                 defined.add(instr.dest)
@@ -349,6 +355,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                         _fail(fn, f"MakeTuple item {i} has type {arg.typ}, expected {et}")
                     if types.is_owned(et) and not arg.owned:
                         _fail(fn, f"MakeTuple item {i} moves an unowned local {aid}")
+                owned_items = [aid for aid, et in zip(instr.items, parts) if types.is_owned(et)]
+                if len(set(owned_items)) != len(owned_items):
+                    _fail(fn, f"MakeTuple {instr.typ} moves the same owned local more than once")
                 if types.is_owned(instr.typ) and not dest.owned:
                     _fail(fn, f"MakeTuple {instr.typ} must store its owned result in an owned local")
                 defined.add(instr.dest)
@@ -492,6 +501,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                         _fail(fn, f"Invoke arg {i} has type {arg.typ}, expected {pt}")
                     if types.is_owned(pt) and not arg.owned:
                         _fail(fn, f"Invoke arg {i} gives away an unowned local {aid}")
+                owned_args = [aid for aid, pt in zip(instr.args, params) if types.is_owned(pt)]
+                if len(set(owned_args)) != len(owned_args):
+                    _fail(fn, "Invoke gives away the same owned local more than once")
                 if instr.return_type is None:
                     if instr.dest is not None:
                         _fail(fn, "void Invoke must not have a destination")
@@ -539,6 +551,14 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                     argloc = local(instr.args[i], f"block {block.label} Builtin {instr.kind} moved arg {i}")
                     if not argloc.owned or not types.is_owned(argloc.typ):
                         _fail(fn, f"Builtin {instr.kind} moved arg {i} is not an owned local")
+                sig_error = validate_builtin(
+                    instr.kind, types, instr.has_receiver,
+                    tuple(locals_by_id[aid].typ for aid in instr.args),
+                    instr.result_typ, dict(instr.meta),
+                    program_functions,
+                )
+                if sig_error is not None:
+                    _fail(fn, f"Builtin {instr.kind}: {sig_error}")
             else:
                 _fail(fn, f"unknown instruction {type(instr).__name__}")
 
@@ -614,7 +634,7 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
     def reads_of(instr):
         if isinstance(instr, Const):
             return ()
-        if isinstance(instr, (Copy, Move)):
+        if isinstance(instr, (Copy, Alias, Move)):
             return (instr.source,)
         if isinstance(instr, Binary):
             return (instr.left, instr.right)
@@ -669,6 +689,33 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
             return tuple(instr.args[i] for i in instr.moved)
         if isinstance(instr, Invoke):
             return tuple(aid for aid in instr.args if types.is_owned(locals_by_id[aid].typ))
+        if isinstance(instr, Call) and program_functions is not None:
+            callee = program_functions.get(instr.callee)
+            if callee is None:
+                return ()
+            callee_locals = callee.local_map()
+            if len(callee.param_modes) == len(callee.params):
+                modes = callee.param_modes
+            else:
+                modes = tuple("inout" if callee_locals[pid].mutable else "" for pid in callee.params)
+            killed = []
+            for i, (aid, pid) in enumerate(zip(instr.args, callee.params)):
+                if i < len(modes) and modes[i] == "" and types.is_owned(callee_locals[pid].typ):
+                    killed.append(aid)
+            return tuple(killed)
+        if isinstance(instr, (MakeStruct, MakeEnum)):
+            if isinstance(instr, MakeStruct):
+                if instr.typ not in types.structs:
+                    return ()
+                field_types = types.field_types(instr.typ)
+            else:
+                if instr.typ not in types.enums or not (0 <= instr.variant < len(types.enum_variants(instr.typ))):
+                    return ()
+                field_types = types.enum_variants(instr.typ)[instr.variant][1]
+            return tuple(aid for aid, ft in zip(instr.fields, field_types) if types.is_owned(ft))
+        if isinstance(instr, MakeTuple):
+            parts = types.tuple_types(instr.typ) or ()
+            return tuple(aid for aid, et in zip(instr.items, parts) if types.is_owned(et))
         return ()
 
     all_locals = set(locals_by_id)

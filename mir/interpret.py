@@ -19,7 +19,7 @@ from mir.collections import (
     TextValue, VecValue, clone_value, copy_value,
 )
 from mir.ir import (
-    Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget,
+    Alias, Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget,
     FnRef, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct,
     MakeTuple, MirFunction, MirProgram, Move, ReleaseVariant, Return, TextConvert, TextEqual,
     TextLength, Trap, TrapText, Unary, Unreachable,
@@ -272,6 +272,8 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
                 if isinstance(value, ArrayValue) or isinstance(value, tuple) or isinstance(value, StructValue) or isinstance(value, EnumValue):
                     value = copy_value(value, source_typ, types)
                 env[instr.dest] = value
+            elif isinstance(instr, Alias):
+                env[instr.dest] = read(instr.source)
             elif isinstance(instr, Move):
                 value = env.pop(instr.source, _EMPTY)
                 if value is _EMPTY:

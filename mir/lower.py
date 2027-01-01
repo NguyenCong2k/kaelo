@@ -29,8 +29,9 @@ from sema.common import int_range
 from mir.aggregates import TypeTable
 from mir.builtins import DESTRUCTIVE_KINDS, SUPPORTED_KINDS as BUILTIN_KINDS
 from mir.ir import (
-    Binary as MirBinary, Block, Branch, Builtin, Call as MirCall, Cast as MirCast, Compare as MirCompare,
-    Const, Copy, Drop, EnumDef, EnumTest, Forget, FnRef, GetField, GetTuple, GetVariantField,
+    Alias, Binary as MirBinary, Block, Branch, Builtin, Call as MirCall, Cast as MirCast,
+    Compare as MirCompare, Const, Copy, Drop, EnumDef, EnumTest, Forget, FnRef, GetField, GetTuple,
+    GetVariantField,
     Intrinsic as MirIntrinsic, Invoke, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction, MirProgram,
     MirUnsupported, Move, ReleaseVariant, Return, SCALAR_TYPES, StructDef, TEXT_TYPES, TextConvert,
     TextEqual, TextLength, Trap, TrapText, Unary as MirUnary, Unreachable,
@@ -370,11 +371,7 @@ class _Builder:
         if has_receiver:
             if receiver is None:
                 raise MirUnsupported(f"builtin {kind!r} needs a receiver", self.name, receiver)
-            if isinstance(receiver, Var) and not self.in_old \
-                    and self.tf.resolved.get(receiver.node_id) in self.decl_local:
-                recv = self._target_local(receiver, receiver)
-            else:
-                recv = self.lower_expr(receiver)
+            recv = self.lower_expr(receiver) if self.in_old else self._lower_alias(receiver)
             if recv is None:
                 raise MirUnsupported(f"void receiver for builtin {kind!r}", self.name, receiver)
             full_args.append(recv)
@@ -648,7 +645,7 @@ class _Builder:
             raise MirUnsupported("split_at call", self.name, s)
         base_arg, mid_arg = rhs.args
         base_expr = base_arg.expr if isinstance(base_arg, InOutArg) else base_arg
-        base = self.lower_expr(base_expr)
+        base = self._lower_alias(base_expr)
         if base is None:
             raise MirUnsupported("split_at base", self.name, s)
         base_type = self._local_type(base)
@@ -2026,6 +2023,71 @@ class _Builder:
             return copied
         return dest
 
+    def _lower_alias(self, e) -> int | None:
+        """Evaluate a receiver/place as an alias to its storage, without value copies."""
+        if self.in_old:
+            return self.lower_expr(e)
+        if isinstance(e, Var):
+            bi = self.tf.builtin_calls.get(e.node_id, {})
+            if bi.get("kind") == "constant" or self.tf.fn_ptr_calls.get(e.node_id) is not None:
+                return self.lower_expr(e)
+            decl = self.tf.resolved.get(e.node_id)
+            typ = self.tf.expr_types.get(e.node_id)
+            if decl in self.boxed_captures:
+                box = self.decl_local.get(decl)
+                if box is None:
+                    raise MirUnsupported(f"unbound captured variable {e.name!r}", self.name, e)
+                zero = self._const(0, "usize", e)
+                dst = self._temp(typ, "_alias")
+                self._emit(Builtin(dst, "__getitem", (box, zero), typ, True, (), ()))
+                return dst
+            lid = self.decl_local.get(decl)
+            if lid is not None and self._local_type(lid) == typ:
+                dst = self._temp(typ, "_alias")
+                self._emit(Alias(dst, lid))
+                return dst
+            return self.lower_expr(e)
+        if isinstance(e, Field):
+            obj_t = self.tf.expr_types.get(e.obj.node_id)
+            if obj_t in self.types.structs:
+                try:
+                    index = self.types.field_index(obj_t, e.name)
+                except KeyError:
+                    index = None
+                if index is not None:
+                    ftype = self.types.field_types(obj_t)[index]
+                    obj = self._lower_alias(e.obj)
+                    if obj is not None and self._local_type(obj) == obj_t:
+                        raw = self._temp(ftype, "_field_alias")
+                        self._emit(GetField(raw, obj, obj_t, index))
+                        return raw
+            return self.lower_expr(e)
+        if isinstance(e, TupleIndex):
+            obj_t = self.tf.expr_types.get(e.obj.node_id)
+            parts = self.types.tuple_types(obj_t)
+            if parts is not None and 0 <= e.index < len(parts):
+                obj = self._lower_alias(e.obj)
+                if obj is not None and self._local_type(obj) == obj_t:
+                    raw = self._temp(parts[e.index], "_tuple_alias")
+                    self._emit(GetTuple(raw, obj, e.index))
+                    return raw
+            return self.lower_expr(e)
+        if isinstance(e, Index):
+            typ = self.tf.expr_types.get(e.node_id)
+            if typ in (None, "void"):
+                return self.lower_expr(e)
+            self._require_type(typ, e)
+            obj = self._lower_alias(e.obj)
+            idx = self.lower_expr(e.index)
+            if obj is None or idx is None:
+                raise MirUnsupported("alias index operand", self.name, e)
+            bi = self.tf.builtin_calls.get(e.node_id, {})
+            kind = "map_slot" if bi.get("kind") == "map_slot" else "__getitem"
+            dst = self._temp(typ, "_index_alias")
+            self._emit(Builtin(dst, kind, (obj, idx), typ, True, (), ()))
+            return dst
+        return self.lower_expr(e)
+
     def _lower_field(self, e: Field, typ: str | None) -> int:
         obj_t = self.tf.expr_types.get(e.obj.node_id)
         bi = self.tf.builtin_calls.get(e.node_id, {})
@@ -2235,6 +2297,9 @@ class _Builder:
             or self.types.slice_elem(typ) is not None or self.types.map_parts(typ) is not None \
             or self.types.set_elem(typ) is not None
 
+    def _is_boxed(self, expr) -> bool:
+        return isinstance(expr, Var) and self.tf.resolved.get(expr.node_id) in self.boxed_captures
+
     def _lower_user_method(self, e: MethodCall, typ: str | None, mc) -> int | None:
         callee = mc.get("callee")
         if callee is None or callee not in self.owner.typed.functions:
@@ -2247,7 +2312,7 @@ class _Builder:
         writeback = None
         writebacks: list[tuple[int, int, list, object]] = []
         if self_mode == "inout":
-            if isinstance(e.obj, Var):
+            if isinstance(e.obj, Var) and not self._is_boxed(e.obj):
                 target = self._target_local(e.obj, e)
                 if not self.locals_by_id[target].mutable:
                     raise MirUnsupported("mut method receiver is not mutable", self.name, e)
@@ -2284,7 +2349,7 @@ class _Builder:
             args.append(recv)
         for index, arg in enumerate(e.args, start=1):
             if isinstance(arg, InOutArg):
-                if isinstance(arg.expr, Var):
+                if isinstance(arg.expr, Var) and not self._is_boxed(arg.expr):
                     target = self._target_local(arg.expr, arg)
                     if not self.locals_by_id[target].mutable:
                         raise MirUnsupported("inout argument is not mutable", self.name, arg)
@@ -2292,7 +2357,7 @@ class _Builder:
                     self._emit(Copy(temp, target))
                     args.append(temp)
                     pending.append((index, target))
-                elif isinstance(arg.expr, (Field, TupleIndex, Index)):
+                elif isinstance(arg.expr, (Var, Field, TupleIndex, Index)):
                     temp, wb = self._inout_place_temp(arg.expr, arg)
                     args.append(temp)
                     pending.append((index, temp))
@@ -2375,7 +2440,7 @@ class _Builder:
         if len(e.args) != 2 or not isinstance(e.args[1], ClosureExpr):
             raise MirUnsupported("sort_by closure", self.name, e)
         seq_expr = e.args[0].expr if isinstance(e.args[0], InOutArg) else e.args[0]
-        seq = self.lower_expr(seq_expr)
+        seq = self._lower_alias(seq_expr)
         if seq is None:
             raise MirUnsupported("sort_by sequence", self.name, e)
         closure = e.args[1]
@@ -2402,27 +2467,39 @@ class _Builder:
         self._require_type(ret_t, e)
         boxed: set[int] = set()
         capture_args: list[int] = []
-        boxes: list[tuple[int, int, str]] = []
+        boxes: list[tuple[str, int, int, str]] = []
         for decl, ctyp, lid in captures:
-            if self.locals_by_id[lid].mutable and ctyp in SCALAR_TYPES:
+            if self.locals_by_id[lid].mutable:
                 boxed.add(decl)
                 box_typ = f"Vec[{ctyp}]"
-                box = self._temp(box_typ, "_cap_box", owned=True)
+                box = self._new_local("_cap_box", box_typ, True, "temp", e.node_id, owned=False)
                 self._emit(Builtin(box, "vec_new", (), box_typ, False, (), (("has_capacity", False),)))
-                self._emit(Builtin(None, "vec_push", (box, lid), None, True, (), ()))
+                owned_t = self.types.is_owned(ctyp)
+                if owned_t and self.locals_by_id[lid].owned:
+                    self._emit(Builtin(None, "vec_push", (box, lid), None, True, (1,), ()))
+                    boxes.append(("move", box, lid, ctyp))
+                else:
+                    self._emit(Builtin(None, "vec_push", (box, lid), None, True, (), ()))
+                    boxes.append(("value" if not owned_t else "shared", box, lid, ctyp))
                 capture_args.append(box)
-                boxes.append((box, lid, ctyp))
             else:
                 capture_args.append(lid)
         closure_name = self.owner.lower_closure(self, closure, params, ret_t, captures, boxed)
         meta = self._meta_of(bi, {"closure": closure_name})
         args = [seq] + capture_args
         self._emit(Builtin(None, "lib_sort_by", tuple(args), None, True, (), meta))
-        for box, lid, ctyp in boxes:
-            zero = self._const(0, "usize", e)
-            val = self._temp(ctyp, "_cap_out")
-            self._emit(Builtin(val, "__getitem", (box, zero), ctyp, True, (), ()))
-            self._emit(Copy(lid, val))
+        for mode, box, lid, ctyp in boxes:
+            if mode == "shared":
+                continue
+            if mode == "move":
+                val = self._temp(ctyp, "_cap_out", owned=True)
+                self._emit(Builtin(val, "vec_pop", (box,), ctyp, True, (), ()))
+                self._emit(Move(lid, val))
+            else:
+                zero = self._const(0, "usize", e)
+                val = self._temp(ctyp, "_cap_out")
+                self._emit(Builtin(val, "__getitem", (box, zero), ctyp, True, (), ()))
+                self._write_steps(lid, [], val, e)
 
     def _lower_take(self, e: Call, typ: str | None, bi) -> int:
         if len(e.args) != 1 or typ is None:
@@ -2627,13 +2704,13 @@ class _Builder:
         # Inout arguments are read only after every other argument expression has run.
         for index, a in queued:
             expr = a.expr
-            if isinstance(expr, Var):
+            if isinstance(expr, Var) and not self._is_boxed(expr):
                 target = self._target_local(expr, a)
                 if not self.locals_by_id[target].mutable:
                     raise MirUnsupported("inout argument is not mutable", self.name, a)
                 args[index] = target
                 inout.append((index, target))
-            elif isinstance(expr, (Field, TupleIndex, Index)):
+            elif isinstance(expr, (Var, Field, TupleIndex, Index)):
                 temp, writeback = self._inout_place_temp(expr, e)
                 args[index] = temp
                 inout.append((index, temp))

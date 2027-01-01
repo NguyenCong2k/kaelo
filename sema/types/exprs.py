@@ -1,6 +1,6 @@
 """Expression and match type checking (Sema Pass 2c)."""
 from __future__ import annotations
-from core.layout import FLOAT_MAX, FLOAT_TYPES, INT_TYPES, NUM_TYPES, SIGNED_INTS, float_fits
+from core.layout import FLOAT_MAX, FLOAT_TYPES, INT_TYPES, NUM_TYPES, SIGNED_INTS, float_fits, round_float
 
 
 from syntax import hints
@@ -583,14 +583,14 @@ class ExpressionsMixin:
                 typ = e.suffix
             elif expected in FLOAT_TYPES:
                 try:
-                    value = float(e.value)
-                except OverflowError:
+                    value = round_float(e.value, expected)
+                except (OverflowError, ValueError):
                     self.error(ErrorCode.E103_INVALID_LITERAL, f"literal out of range for {expected}", e)
                     return self._store(e, expected)
-                if int(value) != e.value:
-                    self.error(ErrorCode.E103_INVALID_LITERAL, f"{e.value} has no exact {expected} value", e)
-                elif not float_fits(value, expected):
+                if not float_fits(value, expected):
                     self.error(ErrorCode.E103_INVALID_LITERAL, f"literal out of range for {expected}", e)
+                elif int(value) != e.value:
+                    self.error(ErrorCode.E103_INVALID_LITERAL, f"{e.value} has no exact {expected} value", e)
                 return self._record(e, self._new(e, Lit, value=value), expected)
             else:
                 typ = expected if expected in INT_TYPES else "i64"

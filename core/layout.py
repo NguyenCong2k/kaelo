@@ -14,17 +14,31 @@ NUM_TYPES = INT_TYPES | FLOAT_TYPES
 FLOAT_MAX = {"f32": 3.4028234663852886e+38, "f64": 1.7976931348623157e+308}
 
 
+def round_float(value, typ: str):
+    """Round a number to the IEEE value of `typ` (f32 rounds once, even for wide integers)."""
+    import math
+    import struct
+    if typ != "f32":
+        return float(value)
+    if type(value) is int and abs(value) >> 24:
+        shift = abs(value).bit_length() - 24
+        q, rest = divmod(abs(value), 1 << shift)
+        half = 1 << (shift - 1)
+        q += rest > half or (rest == half and q & 1)
+        value = q << shift if value > 0 else -(q << shift)
+    try:
+        return struct.unpack("<f", struct.pack("<f", float(value)))[0]
+    except OverflowError:
+        return math.copysign(math.inf, float(value))
+
+
 def float_fits(value: float, typ: str) -> bool:
     """Whether a finite float value fits in `typ` after IEEE rounding without becoming infinity."""
     import math
-    import struct
     if not math.isfinite(value):
         return False
     if typ == "f32":
-        try:
-            struct.pack("<f", value)
-        except OverflowError:
-            return False
+        return math.isfinite(round_float(value, "f32"))
     return True
 
 PRIM_SIZES: dict[str, int] = {
