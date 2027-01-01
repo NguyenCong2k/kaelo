@@ -81,7 +81,7 @@ def races_object() -> str:
 
 def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu: str | None = None, profile="release", quick=False, fast=False,
                     test_runner=False, heap_stats=True, check_entry=True, keep_contracts=False, keep_ensure=False, debug_traps=False, with_bindings=False, sanitize=None,
-                    mir_pilot=False, link=((), (), ())) -> dict:
+                    mir_pilot=True, link=((), (), ())) -> dict:
     """Write `out`; returns what there is to say about it."""
     typed, arm, debug = checked.typed, target.endswith("arm64"), profile == "debug"
     cpu = cpu or ("neon" if arm else "avx2")

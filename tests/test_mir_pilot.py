@@ -35,16 +35,23 @@ def _generate(source: str, *, pilot: bool, profile: str = "release", target: str
 
 
 def _build(source: str, name: str, *, pilot: bool, debug: bool) -> tuple[subprocess.CompletedProcess, Path]:
+    """Build a native executable; `pilot=False` is the independent AST-codegen oracle used by tests."""
+    from core.layout import host_target
+    from tools.compile import compile_program
+    from tools.front import Front
+
     folder = Path(tempfile.mkdtemp(prefix="kaelo-pilot-build-"))
     source_path = folder / "case.klo"
     source_path.write_text(source, encoding="utf-8", newline="\n")
     exe = folder / (name + EXE)
-    flags = ["--mir-pilot"] if pilot else []
-    if debug:
-        flags.append("--debug")
-    done = subprocess.run([*CLI, "build", str(source_path), "-o", str(exe), *flags],
-                          capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), timeout=180)
-    return done, exe
+    target = host_target() or "win64"
+    try:
+        profile = "debug" if debug else "release"
+        checked = Front(str(source_path)).read(mode=profile, target=target)
+        compile_program(checked, exe, "exe", target=target, profile=profile, mir_pilot=pilot)
+        return subprocess.CompletedProcess([], 0, "", ""), exe
+    except Exception as wrong:
+        return subprocess.CompletedProcess([], 1, str(wrong), ""), exe
 
 
 SUCCESS_SOURCE = """fn add_i64(a: int, b: int) -> int { a + b }
@@ -231,14 +238,19 @@ class MirPilot(unittest.TestCase):
             source_path = folder / "p.klo"
             source_path.write_text(SUCCESS_SOURCE, encoding="utf-8", newline="\n")
             out = folder / "p.ll"
-            done = subprocess.run([*CLI, "build", str(source_path), "--mir-pilot", "--json", "-o", str(out)],
+            done = subprocess.run([*CLI, "build", str(source_path), "--json", "-o", str(out)],
                                   capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), timeout=180)
             self.assertEqual(0, done.returncode, done.stderr[-1500:])
             info = json.loads(done.stdout)
+            # Production default: eligible functions use the pilot with no opt-in flag.
             self.assertEqual("mir", info["mir_pilot"]["sum_slice"])
             self.assertEqual("mir", info["mir_pilot"]["fill_slice"])
             self.assertIn("entry point", info["mir_pilot"]["main"])
             self.assertIn("MIR pilot", out.read_text(encoding="utf-8"))
+            rejected = subprocess.run([*CLI, "build", str(source_path), "--mir-pilot", "-o", str(out)],
+                                      capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), timeout=60)
+            self.assertNotEqual(0, rejected.returncode)
+            self.assertIn("unrecognized arguments", rejected.stderr + rejected.stdout)
 
 
 if __name__ == "__main__":

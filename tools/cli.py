@@ -92,7 +92,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--unchecked-entry", action="store_true", help="do not check 'require' of @export_c functions")
     from extensions.registry import build_default_registry
     build_default_registry().add_build_args(p)
-    p.add_argument("--mir-pilot", action="store_true", help="route eligible pure scalar/slice functions through the MIR LLVM pilot")
     p.add_argument("--cert", action="store_true", help="write a note next to it: what it uses, what is proven of it, and how it was made")
 
     command("cert", "is a built file what the note next to it says? This builds it again and compares", ("cert", "cert"))

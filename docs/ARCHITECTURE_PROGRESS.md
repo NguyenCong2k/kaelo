@@ -107,7 +107,7 @@ Trạng thái: **đã hoàn tất và nghiệm thu cục bộ**.
 
 ## Giai đoạn 4 — Thí điểm MIR → LLVM
 
-Trạng thái: **đã hoàn tất và nghiệm thu cục bộ** (thí điểm bật bằng `--mir-pilot`; giai đoạn 5 sẽ đặt mặc định và dọn đường cũ).
+Trạng thái: **đã hoàn tất và nghiệm thu cục bộ** (giai đoạn 5 đã đặt mặc định và gỡ công tắc thí điểm; xem mục 5).
 
 ### Quyết định kỹ thuật
 
@@ -143,4 +143,41 @@ Trạng thái: **đã hoàn tất và nghiệm thu cục bộ** (thí điểm b�
 
 ## Giai đoạn 5 — Xóa trùng lặp đã kiểm chứng
 
-Trạng thái: **chưa bắt đầu**.
+Trạng thái: **đã hoàn tất trong phạm vi nhóm hàm thí điểm; phần dùng chung cho fallback được giữ có lý do**.
+
+### Quyết định kỹ thuật
+
+- **Đặt MIR→LLVM làm mặc định cho nhóm đủ điều kiện**: `BuildConfig.mir_pilot` mặc định `True`; `compile_program` mặc định `True`. CLI không còn `--mir-pilot`; `tools/build.py` không truyền cờ thí điểm. Hàm đủ điều kiện luôn đi MIR→LLVM trong production; không còn công tắc production chọn AST cho nhóm này.
+- **Gỡ đường dự phòng nửa chừng**: sau khi `_mir_gate` chấp nhận hàm, emitter phải phát xong toàn bộ; đã bỏ `DecisionLog.checkpoint/restore` và rollback literal trong `try_emit` (trước đây để phòng emitter lỗi giữa chừng rồi quay lại AST). Nếu gate bỏ sót, đó là lỗi lập trình lộ ra thay vì âm thầm phát nửa MIR nửa AST.
+- **Vẫn giữ AST codegen có lý do**: các trường hợp ngoài phạm vi vẫn cần fallback (`Call`, phương thức/generic, struct/enum/tuple, `Vec`, contract/attribute kể cả `@gpu`, parallel, checked cast, fixed array, library, ...). Vì vậy không thể xóa các hàm dùng chung trong `codegen/expressions.py`, `statements.py`, `clear.py` mà không phá fallback; những hàm này không phải bản sao riêng của nhóm pilot. Đã gỡ công tắc và xóa callback/checkpoint chỉ tồn tại cho thí điểm.
+- **Giữ oracle độc lập**: `mir_pilot=False` chỉ còn là tham số nội bộ cho test (không có trên CLI) để dựng bản AST codegen đối chiếu; AST interpreter vẫn là oracle độc lập và phục vụ `run`/`trace`/`autotest` (không gỡ). `tests/test_mir_pilot.py` dùng cả hai oracle qua API và kiểm chứng native debug/release.
+
+### Tệp thay đổi chính
+
+- `core/config.py` (mặc định `True`), `tools/compile.py` (mặc định `True`), `tools/build.py` (bỏ truyền cờ), `tools/cli.py` (bỏ `--mir-pilot`), `codegen/mir_pilot.py` (bỏ checkpoint/fallback nửa chừng), `core/decisions.py` (bỏ checkpoint/restore không còn dùng).
+- `tests/test_mir_pilot.py` (build mặc định qua CLI; AST oracle qua API `mir_pilot=False`; kiểm CLI từ chối `--mir-pilot`), `tests/local.py`, `ARCHITECTURE.md`.
+
+### Bằng chứng kiểm chứng
+
+- `python -B -m unittest tests.test_mir_pilot` → `Ran 5 tests in 23.049s ... OK` (sau khi đặt mặc định; CLI build không cờ cho `mir_pilot["sum_slice"]=="mir"` và từ chối `--mir-pilot`).
+- `python -B -m unittest tests.test_mir_parity.MirParity.test_three_way_conformance_table tests.test_same_everywhere` → `Ran 2 tests in 151.645s ... OK` với MIR pilot mặc định.
+- `python -B -m unittest tests.test_tools.Compiler tests.test_guides tests.test_decisions tests.test_architecture tests.test_obligations` → `Ran 46 tests in 262.660s ... OK`.
+- `python -B -m unittest tests.test_order tests.test_memory tests.test_broken_text` → `Ran 21 tests in 281.626s ... OK`.
+- `python -B -m unittest tests.test_mir tests.test_architecture tests.test_decisions tests.test_obligations` → `Ran 50 tests in 37.055s ... OK`.
+- `python -B -m unittest tests.test_tools.Notes tests.test_tools.Tests` → `Ran 12 tests in 87.052s ... OK`.
+- `python -B tests/run_tests.py -k mir -j 2` → `32 cases in 32 jobs, 0 jobs failed, 80s` (gồm test_mir_pilot 23s, test_mir_parity 26s).
+- Đo lại mặc định (không cờ) trên cùng benchmark: build 1.302s, chạy 0.178s (AST oracle trước đó 1.238s / 0.193s); kết quả 8192000 khớp.
+
+### Ghi nhận giới hạn / chưa xóa được
+
+- Không xóa AST codegen dùng chung vì fallback ngoài phạm vi vẫn cần; chỉ xóa đường production song song cho nhóm hàm đủ điều kiện (công tắc thí điểm + fallback nửa chừng).
+- Vẫn còn nợ kỹ thuật: validate_builtin chưa chuyển toàn bộ sang spec kiểu; pilot chưa hỗ trợ debug `!dbg`, gọi hàm trong nhóm pilot, fixed array/struct/vec/float; báo cáo quyết định bounds mới phủ `Index`.
+
+## Kiểm chứng tổng hợp và ánh xạ tiêu chí RFC
+
+- Giai đoạn 1: một định nghĩa f32 (`core/layout.py::round_float`) cho core/interp/MIR/codegen constant; một khai báo vai trò ownership (`OpSpec.mir_roles` + `MIR_INTERNAL_OPS`); verifier bắt thiếu/thừa `moved`, `Alias` đích owned; `__box_share` tách hộp dùng chung; closure hợp lệ qua; test + commit `c2cf5e8`.
+- Giai đoạn 2: `_place` dùng chung cho `Var/Field/TupleIndex/Index`, `_read_steps`/`_lower_alias`/`_update_steps` cùng đường; precheck `_alias_place_type` tránh tính chỉ số hai lần; test old, chỉ số hiệu ứng, alias lồng, thứ tự drop; commit `fffb32b`.
+- Giai đoạn 3: `core/decisions.py`, `DecisionLog`, `compare_reports`, reason/evidence trong `ContractPlan`, `bounds_evidence`, MIR `check_evidence`+`check_site`, `.cert.json`/CLI `decisions`; test phân biệt mất chứng minh với tắt do cấu hình và ghi unmatched; commit `9a2e19f`.
+- Giai đoạn 4: `codegen/mir_pilot.py`, cho phép codegen đọc MIR trong kiến trúc, `mir/__init__.py` nạp lười, test native debug/release giá trị/ký ức/lỗi/vị trí dừng, báo cáo fallback; commit `df2028f`.
+- Giai đoạn 5: MIR→LLVM mặc định cho nhóm đủ điều kiện, gỡ CLI opt-in và fallback nửa chừng, giữ AST fallback/oracle/AST interpreter; commit Stage 5 trên `main`.
+- Giới hạn nêu trung thực: báo cáo quyết định ở cấp Kaelo/IR trước tối ưu, không chứng minh tương đương mã máy; pilot chưa phủ parallel/GPU/contract/struct/vec/call; `validate_builtin` còn nhánh kiểu riêng; chưa xóa AST codegen dùng chung vì fallback còn cần.

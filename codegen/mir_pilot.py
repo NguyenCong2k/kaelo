@@ -184,16 +184,8 @@ def try_emit(emitter) -> tuple[list[str] | None, str]:
     reason = _mir_gate(fn, evidence)
     if reason is not None:
         return None, reason
-    log = getattr(emitter.result, "decision_log", None)
-    saved_log = log.checkpoint() if log is not None else None
-    literals_before = len(emitter.result.literals)
-    try:
-        lines = _MirPilot(emitter, fn, evidence).emit()
-    except _PilotUnsupported as why:
-        if log is not None and saved_log is not None:
-            log.restore(saved_log)
-        del emitter.result.literals[literals_before:]
-        return None, str(why)
+    # Once the gate accepts a function, emission is total: there is no half-emitted fallback.
+    lines = _MirPilot(emitter, fn, evidence).emit()
     return lines, "mir"
 
 

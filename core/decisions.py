@@ -181,20 +181,6 @@ class DecisionLog:
     def records(self) -> tuple[dict, ...]:
         return tuple(self._by_id[key] for key in sorted(self._by_id))
 
-    def checkpoint(self):
-        """Snapshot for a speculative emission attempt that may fall back."""
-        entries = {key: {**entry, "evidence": dict(entry["evidence"]),
-                         "dependencies": list(entry["dependencies"])}
-                   for key, entry in self._by_id.items()}
-        seen = {key: list(value) for key, value in self._seen.items()}
-        return entries, seen
-
-    def restore(self, saved) -> None:
-        entries, seen = saved
-        self._by_id = {key: {**entry, "evidence": dict(entry["evidence"]),
-                             "dependencies": list(entry["dependencies"])}
-                       for key, entry in entries.items()}
-        self._seen = {key: list(value) for key, value in seen.items()}
 
 
 def _summary(entry: dict | None) -> dict | None:
