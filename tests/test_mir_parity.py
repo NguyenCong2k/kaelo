@@ -4,8 +4,9 @@ The conformance table covers integer widths/boundaries, checked and wrapping ari
 floating-point arithmetic and casts, scalar match, inclusive and labelled loops, division and
 shift traps, bitwise/comparison/unary operators, explicit narrowing casts, boolean
 short-circuiting, control flow and compound assignments, plus Stage-2 structs/enums/tuples,
-Option/Result, text basics and ownership drops.  Every success case is run through all four
-backends and every trap case must stop in AST, MIR and both native builds.
+Option/Result, text basics, ownership drops, and Stage-3 vectors/arrays/slices/maps/sets, text
+methods, closures, function pointers and user methods.  Every success case is run through all
+four backends and every trap case must stop in AST, MIR and both native builds.
 """
 from __future__ import annotations
 
@@ -33,6 +34,8 @@ PRIMARY = ("i8", "u8", "int", "u64")
 def _arg(value) -> str:
     if type(value) is bool:
         return "true" if value else "false"
+    if isinstance(value, str):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return str(value)
 
 
@@ -236,6 +239,68 @@ def make_table() -> _Table:
     table.add("drop_local_native", "x: int", "int", "let d = Dropper { n: 1 }\n x", (4,), trap=True)
     table.add("drop_move_native", "x: int", "int",
               "let d = Dropper { n: 1 }\n let e = d\n e.n", (4,), trap=True)
+    # Stage-3 collections, text, closures and function pointers.
+    table.add("s3_vec_ops", "x: int", "int",
+              "var v = [3, 1, 4]\n v.push(x)\n v.sort()\n v.reverse()\n v.pop()\n"
+              " v.insert(1, 9)\n let r = v.remove(2)\n var s = 0\n for y in v { s += y }\n"
+              " s * 100 + r", (5,))
+    table.add("s3_vec_loop_mut", "x: int", "int",
+              "var v = [1, 2, 3]\n for mut y in v { y += x }\n"
+              " v[0] * 100 + v[1] * 10 + v[2]", (4,))
+    table.add("s3_array_copy", "x: int", "int",
+              "var a: [int; 3] = [4, 1, 3]\n var b = a\n b[0] = x\n a.swap(0, 2)\n"
+              " a.sort()\n a[0] * 100 + b[0] * 10 + b[1] + a[2]", (9,))
+    table.add("s3_array_fill", "x: int", "int",
+              "var a: [int; 4] = [x; 4]\n a[2] += 5\n a.sum()", (2,))
+    table.add("s3_slice_split", "x: int", "int",
+              "var v = [1, 2, 3, 4, 5]\n let (a, b) = split_at(mut v, 2)\n a[0] = x\n"
+              " b.swap(0, 1)\n a.len as int * 1000 + b.len as int * 100 + v[0] * 10 + v[3]", (7,))
+    table.add("s3_map_ops", "x: int", "int",
+              "var m: Map[str, int] = {\"a\": 1, \"b\": 2}\n m[\"a\"] += x\n"
+              " m.insert(\"c\", 9)\n m.remove(\"b\")\n"
+              " m.len as int * 1000 + m[\"a\"] * 10 + m[\"c\"]", (4,))
+    table.add("s3_map_iter", "x: int", "int",
+              "var m: Map[str, int] = {\"a\": x, \"b\": 2}\n"
+              " for (k, mut v) in m { v *= 3 }\n m[\"a\"] + m[\"b\"]", (5,))
+    table.add("s3_set_ops", "x: int", "int",
+              "var s: Set[int] = {}\n s.insert(1)\n s.insert(x)\n s.insert(1)\n"
+              " let had = s.contains(x)\n s.remove(1)\n"
+              " s.len as int * 10 + (if had { 1 } else { 0 })", (3,))
+    table.add("s3_text_ops", "s: str", "int",
+              "let t = s.upper().reversed()\n t.len as int * 100 + (s.find(\"l\") ?? 0) as int * 10"
+              " + s.count(\"l\") as int + (if s.starts_with(\"he\") { 1 } else { 0 })", ("hello",))
+    table.add("s3_text_replace", "x: int", "int",
+              "let s = \"a-b-c\"\n let r = s.replace(\"-\", \"--\")\n"
+              " let parts = \"x,y,z\".split(\",\")\n let cap = \"hello\".capitalize()\n"
+              " r.len as int * 1000 + parts.len as int * 100 + cap.len as int + x", (3,))
+    table.add("s3_string_mut", "x: int", "int",
+              "var s = \"ab\"\n s.push_str(\"cd\")\n s.push_byte('e')\n s.clear()\n"
+              " s.push_str(\"xy\")\n s.len as int * 100 + x", (4,))
+    table.add("s3_std_list", "x: int", "int",
+              "let v = [5, 2, 8, 1]\n let a = v.filter(|y| y > x).map(|y| y * 2)\n"
+              " let total = v.fold(0, |acc, y| acc + y)\n var u = v.clone()\n"
+              " u.sort_by(|p, q| q - p)\n (if v.any(|y| y == 8) { 1000 } else { 0 })"
+              " + (if v.all(|y| y > 0) { 100 } else { 0 }) + a.sum() + total + u[0]", (2,))
+    table.add("s3_closure_capture", "x: int", "int",
+              "let k = 3\n let f = |v: int| v * 2 + k\n f(x) + f(1)", (4,))
+    table.add("s3_map_slot", "x: int", "int",
+              "var m: Map[str, [int]] = {}\n m[\"a\"].push(x)\n m[\"a\"].push(2)\n"
+              " var c: Map[int, int] = {}\n c[x] += 4\n m[\"a\"].len as int * 100 + m[\"a\"][0] + c[x]", (3,))
+    table.add("s3_list_more", "x: int", "int",
+              "let v = [3, 1, 2, 1, 3, x]\n let u = v.unique()\n let cs = v.chunks(2)\n"
+              " let cnt = v.counts()\n let sorted = v.sorted()\n"
+              " u.len as int * 1000 + cs.len as int * 100 + cnt[x] * 10 + sorted[0]", (4,))
+    table.defs.append("fn s3_triple(x: int) -> int { x * 3 }")
+    table.defs.append("fn s3_apply_twice(x: int, f: fn(int) -> int) -> int { f(f(x)) }")
+    table.add("s3_fn_ptr", "x: int", "int",
+              "let f: fn(int) -> int = s3_triple\n f(x) + s3_apply_twice(x, s3_triple)", (3,))
+    table.defs.append("struct S3Box { v: int\n mut fn bump(n: int) { self.v += n }\n"
+                      " fn get() -> int { self.v * 2 } }")
+    table.add("s3_user_method", "x: int", "int",
+              "var b = S3Box { v: x }\n b.bump(5)\n b.get() + b.v", (3,))
+    table.add("s3_vec_index_trap", "x: int", "int", "let v = [1, 2]\n v[x]", (5,), trap=True)
+    table.defs.append("fn s3_panic_dyn(x: int) -> int { panic(f\"boom {x}\") }")
+    table.traps.append(("s3_panic_dyn", (3,)))
     return table
 
 

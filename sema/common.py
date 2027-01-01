@@ -306,7 +306,7 @@ class TypedProgram(_Sealed):
 
     def ends_in(self, t, seen=()) -> set[str]:
         """The `drop` functions that run when a value of this type ends."""
-        if t in seen:
+        if not t or t in seen:
             return set()
         parts = [ft for _, ft in self.structs.get(t, ())] + [ft for _, ps in self.enums.get(t, ()) for ft in ps] + list(args_of(t))
         return ({self.ends[t]} if t in self.ends else set()).union(*(self.ends_in(p, (*seen, t)) for p in parts))

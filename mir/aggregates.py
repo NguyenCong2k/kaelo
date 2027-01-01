@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from core.types import is_owned_type, split_tuple_types, type_node, args_of
+from core.types import (
+    args_of, is_owned_type, list_elem, parse_fn_ptr_type, slice_elem, split_tuple_types,
+    type_node, vec_elem,
+)
 from mir.ir import EnumDef, SCALAR_TYPES, StructDef, TEXT_TYPES
 
 
@@ -79,6 +82,51 @@ class TypeTable:
     def variant_name(self, typ: str, index: int) -> str:
         return self.enum_variants(typ)[index][0]
 
+    # ---- containers ----
+    def fn_ptr_sig(self, typ: str | None):
+        return parse_fn_ptr_type(typ) if typ else None
+
+    def vec_elem(self, typ: str | None) -> str | None:
+        return vec_elem(typ)
+
+    def slice_elem(self, typ: str | None) -> str | None:
+        return slice_elem(typ)
+
+    def list_elem(self, typ: str | None) -> str | None:
+        return list_elem(typ)
+
+    def array_parts(self, typ: str | None) -> tuple[str, int] | None:
+        if not typ or not typ.startswith("Array[") or not typ.endswith("]"):
+            return None
+        args = args_of(typ)
+        if len(args) != 2:
+            return None
+        try:
+            count = int(args[1])
+        except ValueError:
+            return None
+        return (args[0], count) if count >= 0 else None
+
+    def map_parts(self, typ: str | None) -> tuple[str, str] | None:
+        if not typ or not (typ.startswith("HashMap[") or typ.startswith("Map[")) or not typ.endswith("]"):
+            return None
+        args = args_of(typ)
+        return (args[0], args[1]) if len(args) == 2 else None
+
+    def set_elem(self, typ: str | None) -> str | None:
+        if not typ or not (typ.startswith("HashSet[") or typ.startswith("Set[")) or not typ.endswith("]"):
+            return None
+        args = args_of(typ)
+        return args[0] if len(args) == 1 else None
+
+    def is_hashable(self, typ: str) -> bool:
+        if typ in SCALAR_TYPES or typ in TEXT_TYPES:
+            return True
+        parts = split_tuple_types(typ)
+        if parts is not None:
+            return all(self.is_hashable(p) for p in parts)
+        return typ in self.structs or typ in self.enums
+
     # ---- support ----
     def is_supported(self, typ: str | None, _seen: frozenset[str] = frozenset()) -> bool:
         if typ is None:
@@ -87,8 +135,13 @@ class TypeTable:
             return self._supported[typ]
         if typ in SCALAR_TYPES or typ in TEXT_TYPES:
             return True
+        sig = self.fn_ptr_sig(typ)
+        if sig is not None:
+            params, ret = sig
+            return (all(self.is_supported(p) for p in params)
+                    and (ret == "void" or self.is_supported(ret)))
         if typ in _seen:
-            return False
+            return True  # recursive types are finite through a box/list option in sema
         nxt = _seen | {typ}
         tup = split_tuple_types(typ)
         if tup is not None:
@@ -97,6 +150,15 @@ class TypeTable:
             ok = all(self.is_supported(ft, nxt) for _n, ft in self.structs[typ].fields)
         elif typ in self.enums:
             ok = all(self.is_supported(ft, nxt) for _vn, payload in self.enums[typ].variants for ft in payload)
+        elif (elem := self.vec_elem(typ)) is not None or (elem := self.slice_elem(typ)) is not None:
+            ok = self.is_supported(elem, nxt)
+        elif (parts := self.array_parts(typ)) is not None:
+            ok = self.is_supported(parts[0], nxt)
+        elif (mp := self.map_parts(typ)) is not None:
+            ok = (self.is_supported(mp[0], nxt) and self.is_supported(mp[1], nxt)
+                  and self.is_hashable(mp[0]))
+        elif (elem := self.set_elem(typ)) is not None:
+            ok = self.is_supported(elem, nxt) and self.is_hashable(elem)
         else:
             ok = False
         if not _seen:
@@ -120,6 +182,14 @@ class TypeTable:
             found = st.drop is not None or any(self.needs_destroy(ft) for _n, ft in st.fields)
         elif typ in self.enums:
             found = any(self.needs_destroy(ft) for _vn, payload in self.enums[typ].variants for ft in payload)
+        elif (elem := self.list_elem(typ)) is not None:
+            found = self.needs_destroy(elem)
+        elif (parts := self.array_parts(typ)) is not None:
+            found = self.needs_destroy(parts[0])
+        elif (mp := self.map_parts(typ)) is not None:
+            found = self.needs_destroy(mp[0]) or self.needs_destroy(mp[1])
+        elif (elem := self.set_elem(typ)) is not None:
+            found = self.needs_destroy(elem)
         else:
             parts = split_tuple_types(typ) or ()
             found = any(self.needs_destroy(ft) for ft in parts)
@@ -141,6 +211,13 @@ class TypeTable:
             for _vn, payload in self.enums[typ].variants:
                 for ft in payload:
                     self.collect_drops(ft, out, seen)
+        elif (elem := self.list_elem(typ)) is not None or (elem := self.array_parts(typ) and self.array_parts(typ)[0]) is not None:
+            self.collect_drops(elem, out, seen)
+        elif (mp := self.map_parts(typ)) is not None:
+            self.collect_drops(mp[0], out, seen)
+            self.collect_drops(mp[1], out, seen)
+        elif (elem := self.set_elem(typ)) is not None:
+            self.collect_drops(elem, out, seen)
         else:
             for ft in split_tuple_types(typ) or ():
                 self.collect_drops(ft, out, seen)

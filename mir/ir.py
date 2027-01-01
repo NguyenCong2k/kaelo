@@ -224,10 +224,37 @@ class TextConvert:
     to_typ: str
 
 
+@dataclass(frozen=True)
+class Builtin:
+    """A collection/text/library operation; `kind` names the operation handled by mir/builtins.py."""
+    dest: int | None
+    kind: str
+    args: tuple[int, ...]
+    result_typ: str | None
+    has_receiver: bool = False
+    moved: tuple[int, ...] = ()  # argument indices whose owned local is consumed by the operation
+    meta: tuple[tuple[str, object], ...] = ()
+
+
+@dataclass(frozen=True)
+class FnRef:
+    dest: int
+    callee: str
+    typ: str
+
+
+@dataclass(frozen=True)
+class Invoke:
+    dest: int | None
+    func: int
+    args: tuple[int, ...]
+    return_type: str | None
+
+
 Instruction = (
     Const | Copy | Binary | Unary | Compare | Cast | Call | Intrinsic | Move | Drop | Forget |
     MakeStruct | MakeEnum | MakeTuple | GetField | GetTuple | EnumTest | GetVariantField |
-    ReleaseVariant | TextLength | TextEqual | TextConvert
+    ReleaseVariant | TextLength | TextEqual | TextConvert | Builtin | FnRef | Invoke
 )
 
 
@@ -261,7 +288,13 @@ class Trap:
     reason: str = "trap"
 
 
-Terminator = Jump | Branch | Return | Unreachable | Trap
+@dataclass(frozen=True)
+class TrapText:
+    """A deliberate stop whose message is a text value held in `value` (dynamic panic/assert)."""
+    value: int
+
+
+Terminator = Jump | Branch | Return | Unreachable | Trap | TrapText
 
 
 @dataclass(frozen=True)

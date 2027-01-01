@@ -215,12 +215,18 @@ fn min_i8() -> i8 { -128 }
 
     def test_rejects_unsupported_source_and_malformed_mir(self):
         sources = {
-            "list": ("fn f(x: [int]) -> int { x[0] }", "type 'Vec[i64]'"),
-            "text method": ('fn f() -> int { let s = "a"\n s.split("x").len as int }', "type 'Vec[String]'"),
-            "recursive enum": ("enum E { A, B(E?) }\nfn f(e: E) -> int { 1 }", "type 'E'"),
-            "method receiver": ("struct P { x: int\n fn get() -> int { self.x } }\nfn f() -> int { P { x: 1 }.get() }", "MethodCall .get"),
-            "print": ('fn f() -> int { print("hi")\n 1 }', "builtin 'lib_println_str'"),
-            "match mut": ("enum E { A(int), B }\nfn f() -> int { var e = E.A(1)\n match mut e { A(x) => x + 1, B => 0 } }", "builtin 'lib_take'"),
+            "parallel for": ("fn f() -> int { var s = 0\n parallel for i in 0..4 { s += 1 }\n s }",
+                             "ParallelForStmt"),
+            "parallel scope": ("fn f() -> int { var a = 0\n parallel { spawn { a = 1 } }\n a }",
+                               "ParallelScopeStmt"),
+            "mutex and lock": ("fn f() -> int { let m = Mutex.new(4)\n lock v = m { return v + 1 }\n 0 }",
+                               "type 'Mutex[i64]'"),
+            "arena": ("fn f() -> int { var a = Arena.new()\n let s = a.alloc[f32](4)\n return s.len as int }",
+                      "type 'Arena'"),
+            "extern ffI": ('extern "C" { fn abs(x: i32) -> i32 }\nfn f(x: int) -> int { abs(x as i32) as int }',
+                           "call to 'abs'"),
+            "slice quantifier": ("fn f(v: [int]) -> int\n  require forall x in v: x > 0\n{ 1 }",
+                                 "Quantifier over a non-range iterable"),
         }
         for label, (source, reason) in sources.items():
             with self.subTest(label=label):
@@ -1046,6 +1052,563 @@ fn clampf(x: float, lo: float, hi: float) -> float { x.clamp(lo, hi) }
         for name, args in cases:
             with self.subTest(name=name, args=args):
                 self.assert_same(typed, program, name, args)
+
+    def test_collections_text_closures_and_output_differential(self):
+        source = """struct P { x: int, y: int
+ mut fn bump(n: int) { self.x += n }
+ fn sum() -> int { self.x + self.y } }
+struct Jar { n: int
+  mut fn drop() { if self.n > 0 { panic("jar") } } }
+enum Shade { Red, Blue }
+fn vec_basic(x: int) -> int {
+  var v = [3, 1, 4, 1, 5]
+  v.push(x)
+  let last = v.pop()
+  v.insert(1, 9)
+  let removed = v.remove(2)
+  v.swap(0, 2)
+  v.reverse()
+  v.sort()
+  v.extend([7, 8])
+  v.truncate(6)
+  var s = 0
+  for item in v { s += item }
+  s * 1000 + last * 100 + removed * 10 + v.len as int
+}
+fn vec_nested(x: int) -> int {
+  var grid = [[1, 2], [3, 4]]
+  grid[1].push(x)
+  grid[0][1] = 9
+  var ps = [P { x: 1, y: 2 }, P { x: 3, y: 4 }]
+  ps[1].x = x
+  for mut p in ps { p.y += 10 }
+  grid[1][2] + ps[1].x * 100 + ps[0].y * 1000 + ps[1].y * 10000
+}
+fn vec_more(x: int) -> int {
+  var v = [5, 4, 3, 2, 1]
+  let a = v.first() ?? 0
+  let b = v.last() ?? 0
+  let c = v.get(2) ?? 0
+  v.resize(3, x)
+  var cl = v.clone()
+  cl.push(99)
+  v[0] = 7
+  a * 100000 + b * 10000 + c * 1000 + v.len as int * 10 + cl.len as int + v[2]
+}
+fn vec_drop_ok() -> int { var v = [Jar { n: 0 }, Jar { n: 0 }]
+  v.clear()
+  v.len as int }
+fn vec_drop_bad() -> int { var v = [Jar { n: 0 }, Jar { n: 1 }]
+  v.clear()
+  1 }
+fn vec_end_bad() -> int { var v = [Jar { n: 1 }]
+  0 }
+fn vec_pop_bad() -> int { var v = [Jar { n: 1 }]
+  let j = v.pop()
+  j.n }
+fn map_drop_bad() -> int { var m: Map[int, Jar] = {}
+  m.insert(1, Jar { n: 1 })
+  m.remove(1)
+  1 }
+fn map_drop_ok() -> int { var m: Map[int, Jar] = {}
+  m.insert(1, Jar { n: 0 })
+  m.remove(1)
+  m.len as int }
+fn arr_ops(x: int) -> int {
+  var a: [int; 4] = [4, 1, 3, 2]
+  a.swap(0, 3)
+  a[1] = x
+  var b = a
+  b[2] = 99
+  a.reverse()
+  a.sort()
+  var f: [int; 3] = [x; 3]
+  f[1] += 5
+  a.sum() + b[2] * 1000 + f[1] * 100 + a[0]
+}
+fn arr_grid(x: int) -> int {
+  var g: [[int; 2]; 2] = [[1, 2], [3, 4]]
+  g[1][0] = x
+  let s = g[1][0] + g[0][1]
+  s
+}
+fn slice_ops(x: int) -> int {
+  var v = [1, 2, 3, 4, 5, 6]
+  let (a, b) = split_at(mut v, 2)
+  a[0] = x
+  b.swap(0, 2)
+  var total = a.len as int * 1000 + b.len as int * 100
+  for y in a { total += y }
+  for y in b { total += y }
+  total + v[0] * 10 + v[3]
+}
+fn slice_mut(x: int) -> int {
+  var a: [int; 4] = [10, 20, 30, 40]
+  let s = a.as_mut_slice()
+  s[1] = x
+  s.swap(0, 3)
+  var t: Slice[int] = s
+  t[2] += 1
+  a[0] * 1000 + a[1] * 100 + a[2] * 10 + a[3]
+}
+fn map_ops(x: int) -> int {
+  var m: Map[str, int] = {"a": 1, "b": 2}
+  m["c"] = x
+  m["a"] += 5
+  m.insert("d", 7)
+  let has = m.contains("b") and not m.contains("z")
+  let got = m.get("c") ?? 0
+  let keys = m.keys()
+  var total = 0
+  for (k, v) in m { total += v }
+  for (k, mut v) in m { v += 1 }
+  let removed = m.remove("d")
+  keys.len as int * 10000 + m.len as int * 1000 + total * 10 + got + (if has { 1 } else { 0 }) + (if removed and m["a"] == 7 { 100 } else { 0 })
+}
+fn map_key_kinds(x: int) -> int {
+  var b: Map[bool, int] = {}
+  b.insert(true, 4)
+  b.insert(false, 7)
+  var e: Map[Shade, int] = {}
+  e[Shade.Red] = x
+  e[Shade.Blue] = 2
+  var t: Map[(int, str), int] = {}
+  t[(1, "a")] = 10
+  t[(2, "b")] = 20
+  e[Shade.Red] += 3
+  (b.get(true) ?? 0) * 100000 + e[Shade.Red] * 1000 + (t.get((2, "b")) ?? 0) * 10 + e.len as int
+}
+fn map_iter_mut(x: int) -> int {
+  var m: Map[str, int] = {"a": x, "b": 2}
+  for (k, mut v) in m { v += 10 }
+  m["a"] * 100 + m["b"]
+}
+fn set_ops(x: int) -> int {
+  var s: Set[int] = {}
+  s.insert(1)
+  s.insert(x)
+  s.insert(1)
+  let had = s.contains(x)
+  let removed = s.remove(1)
+  var t: Set[str] = {}
+  t.insert("a")
+  t.insert("b")
+  s.len as int * 1000 + t.len as int * 100 + (if had { 10 } else { 0 }) + (if removed { 1 } else { 0 }) + (if s.contains(1) { 3 } else { 0 })
+}
+fn text_ops(s: str) -> int {
+  let a = s.upper()
+  let b = s.lower()
+  let c = s.reversed()
+  let d = s.trim()
+  let e = s.replace("l", "L")
+  let f = s.repeat(2)
+  let parts = s.split("l")
+  let found = s.find("lo") ?? 0
+  let cnt = s.count("l")
+  let sw = s.starts_with("he")
+  let ew = s.ends_with("lo")
+  a.len as int + b.len as int * 10 + c[0] as int * 100 + d.len as int * 1000 + e.len as int * 10000 + f.len as int * 100000 + parts.len as int * 1000000 + found as int * 100 + cnt * 10000000 + (if sw and ew { 7 } else { 0 })
+}
+fn text_more(s: str) -> int {
+  let chars = s.chars()
+  let words = s.words()
+  let lines = s.lines()
+  let n = s.to_int() ?? -1
+  let f = "2.5".to_float() ?? 0.0
+  let cap = s.capitalize()
+  let isdig = "123".is_digit()
+  let isalpha = "abc".is_alpha()
+  let sub = s[1..s.len - 1]
+  let first = s[0]
+  chars.len as int * 100000 + words.len as int * 10000 + lines.len as int * 1000 + n * 100 + first as int + sub.len as int + (if isdig and isalpha { 7 } else { 0 }) + cap.len as int
+}
+fn text_unicode(s: str) -> int {
+  s.len as int * 1000 + s.char_count() as int * 100 + s.chars().len as int * 10 + s.reversed().len as int
+}
+fn std_list(x: int) -> int {
+  let v = [5, 2, 8, 1, 9, 2]
+  let a = v.map(|y| y * 2 + x)
+  let b = v.filter(|y| y > x)
+  let c = v.any(|y| y > 8)
+  let d = v.all(|y| y > 0)
+  let e = v.find(|y| y == 2) ?? -1
+  let f = v.count(|y| y == 2)
+  let g = v.take(3)
+  let h = v.skip(2)
+  let total = v.fold(0, |acc, y| acc + y)
+  var u = v.clone()
+  u.sort_by(|p, q| p - q)
+  let a0 = a[0]
+  a0 + b.sum() * 10 + (if c { 100 } else { 0 }) + (if d { 1000 } else { 0 }) + e * 10000 + f * 100000 + g.len as int * 1000000 + h.sum() * 10000000 + total
+}
+fn fn_ptrs(x: int) -> int {
+  let f = |v: int| v * 3 + x
+  f(4) + apply(x, half) * 100
+}
+fn half(x: int) -> int { x / 2 }
+fn apply(x: int, f: fn(int) -> int) -> int { f(x) + 1 }
+fn user_methods(x: int) -> int {
+  var p = P { x: x, y: 2 }
+  p.bump(3)
+  p.sum() * 100 + p.x
+}
+fn output_case(s: str) -> int {
+  let p = P { x: 3, y: 4 }
+  print(p)
+  print(s.upper())
+  let txt = f"{p} {s} {7} {true}"
+  txt.len as int
+}
+fn map_end_bad() -> int { var m: Map[int, Jar] = {}
+  m.insert(1, Jar { n: 1 })
+  0 }
+fn map_replace_bad() -> int { var m: Map[int, Jar] = {}
+  m.insert(1, Jar { n: 1 })
+  m.insert(1, Jar { n: 0 })
+  0 }
+fn string_mut() -> int {
+  var s = "ab"
+  s.push_str("cd")
+  s.push_byte('e')
+  let n = s.len as int
+  let t = s.clone()
+  s.clear()
+  n * 100 + s.len as int + t.len as int * 10
+}
+fn string_more() -> int {
+  let a = "  xy ".trim_start()
+  let b = "  xy ".trim_end()
+  let c = "pre_x_y".strip_prefix("pre_") ?? "no"
+  let d = "abc.txt".strip_suffix(".txt") ?? "no"
+  let e = "a:b:c".split_once(":") ?? ("x", "y")
+  let f = "ab".repeat(0).len as int
+  let g = "abc".reversed()
+  a.len as int * 100000 + b.len as int * 10000 + c.len as int * 1000 + d.len as int * 100 + e.0.len as int * 10 + f + g.len as int
+}
+fn format_case() -> int {
+  let v = [1, 2, 3]
+  let m: Map[str, int] = {"a": 1, "b": 2}
+  var s: Set[int] = {}
+  s.insert(1)
+  s.insert(2)
+  let e: int? = Some(5)
+  let n: int? = None
+  print(v)
+  print(m)
+  print(s)
+  print(e)
+  print(n)
+  print(f"{v} {m} {s} {e} {n} {1.5}")
+  print("plain")
+  print(7)
+  print(true)
+  1
+}
+fn dyn_panic(x: int) -> int {
+  if x > 0 { panic(f"bad {x}") }
+  x
+}
+fn assert_case(x: int) -> int {
+  assert(x > 0, f"small {x}")
+  x
+}
+fn map_vec_push() -> int {
+  var m: Map[str, [int]] = {}
+  m["a"].push(1)
+  m["a"].push(2)
+  m["a"].len as int * 10 + m["a"][1]
+}
+fn map_str_slot() -> int {
+  var m: Map[str, str] = {}
+  m["a"] += "x"
+  m["a"] += "y"
+  m["a"].len as int
+}
+fn map_count() -> int {
+  let v = [3, 1, 2, 1, 3]
+  let c = v.counts()
+  c[3] * 100 + c[1] * 10 + c[2]
+}
+fn map_vec_owned_slot() -> int {
+  var m: Map[str, [str]] = {}
+  m["a"].push("hi")
+  m["a"].push("there")
+  m["a"].len as int * 10 + m["a"][1].len as int
+}
+fn list_more() -> int {
+  let v = [3, 1, 2, 1, 3]
+  let u = v.unique()
+  let cs = v.chunks(2)
+  let ws = v.windows(2)
+  let z = v.zip([10, 20, 30, 40, 50])
+  let en = v.enumerate()
+  let cnt = v.counts()
+  let flat = [[1, 2], [3]].flatten()
+  let sorted = v.sorted()
+  u.len as int * 100000 + cs.len as int * 10000 + ws.len as int * 1000 + z.len as int * 100 + en.len as int * 10 + cnt.len as int + flat.sum() + sorted[0]
+}
+fn clone_nested() -> int {
+  var v = [[1], [2]]
+  var w = v.clone()
+  w[0].push(9)
+  var m: Map[str, [int]] = {"a": [1]}
+  var m2 = m.clone()
+  m2["a"].push(7)
+  m2.insert("b", [3])
+  var s: Set[str] = {}
+  s.insert("x")
+  var s2 = s.clone()
+  s2.insert("y")
+  v[0].len as int * 10000 + w[0].len as int * 1000 + m["a"].len as int * 100 + m2["a"].len as int * 10 + m2.len as int + s.len as int + s2.len as int
+}
+fn vec_replace_old_bad() -> int { var v = [Jar { n: 1 }, Jar { n: 0 }]
+  v[0] = Jar { n: 0 }
+  1 }
+fn vec_replace_new_bad() -> int { var v = [Jar { n: 0 }, Jar { n: 0 }]
+  v[0] = Jar { n: 1 }
+  1 }
+fn vec_assign_old_bad() -> int { var v = [Jar { n: 1 }]
+  v = [Jar { n: 0 }]
+  1 }
+fn vec_insert_remove_bad() -> int { var v = [Jar { n: 0 }]
+  v.insert(0, Jar { n: 1 })
+  let x = v.remove(1)
+  x.n }
+fn vec_eq() -> bool {
+  let a = [1, 2, 3]
+  let b = [1, 2, 3]
+  let c = [1, 2, 4]
+  a == b and a != c
+}
+fn map_set_eq() -> bool {
+  var a: Map[str, int] = {"x": 1, "y": 2}
+  var b: Map[str, int] = {"y": 2, "x": 1}
+  var s: Set[int] = {}
+  s.insert(1)
+  var t: Set[int] = {}
+  t.insert(1)
+  t.insert(2)
+  a == b and s != t
+}
+fn map_values_items() -> int {
+  var m: Map[str, int] = {"a": 1, "b": 2}
+  let v = m.values()
+  let it = m.items()
+  v.sum() * 100 + it.len as int * 10 + it[1].0.len as int
+}
+fn set_std() -> int {
+  var a: Set[int] = {}
+  a.insert(1)
+  a.insert(2)
+  var b: Set[int] = {}
+  b.insert(2)
+  b.insert(3)
+  let u = a.union(b)
+  let i = a.intersection(b)
+  let d = a.difference(b)
+  u.len as int * 100 + i.len as int * 10 + d.len as int + (if a.is_subset(u) { 1 } else { 0 })
+}
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["vec_basic", "vec_nested", "vec_more", "vec_drop_ok", "vec_drop_bad", "vec_end_bad",
+                 "vec_pop_bad", "map_drop_bad", "map_drop_ok", "map_end_bad", "map_replace_bad",
+                 "arr_ops", "arr_grid", "slice_ops", "slice_mut", "map_ops", "map_key_kinds",
+                 "map_iter_mut", "set_ops", "text_ops", "text_more", "text_unicode", "std_list",
+                 "fn_ptrs", "user_methods", "string_mut", "string_more", "format_case",
+                 "dyn_panic", "assert_case", "map_vec_push", "map_str_slot", "map_count",
+                 "map_vec_owned_slot", "list_more", "clone_nested", "vec_replace_old_bad",
+                 "vec_replace_new_bad", "vec_assign_old_bad", "vec_insert_remove_bad", "vec_eq",
+                 "map_set_eq", "map_values_items", "set_std"]
+        program = lower_program(typed, names)
+        cases = [
+            ("vec_basic", (6,)), ("vec_basic", (-3,)), ("vec_nested", (7,)), ("vec_more", (9,)),
+            ("vec_drop_ok", ()), ("vec_drop_bad", ()), ("vec_end_bad", ()), ("vec_pop_bad", ()),
+            ("map_drop_bad", ()), ("map_drop_ok", ()), ("map_end_bad", ()), ("map_replace_bad", ()),
+            ("arr_ops", (5,)), ("arr_grid", (8,)), ("slice_ops", (9,)), ("slice_mut", (7,)),
+            ("map_ops", (4,)), ("map_key_kinds", (3,)), ("map_iter_mut", (1,)), ("set_ops", (5,)),
+            ("text_ops", ("hello",)), ("text_more", ("12",)), ("text_more", ("abc",)),
+            ("text_unicode", ("h\u00e9llo",)), ("std_list", (3,)), ("fn_ptrs", (6,)),
+            ("user_methods", (5,)), ("string_mut", ()), ("string_more", ()), ("format_case", ()),
+            ("dyn_panic", (0,)), ("dyn_panic", (4,)), ("assert_case", (3,)), ("assert_case", (-1,)),
+            ("map_vec_push", ()), ("map_str_slot", ()), ("map_count", ()), ("map_vec_owned_slot", ()),
+            ("list_more", ()), ("clone_nested", ()), ("vec_replace_old_bad", ()),
+            ("vec_replace_new_bad", ()), ("vec_assign_old_bad", ()), ("vec_insert_remove_bad", ()),
+            ("vec_eq", ()), ("map_set_eq", ()), ("map_values_items", ()), ("set_std", ()),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+
+        # print/f-string output and dynamic panic/assert messages match the AST interpreter.
+        vm = Interpreter(typed)
+        out = []
+        self.assertEqual(1, run(program, "format_case", output=out))
+        vm.call_function("format_case", [])
+        self.assertEqual(vm.printed, out)
+        self.assertEqual(
+            ["[1, 2, 3]\n", '{"a": 1, "b": 2}\n', "{1, 2}\n", "5\n", "None\n",
+             '[1, 2, 3] {"a": 1, "b": 2} {1, 2} 5 None 1.5\n', "plain\n", "7\n", "true\n"], out)
+        for name, args, expected in (("dyn_panic", (4,), "bad 4"), ("assert_case", (-1,), "small -1")):
+            with self.subTest(name=name, args=args):
+                self.assertEqual(expected, self._trap_text(typed, name, args))
+                self.assertEqual(expected, self._mir_trap_text(program, name, args))
+
+    def test_verifier_builtin_and_function_pointer_matrix(self):
+        from mir import (
+            Block, Branch, Builtin, Const, Copy, Drop, FnRef, Invoke, Jump, Local, MirFunction,
+            MirProgram, MirVerifyError, Return, TrapText, verify_program,
+        )
+
+        def fn(name, locals_, instructions, term, *, ret="i64", params=()):
+            return MirFunction(name, tuple(params), ret, tuple(locals_),
+                               (Block("entry", tuple(instructions), term),), "entry")
+
+        i64x = Local(0, "x", "i64", kind="param")
+        ri = Local(3, "n", "i64")
+        g = MirFunction("g", (0,), "i64", (i64x, ri),
+                        (Block("entry", (Copy(3, 0),), Return(3)),), "entry")
+        vec = Local(0, "v", "Vec[i64]", mutable=True)
+        item = Local(1, "item", "i64")
+        out = Local(2, "out", "i64")
+        owned_vec = Local(0, "v", "Vec[String]", mutable=True, owned=True)
+        owned_str = Local(1, "s", "String", owned=True)
+        fnptr = Local(1, "f", "fn(i64) -> i64")
+        half_str = MirFunction("half_str", (0,), "i64",
+                               (Local(0, "s", "String", kind="param"), Local(1, "r", "i64")),
+                               (Block("entry", (Const(1, 1, "i64"),), Return(1)),), "entry")
+        valid = [
+            MirProgram((fn("vec", (vec, item, out),
+                           (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                            Const(1, 5, "i64"),
+                            Builtin(None, "vec_push", (0, 1), None, True, (), ()),
+                            Builtin(2, "__getitem", (0, 1), "i64", True, (), ())),
+                           Return(2)),)),
+            MirProgram((fn("owned_builtin", (owned_vec, owned_str),
+                           (Builtin(0, "vec_new", (), "Vec[String]", False, (), ()),
+                            Builtin(1, "lib_new", (), "String", False, (), ()),
+                            Builtin(None, "vec_push", (0, 1), None, True, (1,), ()),
+                            Drop(0)),
+                           Return(None), ret=None),)),
+            MirProgram((fn("trap_text", (Local(0, "m", "Str"),), (Const(0, "stop", "Str"),),
+                           TrapText(0), ret=None),)),
+            MirProgram((
+                fn("call_ptr", (i64x, fnptr, ri),
+                   (FnRef(1, "g", "fn(i64) -> i64"), Invoke(3, 1, (0,), "i64")),
+                   Return(3), params=(0,)),
+                g)),
+            MirProgram((
+                fn("call_owned_ptr",
+                   (Local(0, "s", "String", owned=True), Local(1, "f", "fn(String) -> i64"), ri),
+                   (Builtin(0, "lib_new", (), "String", False, (), ()),
+                    FnRef(1, "half_str", "fn(String) -> i64"),
+                    Invoke(3, 1, (0,), "i64")),
+                   Return(3)),
+                half_str)),
+        ]
+        for program in valid:
+            verify_program(program)
+
+        bad_vec = Local(0, "v", "i64")
+        bads = [
+            ("unknown_kind", "unknown Builtin", fn(
+                "unknown_kind", (ri,), (Builtin(3, "nope", (), "i64", False, (), ()),), Return(3))),
+            ("malformed_args", "malformed args", fn(
+                "malformed_args", (ri,), (Builtin(3, "__len", (0.5,), "i64", False, (), ()),), Return(3))),
+            ("receiver_needs_arg", "needs a receiver", fn(
+                "receiver_needs_arg", (ri,), (Builtin(3, "vec_push", (), None, True, (), ()),), Return(3))),
+            ("void_dest", "must not have a destination", fn(
+                "void_dest", (ri,), (Builtin(3, "vec_push", (3,), None, True, (), ()),), Return(3))),
+            ("missing_dest", "needs a destination", fn(
+                "missing_dest", (ri,), (Builtin(None, "__len", (3,), "i64", True, (), ()),), Return(0))),
+            ("dest_type", "dest has type", fn(
+                "dest_type", (bad_vec, ri), (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),), Return(0))),
+            ("unsupported_result", "unsupported result type", fn(
+                "unsupported_result", (Local(0, "s", "Str"), ri),
+                (Builtin(3, "__len", (0,), "Arena", True, (), ()),), Return(3))),
+            ("moved_out_of_range", "out of range", fn(
+                "moved_out_of_range", (Local(0, "s", "Str"), ri),
+                (Builtin(3, "__len", (0,), "i64", True, (4,), ()),), Return(3))),
+            ("moved_receiver", "cannot consume its receiver", fn(
+                "moved_receiver", (owned_vec, item, ri),
+                (Builtin(None, "vec_push", (0, 1), None, True, (0,), ()),), Return(0))),
+            ("moved_not_owned", "is not an owned local", fn(
+                "moved_not_owned", (vec, item, ri),
+                (Builtin(None, "vec_push", (0, 1), None, True, (1,), ()),), Return(0))),
+            ("moved_duplicate", "repeats a moved index", fn(
+                "moved_duplicate", (owned_vec, owned_str, ri),
+                (Builtin(1, "lib_new", (), "String", False, (), ()),
+                 Builtin(None, "vec_push", (0, 1), None, True, (1, 1), ()),), Return(0))),
+            ("meta_malformed", "malformed metadata", fn(
+                "meta_malformed", (Local(0, "s", "Str"), ri),
+                (Builtin(3, "__len", (0,), "i64", True, (), (("x",),)),), Return(3))),
+            ("trap_text_nontext", "expected text", fn(
+                "trap_text_nontext", (Local(0, "n", "i64"),), (Const(0, 1, "i64"),), TrapText(0), ret=None)),
+            ("trap_text_unset", "possibly uninitialized text", MirFunction(
+                "trap_text_unset", (0,), None,
+                (Local(0, "c", "bool", kind="param"), Local(1, "m", "Str")),
+                (Block("entry", (), Branch(0, "a", "b")),
+                 Block("a", (Const(1, "x", "Str"),), Jump("join")),
+                 Block("b", (), Jump("join")),
+                 Block("join", (), TrapText(1))), "entry")),
+        ]
+        for label, needle, bad_fn in bads:
+            with self.subTest(label=label):
+                with self.assertRaises(MirVerifyError) as raised:
+                    MirProgram((bad_fn,)).verify()
+                self.assertIn(needle, str(raised.exception))
+
+        i64_fn = "fn(i64) -> i64"
+        ptr_bads = [
+            ("fnref_not_fn", "non-function type", fn(
+                "fnref_not_fn", (ri,), (FnRef(3, "g", "i64"),), Return(3))),
+            ("fnref_dest_type", "dest has type", fn(
+                "fnref_dest_type", (ri,), (FnRef(3, "g", i64_fn),), Return(3))),
+            ("fnref_empty", "empty callee", fn(
+                "fnref_empty", (ri, Local(4, "f", i64_fn)), (FnRef(4, "", i64_fn),), Return(0))),
+            ("fnref_unknown", "unknown function", fn(
+                "fnref_unknown", (ri, Local(4, "f", i64_fn)), (FnRef(4, "missing", i64_fn),), Return(0))),
+            ("fnref_signature", "does not match", fn(
+                "fnref_signature", (ri, Local(4, "f", "fn(i64, i64) -> i64")),
+                (FnRef(4, "g", "fn(i64, i64) -> i64"),), Return(0))),
+            ("invoke_non_fn", "non-function type", fn(
+                "invoke_non_fn", (ri, Local(1, "f", "i64")), (Invoke(3, 1, (), "i64"),), Return(3))),
+            ("invoke_arity", "passes 0 args", fn(
+                "invoke_arity", (i64x, fnptr, ri),
+                (FnRef(1, "g", i64_fn), Invoke(3, 1, (), "i64")), Return(3), params=(0,))),
+            ("invoke_return", "declares return", fn(
+                "invoke_return", (i64x, fnptr, ri),
+                (FnRef(1, "g", i64_fn), Invoke(3, 1, (0,), "bool")), Return(3), params=(0,))),
+            ("invoke_arg_type", "expected i64", fn(
+                "invoke_arg_type", (i64x, fnptr, ri, Local(4, "b", "bool", kind="param")),
+                (FnRef(1, "g", i64_fn), Invoke(3, 1, (4,), "i64")), Return(3), params=(0, 4))),
+            ("invoke_owned_unowned", "gives away an unowned local", fn(
+                "invoke_owned_unowned",
+                (Local(0, "s", "String"), Local(1, "f", "fn(String) -> i64"), ri),
+                (FnRef(1, "half_str", "fn(String) -> i64"), Invoke(3, 1, (0,), "i64")), Return(3))),
+            ("invoke_void_dest", "void Invoke must not have a destination", fn(
+                "invoke_void_dest", (i64x, Local(1, "f", "fn(i64)"), ri),
+                (FnRef(1, "gvoid", "fn(i64)"), Invoke(3, 1, (0,), None)), Return(3), params=(0,))),
+            ("invoke_missing_dest", "non-void Invoke needs a destination", fn(
+                "invoke_missing_dest", (i64x, fnptr, ri),
+                (FnRef(1, "g", i64_fn), Invoke(None, 1, (0,), "i64")), Return(3), params=(0,))),
+            ("invoke_consumed_read", "possibly uninitialized", fn(
+                "invoke_consumed_read",
+                (Local(0, "s", "String", owned=True), Local(1, "f", "fn(String) -> i64"),
+                 Local(2, "out", "i64"), Local(3, "size", "usize")),
+                (Builtin(0, "lib_new", (), "String", False, (), ()),
+                 FnRef(1, "half_str", "fn(String) -> i64"),
+                 Invoke(2, 1, (0,), "i64"),
+                 Builtin(3, "__len", (0,), "usize", True, (), ())),
+                Return(2))),
+        ]
+        gvoid = MirFunction("gvoid", (0,), None, (i64x,),
+                            (Block("entry", (), Return(None)),), "entry")
+        for label, needle, bad_fn in ptr_bads:
+            with self.subTest(label=label):
+                with self.assertRaises(MirVerifyError) as raised:
+                    MirProgram((bad_fn, g, gvoid, half_str)).verify()
+                self.assertIn(needle, str(raised.exception))
 
     def test_fuel_budget_and_packaging_contracts(self):
         spin = MirProgram((MirFunction("spin", (), None, (), (Block("entry", (), Jump("entry")),), "entry"),))

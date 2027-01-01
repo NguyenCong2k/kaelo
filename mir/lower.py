@@ -12,24 +12,27 @@ Collections, borrowed views, closures, interfaces, threads, FFI and other builti
 from __future__ import annotations
 
 from typing import Iterable
+from types import SimpleNamespace
 
 from dataclasses import dataclass, field
 
 from core.layout import FLOAT_TYPES, INT_TYPES
 from core.tree import (
-    AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, Compare, CompoundAssignStmt,
-    ContinueStmt, DeferStmt, EnumInit, ExprStmt, Field, ForStmt, IfExpr, IfStmt, Implies,
-    InOutArg, LetStmt, Lit, Match, MethodCall, OldExpr, Quantifier, RangeExpr, ReturnStmt,
-    StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt,
+    AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare,
+    CompoundAssignStmt, ContinueStmt, DeferStmt, EnumInit, ExprStmt, Field, ForStmt, Function,
+    IfExpr, IfStmt, Implies, InOutArg, Index, LetStmt, Lit, Match, MethodCall, OldExpr, Param,
+    Quantifier, RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary,
+    UnsafeStmt, Var, WhileStmt, walk,
 )
 from sema.common import int_range
 from mir.aggregates import TypeTable
+from mir.builtins import DESTRUCTIVE_KINDS, SUPPORTED_KINDS as BUILTIN_KINDS
 from mir.ir import (
-    Binary as MirBinary, Block, Branch, Call as MirCall, Cast as MirCast, Compare as MirCompare,
-    Const, Copy, Drop, EnumDef, EnumTest, Forget, GetField, GetTuple, GetVariantField,
-    Intrinsic as MirIntrinsic, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction, MirProgram,
+    Binary as MirBinary, Block, Branch, Builtin, Call as MirCall, Cast as MirCast, Compare as MirCompare,
+    Const, Copy, Drop, EnumDef, EnumTest, Forget, FnRef, GetField, GetTuple, GetVariantField,
+    Intrinsic as MirIntrinsic, Invoke, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction, MirProgram,
     MirUnsupported, Move, ReleaseVariant, Return, SCALAR_TYPES, StructDef, TEXT_TYPES, TextConvert,
-    TextEqual, TextLength, Trap, Unary as MirUnary, Unreachable,
+    TextEqual, TextLength, Trap, TrapText, Unary as MirUnary, Unreachable,
 )
 from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, method_result, to_f32
 from mir.verify import verify_program
@@ -253,6 +256,26 @@ class _Builder:
                 fields.append(lid)
             self._emit(MakeEnum(dest, typ, variant, tuple(fields)))
             return
+        if self.types.vec_elem(typ) is not None:
+            self._emit(Builtin(dest, "vec_new", (), typ, False, (), (("has_capacity", False),)))
+            return
+        if (ap := self.types.array_parts(typ)) is not None:
+            items = []
+            for _ in range(ap[1]):
+                lid = self._temp(ap[0], "_dflt", owned=self.types.is_owned(ap[0]))
+                self._emit_default(lid, ap[0], node)
+                items.append(lid)
+            moved = tuple(i for i, lid in enumerate(items)
+                          if self.types.is_owned(ap[0]) and self.locals_by_id[lid].owned)
+            self._emit(Builtin(dest, "array_of", tuple(items), typ, False, moved,
+                               (("elem", ap[0]), ("len", ap[1]))))
+            return
+        if self.types.map_parts(typ) is not None:
+            self._emit(Builtin(dest, "lib_map_new", (), typ, False, (), ()))
+            return
+        if self.types.set_elem(typ) is not None:
+            self._emit(Builtin(dest, "lib_set_new", (), typ, False, (), ()))
+            return
         raise MirUnsupported(f"default value of type {typ!r}", self.name, node)
 
     def _transfer(self, dest: int, source: int) -> None:
@@ -262,6 +285,100 @@ class _Builder:
             self._emit(Move(dest, source))
         else:
             self._emit(Copy(dest, source))
+
+    def _meta_of(self, bi, extra: dict | None = None) -> tuple[tuple[str, object], ...]:
+        out: dict[str, object] = {}
+        for key, value in (bi or {}).items():
+            if key in ("kind", "receiver", "params", "lent_key"):
+                continue
+            if value is None or isinstance(value, (str, int, bool)):
+                out[key] = value
+            elif isinstance(value, tuple) and all(isinstance(x, (str, int, bool)) for x in value):
+                out[key] = value
+        for key, value in (extra or {}).items():
+            if value is not None:
+                out[key] = value
+        return tuple(sorted(out.items()))
+
+    def _clone_local(self, source: int, typ: str, stem: str = "_clone") -> int:
+        dest = self._temp(typ, stem, owned=self.types.is_owned(typ))
+        self._emit(Builtin(dest, "__clone", (source,), typ, True, (), ()))
+        return dest
+
+    def _builtin_moved(self, kind: str, has_receiver: bool, full_args: list[int],
+                       arg_types: list[str], bi) -> list[int]:
+        rel: list[int] = []
+        if kind == "vec_push":
+            rel = [1]
+        elif kind == "lib_insert":
+            rel = [1, 2]
+        elif kind == "lib_set_insert":
+            rel = [1]
+        elif kind == "array_of":
+            rel = list(range(len(full_args)))
+        elif kind == "array_fill":
+            rel = [0]
+        elif kind == "vec_resize":
+            rel = [2]
+        elif kind == "lib_box":
+            rel = [0]
+        moved = []
+        for index in rel:
+            if not 0 <= index < len(full_args):
+                continue
+            if not self.types.is_owned(arg_types[index]):
+                continue
+            arg = full_args[index]
+            if not self._is_owned(arg):
+                cloned = self._clone_local(arg, arg_types[index], "_moved")
+                full_args[index] = cloned
+                arg = cloned
+            moved.append(index)
+        return moved
+
+    def _emit_generic_builtin(self, kind: str, receiver, arg_exprs, result_typ: str | None,
+                              bi=None, *, has_receiver: bool | None = None,
+                              meta_extra: dict | None = None, moved_override=None,
+                              result_owned: bool | None = None) -> int | None:
+        if kind not in BUILTIN_KINDS:
+            raise MirUnsupported(f"builtin {kind!r}", self.name, receiver)
+        if has_receiver is None:
+            has_receiver = receiver is not None
+        full_args: list[int] = []
+        arg_types: list[str] = []
+        if has_receiver:
+            if receiver is None:
+                raise MirUnsupported(f"builtin {kind!r} needs a receiver", self.name, receiver)
+            if isinstance(receiver, Var):
+                recv = self._target_local(receiver, receiver)
+            else:
+                recv = self.lower_expr(receiver)
+            if recv is None:
+                raise MirUnsupported(f"void receiver for builtin {kind!r}", self.name, receiver)
+            full_args.append(recv)
+            arg_types.append(self._local_type(recv))
+        for arg in arg_exprs or ():
+            if isinstance(arg, InOutArg):
+                raise MirUnsupported(f"inout argument to builtin {kind!r}", self.name, arg)
+            value = self.lower_expr(arg)
+            if value is None:
+                raise MirUnsupported(f"void argument to builtin {kind!r}", self.name, arg)
+            full_args.append(value)
+            arg_types.append(self._local_type(value))
+        moved = (self._builtin_moved(kind, has_receiver, full_args, arg_types, bi)
+                 if moved_override is None else list(moved_override))
+        if result_typ == "void":
+            result_typ = None
+        if result_typ is not None:
+            self._require_type(result_typ, receiver)
+        if result_typ is None:
+            dest = None
+        else:
+            owned = self.types.is_owned(result_typ) if result_owned is None else result_owned
+            dest = self._temp(result_typ, "_builtin", owned=owned)
+        self._emit(Builtin(dest, kind, tuple(full_args), result_typ, has_receiver,
+                           tuple(moved), self._meta_of(bi, meta_extra)))
+        return dest
 
     def _finish_return(self, value_local: int | None) -> None:
         if self.ensure_label is None:
@@ -340,8 +457,6 @@ class _Builder:
 
     def _lower_stmt(self, s) -> None:
         if isinstance(s, LetStmt):
-            if s.lent:
-                raise MirUnsupported("lent binding", self.name, s)
             typ = self.tf.decl_types.get(s.node_id, self.tf.expr_types.get(s.value.node_id))
             self._require_type(typ, s)
             value = self.lower_expr(s.value)
@@ -349,11 +464,14 @@ class _Builder:
                 raise MirUnsupported("let of a void expression", self.name, s)
             if self._local_type(value) != typ:
                 raise MirUnsupported("let binding type mismatch", self.name, s)
-            owned = self.types.is_owned(typ)
+            owned = self.types.is_owned(typ) and not s.lent
             lid = self._new_local(s.name, typ, s.mutable, "let", s.node_id, owned=owned)
             if owned:
                 self.scopes[-1].owned.append(lid)
-            self._transfer(lid, value)
+            if s.lent:
+                self._emit(Copy(lid, value))
+            else:
+                self._transfer(lid, value)
             self.decl_local[s.node_id] = lid
             return
         if isinstance(s, AssignStmt):
@@ -363,22 +481,24 @@ class _Builder:
             self._write_place(s.target, value, s)
             return
         if isinstance(s, CompoundAssignStmt):
-            root, _steps = self._place(s.target, s)
+            root, steps = self._place(s.target, s)
             if not self.locals_by_id[root].mutable:
                 raise MirUnsupported("compound assignment to an immutable local", self.name, s)
-            typ = self._local_type(root) if not _steps else _steps[-1][2]
+            typ = self._place_type(root, steps)
             if typ in FLOAT_TYPES:
                 if s.op not in FLOAT_BINARY_OPS:
                     raise MirUnsupported(f"compound assignment {s.op!r} on {typ}", self.name, s)
             elif typ not in INT_TYPES or s.op not in INT_BINARY_OPS:
                 raise MirUnsupported(f"compound assignment {s.op!r} on {typ}", self.name, s)
-            old = self._read_place(s.target, s)
+            old_value, old_type = self._read_steps(root, steps)
+            old = self._temp(old_type, "_compound_old")
+            self._emit(Copy(old, old_value))
             rhs = self.lower_expr(s.value)
             if rhs is None or self._local_type(rhs) != typ:
                 raise MirUnsupported("compound assignment operand type mismatch", self.name, s)
             dst = self._temp(typ, "_compound")
             self._emit(MirBinary(dst, s.op, old, rhs, typ))
-            self._write_place(s.target, dst, s)
+            self._write_steps(root, steps, dst, s)
             return
         if isinstance(s, TupleLetStmt):
             self._lower_tuple_let(s)
@@ -432,6 +552,9 @@ class _Builder:
 
     def _lower_tuple_let(self, s: TupleLetStmt) -> None:
         info = self.tf.tuple_lets.get(s.node_id)
+        if info is not None and info.get("kind") == "split_at":
+            self._lower_split_at(s, info)
+            return
         if info is None or info.get("kind") != "tuple_unpack":
             raise MirUnsupported("tuple binding form", self.name, s)
         typ = self.tf.expr_types.get(s.value.node_id)
@@ -471,6 +594,36 @@ class _Builder:
         if source_owned:
             self._emit(Forget(value))
 
+    def _lower_split_at(self, s: TupleLetStmt, info) -> None:
+        rhs = s.value
+        if not isinstance(rhs, Call) or len(rhs.args) != 2:
+            raise MirUnsupported("split_at call", self.name, s)
+        base_arg, mid_arg = rhs.args
+        base_expr = base_arg.expr if isinstance(base_arg, InOutArg) else base_arg
+        base = self.lower_expr(base_expr)
+        if base is None:
+            raise MirUnsupported("split_at base", self.name, s)
+        base_type = self._local_type(base)
+        mid = self.lower_expr(mid_arg)
+        if mid is None or self._local_type(mid) not in INT_TYPES:
+            raise MirUnsupported("split_at position", self.name, s)
+        size = self._temp("usize", "_split_len")
+        self._emit(Builtin(size, "lib_len", (base,), "usize", True, (), ()))
+        zero = self._const(0, "usize", s)
+        elem = info.get("elem") or self.types.slice_elem(base_type) or self.types.list_elem(base_type) or "u8"
+        slice_type = f"Slice[{elem}]"
+        self._require_type(slice_type, s)
+        left = self._new_local(s.names[0], slice_type, True, "let", info.get("left_decl"),
+                               owned=False)
+        right = self._new_local(s.names[1] if len(s.names) > 1 else "_", slice_type, True, "let",
+                                info.get("right_decl"), owned=False)
+        self._emit(Builtin(left, "slice_view", (base, zero, mid), slice_type, True, (), (("full", False),)))
+        self._emit(Builtin(right, "slice_view", (base, mid, size), slice_type, True, (), (("full", False),)))
+        if info.get("left_decl") is not None:
+            self.decl_local[info["left_decl"]] = left
+        if info.get("right_decl") is not None:
+            self.decl_local[info["right_decl"]] = right
+
     def _loop_target(self, label, what: str, node) -> tuple[str | None, str, str, int]:
         if label is None:
             if not self.loop_stack:
@@ -490,8 +643,25 @@ class _Builder:
             raise MirUnsupported(f"unbound variable {target.name!r}", self.name, node)
         return lid
 
+    def _index_result_type(self, base_typ: str, index_typ: str, node) -> str:
+        if (elem := self.types.vec_elem(base_typ)) is not None or (elem := self.types.slice_elem(base_typ)) is not None:
+            if index_typ not in INT_TYPES:
+                raise MirUnsupported(f"index type {index_typ} for {base_typ}", self.name, node)
+            return elem
+        if (parts := self.types.array_parts(base_typ)) is not None:
+            if index_typ not in INT_TYPES:
+                raise MirUnsupported(f"index type {index_typ} for {base_typ}", self.name, node)
+            return parts[0]
+        if (mp := self.types.map_parts(base_typ)) is not None:
+            return mp[1]
+        if base_typ in TEXT_TYPES:
+            if index_typ not in INT_TYPES:
+                raise MirUnsupported(f"index type {index_typ} for {base_typ}", self.name, node)
+            return "u8"
+        raise MirUnsupported(f"indexing a value of type {base_typ}", self.name, node)
+
     def _place(self, target, node):
-        """(root local, steps) for a variable, struct field or tuple index place."""
+        """(root local, steps) for a variable, field, tuple index or collection index place."""
         if isinstance(target, Var):
             return self._target_local(target, node), []
         if isinstance(target, Field):
@@ -511,40 +681,92 @@ class _Builder:
             if parts is None or not 0 <= target.index < len(parts):
                 raise MirUnsupported(f"tuple index .{target.index} on {base}", self.name, node)
             return root, steps + [("tuple", target.index, parts[target.index])]
-        if type(target).__name__ == "Index":
-            raise MirUnsupported("index assignment", self.name, node)
+        if isinstance(target, Index):
+            root, steps = self._place(target.obj, node)
+            base = self._place_type(root, steps)
+            self._require_type(base, target)
+            idx = self.lower_expr(target.index)
+            if idx is None:
+                raise MirUnsupported("void index expression", self.name, target)
+            idx_t = self._local_type(idx)
+            res = self._index_result_type(base, idx_t, target)
+            declared = self.tf.expr_types.get(target.node_id)
+            if declared is not None and declared != res:
+                raise MirUnsupported(f"index result type {declared!r} differs from {res!r}", self.name, target)
+            bi = self.tf.builtin_calls.get(target.node_id, {})
+            slot = bi.get("kind") == "map_slot" and self.types.map_parts(base) is not None
+            return root, steps + [("slot" if slot else "index", idx, res, base)]
         raise MirUnsupported(f"assignment target {type(target).__name__}", self.name, node)
 
     def _place_type(self, root: int, steps) -> str:
         return steps[-1][2] if steps else self._local_type(root)
 
-    def _read_place(self, target, node) -> int:
-        root, steps = self._place(target, node)
+    def _read_steps(self, root: int, steps):
         cur = root
         cur_typ = self._local_type(root)
-        for kind, index, res_typ in steps:
-            nxt = self._temp(res_typ, "_place_read")
-            if kind == "field":
-                self._emit(GetField(nxt, cur, cur_typ, index))
+        for step in steps:
+            kind = step[0]
+            if kind in ("field", "tuple"):
+                res_typ = step[2]
+                nxt = self._temp(res_typ, "_place_read")
+                if kind == "field":
+                    self._emit(GetField(nxt, cur, cur_typ, step[1]))
+                else:
+                    self._emit(GetTuple(nxt, cur, step[1]))
             else:
-                self._emit(GetTuple(nxt, cur, index))
+                idx, res_typ = step[1], step[2]
+                nxt = self._temp(res_typ, "_place_read")
+                read_kind = "map_slot" if kind == "slot" else "__getitem"
+                self._emit(Builtin(nxt, read_kind, (cur, idx), res_typ, True, (), ()))
             cur, cur_typ = nxt, res_typ
+        return cur, cur_typ
+
+    def _read_place(self, target, node) -> int:
+        root, steps = self._place(target, node)
+        cur, cur_typ = self._read_steps(root, steps)
         snap = self._temp(cur_typ, "_place_old")
         self._emit(Copy(snap, cur))
         return snap
 
     def _as_owned_arg(self, lid: int, typ: str) -> int:
         if self.types.is_owned(typ) and not self.locals_by_id[lid].owned:
-            tmp = self._temp(typ, "_own_copy", owned=True)
-            self._emit(Copy(tmp, lid))
-            return tmp
+            return self._clone_local(lid, typ, "_own_copy")
         return lid
 
-    def _update_place(self, src: int, src_typ: str, steps, level: int, value: int) -> int:
-        kind, index, res_typ = steps[level]
+    def _update_steps(self, src: int, src_typ: str, steps, level: int, value: int,
+                      destroy_leaf: bool = True) -> int:
+        step = steps[level]
+        kind = step[0]
         leaf = level + 1 == len(steps)
-        if leaf:
+        if kind in ("index", "slot"):
+            idx = step[1]
+            res_typ = step[2]
+            read_kind = "map_slot" if kind == "slot" else "__getitem"
+            if leaf:
+                if destroy_leaf and self.types.is_owned(res_typ):
+                    old = self._temp(res_typ, "_old_elem", owned=True)
+                    self._emit(Builtin(old, read_kind, (src, idx), res_typ, True, (), ()))
+                    self._emit(Drop(old))
+                new_child = self._as_owned_arg(value, res_typ)
+            else:
+                old_child = self._temp(res_typ, "_old_child")
+                self._emit(Builtin(old_child, read_kind, (src, idx), res_typ, True, (), ()))
+                new_child = self._update_steps(old_child, res_typ, steps, level + 1, value,
+                                               destroy_leaf)
             if self.types.is_owned(res_typ):
+                new_child = self._as_owned_arg(new_child, res_typ)
+            moved = (2,) if self.locals_by_id[new_child].owned and self.types.is_owned(res_typ) else ()
+            if self.types.slice_elem(src_typ) is not None:
+                # A slice is a view: writing through it changes the backer, not the slice local.
+                self._emit(Builtin(None, "__setitem", (src, idx, new_child), None, True, moved, ()))
+                return None
+            out = self._temp(src_typ, "_set_elem", owned=self.types.is_owned(src_typ))
+            self._emit(Builtin(out, "__setitem", (src, idx, new_child), src_typ, True, moved, ()))
+            return out
+        index = step[1]
+        res_typ = step[2]
+        if leaf:
+            if destroy_leaf and self.types.is_owned(res_typ):
                 old = self._temp(res_typ, "_old_part", owned=True)
                 if kind == "field":
                     self._emit(GetField(old, src, src_typ, index))
@@ -558,7 +780,8 @@ class _Builder:
                 self._emit(GetField(old_child, src, src_typ, index))
             else:
                 self._emit(GetTuple(old_child, src, index))
-            new_child = self._update_place(old_child, res_typ, steps, level + 1, value)
+            new_child = self._update_steps(old_child, res_typ, steps, level + 1, value,
+                                           destroy_leaf)
         if kind == "field":
             ftypes = self.types.field_types(src_typ)
             args = []
@@ -585,19 +808,18 @@ class _Builder:
         self._emit(MakeTuple(out, src_typ, tuple(args)))
         return out
 
-    def _write_place(self, target, value: int, node) -> None:
-        root, steps = self._place(target, node)
+    def _write_steps(self, root: int, steps, value: int, node, destroy_leaf: bool = True) -> None:
         lic = self.locals_by_id[root]
-        if not lic.mutable:
-            raise MirUnsupported("assignment to an immutable local", self.name, node)
         root_typ = lic.typ
+        slice_view = bool(steps) and self.types.slice_elem(root_typ) is not None
+        if not lic.mutable and not slice_view:
+            raise MirUnsupported("assignment to an immutable local", self.name, node)
         if not steps:
             if self._local_type(value) != root_typ:
                 raise MirUnsupported("assignment type mismatch", self.name, node)
             if self.types.is_owned(root_typ):
-                if not lic.owned:
-                    raise MirUnsupported("assignment to a borrowed owned value", self.name, node)
-                self._emit(Drop(root))
+                if lic.owned:
+                    self._emit(Drop(root))
                 value = self._as_owned_arg(value, root_typ)
                 self._transfer(root, value)
             else:
@@ -605,14 +827,18 @@ class _Builder:
             return
         if self._local_type(value) != steps[-1][2]:
             raise MirUnsupported("assignment type mismatch", self.name, node)
-        if self.types.is_owned(root_typ) and not lic.owned:
-            raise MirUnsupported("assignment into a borrowed owned aggregate", self.name, node)
-        new_root = self._update_place(root, root_typ, steps, 0, value)
+        new_root = self._update_steps(root, root_typ, steps, 0, value, destroy_leaf)
+        if slice_view:
+            return
         if self.types.is_owned(root_typ):
             new_root = self._as_owned_arg(new_root, root_typ)
             self._emit(Move(root, new_root))
         else:
             self._emit(Copy(root, new_root))
+
+    def _write_place(self, target, value: int, node) -> None:
+        root, steps = self._place(target, node)
+        self._write_steps(root, steps, value, node)
 
     def _lower_if_stmt(self, s: IfStmt) -> None:
         test = self.lower_expr(s.test)
@@ -650,12 +876,59 @@ class _Builder:
             self._terminate(Jump(cond_label))
         self._switch(exit_label)
 
-    def _lower_for(self, s: ForStmt) -> None:
-        if s.second is not None or s.pair or s.inout or s.mutable:
+    def _lower_collection_for(self, s: ForStmt, it) -> None:
+        if s.second is not None or s.pair or s.inout:
             raise MirUnsupported("for-loop form", self.name, s)
+        iter_t = self.tf.expr_types.get(it.node_id)
+        self._require_type(iter_t, s)
+        if not (iter_t in TEXT_TYPES or self.types.vec_elem(iter_t) is not None
+                or self.types.slice_elem(iter_t) is not None
+                or self.types.array_parts(iter_t) is not None
+                or self.types.map_parts(iter_t) is not None
+                or self.types.set_elem(iter_t) is not None):
+            raise MirUnsupported(f"for loop over {iter_t}", self.name, s)
+        elem_t = self.tf.loop_var_types.get(s.node_id, self.tf.decl_types.get(s.node_id))
+        self._require_type(elem_t, s)
+        iterable = self.lower_expr(it)
+        if iterable is None or self._local_type(iterable) != iter_t:
+            raise MirUnsupported("for iterable type", self.name, s)
+        length = self._temp("usize", "_iter_len")
+        self._emit(Builtin(length, "lib_len", (iterable,), "usize", True, (), ()))
+        index = self._new_local("_iter_i", "usize", True, "temp", s.node_id)
+        self._emit(Const(index, 0, "usize"))
+        loop_local = self._new_local(s.var, elem_t, True, "let", s.node_id, owned=False)
+        self.decl_local[s.node_id] = loop_local
+        cond_label = self._new_block("for_cond")
+        step_label = self._new_block("for_step")
+        body_label = self._new_block("for_body")
+        exit_label = self._new_block("for_end")
+        self._terminate(Jump(cond_label))
+        self._switch(cond_label)
+        cmp = self._temp("bool", "_for_cmp")
+        self._emit(MirCompare(cmp, "<", index, length, "usize"))
+        self._terminate(Branch(cmp, body_label, exit_label))
+        self._switch(step_label)
+        one = self._const(1, "usize", s)
+        step = self._temp("usize", "_for_step")
+        self._emit(MirBinary(step, "+", index, one, "usize"))
+        self._emit(Copy(index, step))
+        self._terminate(Jump(cond_label))
+        self._switch(body_label)
+        self._emit(Builtin(loop_local, "__iter_item", (iterable, index), elem_t, True, (), ()))
+        self.loop_stack.append((s.label, exit_label, step_label, len(self.scopes)))
+        self._lower_scope(s.body)
+        self.loop_stack.pop()
+        if not self.terminated:
+            self._terminate(Jump(step_label))
+        self._switch(exit_label)
+
+    def _lower_for(self, s: ForStmt) -> None:
         it = s.iterable
         if not isinstance(it, RangeExpr):
-            raise MirUnsupported("non-range for loop", self.name, s)
+            self._lower_collection_for(s, it)
+            return
+        if s.second is not None or s.pair or s.inout or s.mutable:
+            raise MirUnsupported("for-loop form", self.name, s)
         typ = self.tf.loop_var_types.get(s.node_id, self.tf.expr_types.get(it.start.node_id))
         _require_scalar(typ, self.name, s)
         if typ not in INT_TYPES:
@@ -1026,6 +1299,8 @@ class _Builder:
             return self._lower_tuple_lit(e, typ)
         if isinstance(e, TupleIndex):
             return self._lower_tuple_index(e, typ)
+        if isinstance(e, Index):
+            return self._lower_index(e, typ)
         if isinstance(e, Field):
             return self._lower_field(e, typ)
         if isinstance(e, Call):
@@ -1034,11 +1309,17 @@ class _Builder:
             bi = self.tf.builtin_calls.get(e.node_id)
             if bi:
                 return self._lower_builtin_call(e, typ, bi)
+            fpc = self.tf.fn_ptr_calls.get(e.node_id)
+            if fpc is not None and fpc.get("kind") == "indirect":
+                return self._lower_invoke(e, typ, fpc)
             if typ == "void":
                 return self._lower_call(e)
             self._require_type(typ, e)
             return self._lower_call(e)
         if typ == "void":
+            if isinstance(e, (IfExpr, BlockExpr)):
+                self._lower_void_block_expr(e)
+                return None
             raise MirUnsupported(f"void expression {type(e).__name__}", self.name, e)
         self._require_type(typ, e)
 
@@ -1068,6 +1349,15 @@ class _Builder:
             return dst
 
         if isinstance(e, Var):
+            fpc = self.tf.fn_ptr_calls.get(e.node_id)
+            if fpc is not None and fpc.get("kind") == "fn_ref":
+                callee = fpc.get("canonical")
+                if callee is None or callee not in self.owner.typed.functions:
+                    raise MirUnsupported(f"function reference to {callee!r}", self.name, e)
+                dst = self._temp(typ, "_fnref")
+                self._emit(FnRef(dst, callee, typ))
+                self.pending.add(callee)
+                return dst
             bi = self.tf.builtin_calls.get(e.node_id, {})
             if bi.get("kind") == "constant":
                 value = bi.get("value")
@@ -1101,9 +1391,7 @@ class _Builder:
             dst = self._temp(typ, f"_{e.name}")
             self._emit(Copy(dst, lid))
             if copying and self.types.is_owned(typ):
-                owned = self._temp(typ, f"_{e.name}_copy", owned=True)
-                self._emit(Copy(owned, dst))
-                return owned
+                return self._clone_local(dst, typ, f"_{e.name}_copy")
             return dst
 
         if isinstance(e, Unary):
@@ -1311,6 +1599,45 @@ class _Builder:
 
         raise MirUnsupported(type(e).__name__, self.name, e)
 
+    def _lower_void_block_expr(self, e) -> None:
+        if isinstance(e, IfExpr):
+            test = self.lower_expr(e.test)
+            if test is None or self._local_type(test) != "bool":
+                raise MirUnsupported("void if condition", self.name, e)
+            then_label = self._new_block("if_then")
+            else_label = self._new_block("if_else")
+            join_label = self._new_block("if_end")
+            self._terminate(Branch(test, then_label, else_label))
+            for label, stmts, tail in ((then_label, e.then_stmts, e.then_expr),
+                                       (else_label, e.else_stmts, e.else_expr)):
+                self._switch(label)
+                self._push_scope()
+                try:
+                    self._lower_stmts(stmts)
+                    if not self.terminated and tail is not None:
+                        value = self.lower_expr(tail)
+                        if value is not None and self.locals_by_id[value].owned:
+                            self._emit(Drop(value))
+                    if not self.terminated:
+                        self._emit_one_scope(self.scopes[-1])
+                    if not self.terminated:
+                        self._terminate(Jump(join_label))
+                finally:
+                    self._pop_scope()
+            self._switch(join_label)
+            return
+        self._push_scope()
+        try:
+            self._lower_stmts(e.statements)
+            if not self.terminated and e.tail is not None:
+                value = self.lower_expr(e.tail)
+                if value is not None and self.locals_by_id[value].owned:
+                    self._emit(Drop(value))
+            if not self.terminated:
+                self._emit_one_scope(self.scopes[-1])
+        finally:
+            self._pop_scope()
+
     def _lower_struct_lit(self, e: StructLit, typ: str | None) -> int:
         self._require_type(typ, e)
         if typ not in self.types.structs:
@@ -1397,10 +1724,23 @@ class _Builder:
         self._emit(GetTuple(dst, obj, e.index))
         bi = self.tf.builtin_calls.get(e.node_id, {})
         if bi.get("kind") == "lib_copy" and self.types.is_owned(typ):
-            owned = self._temp(typ, "_tuple_copy", owned=True)
-            self._emit(Copy(owned, dst))
-            return owned
+            return self._clone_local(dst, typ, "_tuple_copy")
         return dst
+
+    def _lower_index(self, e: Index, typ: str | None) -> int:
+        if typ is None or typ == "void":
+            raise MirUnsupported("void index expression", self.name, e)
+        self._require_type(typ, e)
+        bi = self.tf.builtin_calls.get(e.node_id, {})
+        if bi.get("kind") == "map_slot":
+            dest = self._emit_generic_builtin("map_slot", e.obj, [e.index], typ, bi=None,
+                                              has_receiver=True, result_owned=False)
+            return dest
+        dest = self._emit_generic_builtin("__getitem", e.obj, [e.index], typ, bi=None,
+                                          has_receiver=True)
+        if bi.get("kind") == "lib_copy" and self.types.is_owned(typ):
+            return self._clone_local(dest, typ, "_index_copy")
+        return dest
 
     def _lower_field(self, e: Field, typ: str | None) -> int:
         obj_t = self.tf.expr_types.get(e.obj.node_id)
@@ -1414,6 +1754,16 @@ class _Builder:
             dst = self._temp("usize", "_text_len")
             self._emit(TextLength(dst, obj, obj_t))
             return dst
+        if e.name == "len" and (self.types.vec_elem(obj_t) is not None
+                                or self.types.slice_elem(obj_t) is not None
+                                or self.types.array_parts(obj_t) is not None
+                                or self.types.map_parts(obj_t) is not None
+                                or self.types.set_elem(obj_t) is not None):
+            if typ != "usize":
+                raise MirUnsupported(f"length field type {typ!r}", self.name, e)
+            return self._emit_generic_builtin("lib_len", e.obj, [], "usize", bi=bi, has_receiver=True)
+        if e.name == "cap" and self.types.vec_elem(obj_t) is not None:
+            return self._emit_generic_builtin("vec_capacity", e.obj, [], typ, bi=bi, has_receiver=True)
         if obj_t not in self.types.structs:
             raise MirUnsupported(f"field {e.name!r} on {obj_t}", self.name, e)
         try:
@@ -1429,9 +1779,7 @@ class _Builder:
         raw = self._temp(ftype, "_field")
         self._emit(GetField(raw, obj, obj_t, index))
         if bi.get("kind") == "lib_copy" and self.types.is_owned(ftype):
-            owned = self._temp(ftype, "_field_copy", owned=True)
-            self._emit(Copy(owned, raw))
-            return owned
+            return self._clone_local(raw, ftype, "_field_copy")
         return raw
 
     def _lower_variant_test(self, obj_expr, result_type: str, variant_name: str) -> int:
@@ -1453,8 +1801,6 @@ class _Builder:
         return dst
 
     def _lower_method_call(self, e: MethodCall, typ: str | None) -> int | None:
-        if getattr(e, "receiver_inout", False):
-            raise MirUnsupported(f"MethodCall .{e.name}", self.name, e)
         bi = self.tf.builtin_calls.get(e.node_id)
         if bi is not None:
             kind = bi.get("kind")
@@ -1462,10 +1808,15 @@ class _Builder:
                         "lib_opt_is_some", "lib_opt_is_none", "lib_res_is_ok", "lib_res_is_err",
                         "lib_unwrap_or"):
                 return self._lower_method_builtin(e, typ, bi)
+            if kind in BUILTIN_KINDS:
+                return self._emit_generic_builtin(kind, e.obj, e.args, typ, bi=bi, has_receiver=True)
             raise MirUnsupported(f"builtin {kind!r}", self.name, e)
         obj_t = self.tf.expr_types.get(e.obj.node_id)
         if obj_t in NUMERIC_TYPES:
             return self._lower_number_method(e, typ)
+        mc = self.tf.method_calls.get(e.node_id)
+        if mc is not None:
+            return self._lower_user_method(e, typ, mc)
         raise MirUnsupported(f"MethodCall .{e.name}", self.name, e)
 
     def _lower_method_builtin(self, e: MethodCall, typ: str | None, bi) -> int | None:
@@ -1507,15 +1858,13 @@ class _Builder:
                 dst = self._temp(typ, "_clone", owned=self.types.is_owned(typ))
                 self._emit(TextConvert(dst, obj, obj_t, typ))
                 return dst
-            dst = self._temp(typ, "_clone", owned=self.types.is_owned(typ))
-            self._emit(Copy(dst, obj))
-            return dst
+            return self._clone_local(obj, typ, "_clone")
         if kind == "lib_len":
             if e.args or typ != "usize":
                 raise MirUnsupported("text length", self.name, e)
             obj_t = self.tf.expr_types.get(e.obj.node_id)
             if obj_t not in TEXT_TYPES:
-                raise MirUnsupported("text length operand", self.name, e)
+                return self._emit_generic_builtin("lib_len", e.obj, [], "usize", bi=bi, has_receiver=True)
             obj = self.lower_expr(e.obj)
             if obj is None or self._local_type(obj) != obj_t:
                 raise MirUnsupported("text length operand", self.name, e)
@@ -1597,10 +1946,90 @@ class _Builder:
         self._switch(join_label)
         return out
 
+    def _is_mutable_ref_type(self, typ: str) -> bool:
+        return (typ in TEXT_TYPES and typ == "String") or self.types.vec_elem(typ) is not None \
+            or self.types.slice_elem(typ) is not None or self.types.map_parts(typ) is not None \
+            or self.types.set_elem(typ) is not None
+
+    def _lower_user_method(self, e: MethodCall, typ: str | None, mc) -> int | None:
+        callee = mc.get("callee")
+        if callee is None or callee not in self.owner.typed.functions:
+            raise MirUnsupported(f"method call to {e.name!r}", self.name, e)
+        self._require_type(typ, e) if typ not in (None, "void") else None
+        obj_t = self.tf.expr_types.get(e.obj.node_id)
+        self_mode = mc.get("self_mode") or ""
+        args: list[int | None] = []
+        pending: list[tuple[int, int]] = []
+        writeback = None
+        if self_mode == "inout":
+            if isinstance(e.obj, Var):
+                target = self._target_local(e.obj, e)
+                if not self.locals_by_id[target].mutable:
+                    raise MirUnsupported("mut method receiver is not mutable", self.name, e)
+                temp = self._temp(self._local_type(target), "_self_inout")
+                self._emit(Copy(temp, target))
+                args.append(temp)
+                pending.append((0, target))
+            elif self._is_mutable_ref_type(obj_t):
+                recv = self.lower_expr(e.obj)
+                if recv is None or self._local_type(recv) != obj_t:
+                    raise MirUnsupported("mut method receiver type", self.name, e)
+                dummy = self._temp(obj_t, "_self_out", mutable=True)
+                args.append(recv)
+                pending.append((0, dummy))
+            else:
+                root, steps = self._place(e.obj, e)
+                if not self.locals_by_id[root].mutable:
+                    raise MirUnsupported("mut method receiver is not mutable", self.name, e)
+                if self.types.is_owned(self._local_type(root)) and not self.locals_by_id[root].owned:
+                    raise MirUnsupported("mut method on borrowed owned aggregate", self.name, e)
+                recv = self._read_place(e.obj, e)
+                dummy = self._temp(obj_t, "_self_out", mutable=True)
+                args.append(recv)
+                pending.append((0, dummy))
+                writeback = (root, steps, dummy)
+        else:
+            recv = self.lower_expr(e.obj)
+            if recv is None or self._local_type(recv) != obj_t:
+                raise MirUnsupported("method receiver type", self.name, e)
+            args.append(recv)
+        for index, arg in enumerate(e.args, start=1):
+            if isinstance(arg, InOutArg):
+                if not isinstance(arg.expr, Var):
+                    raise MirUnsupported(f"inout call target {type(arg.expr).__name__}", self.name, arg)
+                target = self._target_local(arg.expr, arg)
+                if not self.locals_by_id[target].mutable:
+                    raise MirUnsupported("inout argument is not mutable", self.name, arg)
+                temp = self._temp(self._local_type(target), "_inout")
+                self._emit(Copy(temp, target))
+                args.append(temp)
+                pending.append((index, target))
+            else:
+                value = self.lower_expr(arg)
+                if value is None:
+                    raise MirUnsupported("void method argument", self.name, arg)
+                args.append(value)
+        resolved = [value for value in args if value is not None]
+        if len(resolved) != 1 + len(e.args):
+            raise MirUnsupported("method argument count", self.name, e)
+        ret = None if typ in (None, "void") else typ
+        dest = None if ret is None else self._temp(ret, "_method_call", owned=self.types.is_owned(ret))
+        self._emit(MirCall(dest, callee, tuple(resolved), ret, tuple(pending)))
+        self.pending.add(callee)
+        if writeback is not None:
+            root, steps, dummy = writeback
+            self._write_steps(root, steps, dummy, e)
+        return dest
+
     def _lower_builtin_call(self, e: Call, typ: str | None, bi) -> int | None:
         kind = bi.get("kind")
         if kind == "lib_panic":
             return self._lower_panic(e)
+        if kind == "lib_sort_by":
+            self._lower_sort_by(e, bi)
+            return None
+        if kind == "lib_take":
+            return self._lower_take(e, typ, bi)
         if kind == "lib_from_str":
             if len(e.args) != 1 or typ != "String":
                 raise MirUnsupported("String::from_str", self.name, e)
@@ -1631,7 +2060,71 @@ class _Builder:
             return self._lower_try(e, typ, bi)
         if kind == "lib_copy":
             raise MirUnsupported("copy of call result", self.name, e)
+        if kind in BUILTIN_KINDS:
+            return self._emit_generic_builtin(kind, None, e.args, typ, bi=bi, has_receiver=False)
         raise MirUnsupported(f"builtin {kind!r}", self.name, e)
+
+    def _lower_sort_by(self, e: Call, bi) -> None:
+        if len(e.args) != 2 or not isinstance(e.args[1], ClosureExpr):
+            raise MirUnsupported("sort_by closure", self.name, e)
+        seq_expr = e.args[0].expr if isinstance(e.args[0], InOutArg) else e.args[0]
+        seq = self.lower_expr(seq_expr)
+        if seq is None:
+            raise MirUnsupported("sort_by sequence", self.name, e)
+        closure = e.args[1]
+        params = tuple(bi.get("params") or ())
+        if len(params) != len(closure.params):
+            raise MirUnsupported("sort_by closure parameters", self.name, e)
+        param_decls = {p[0] for p in params}
+        captures: list[tuple[int, str, int]] = []
+        seen: set[int] = set()
+        for node in walk(closure):
+            if not isinstance(node, Var):
+                continue
+            decl = self.tf.resolved.get(node.node_id)
+            if decl is None or decl in param_decls or decl in seen:
+                continue
+            lid = self.decl_local.get(decl)
+            if lid is None:
+                continue
+            seen.add(decl)
+            captures.append((decl, self._local_type(lid), lid))
+        ret_t = self.tf.expr_types.get(closure.body.node_id)
+        if ret_t in (None, "void"):
+            raise MirUnsupported("sort_by closure return type", self.name, e)
+        self._require_type(ret_t, e)
+        closure_name = self.owner.lower_closure(self, closure, params, ret_t, captures)
+        meta = self._meta_of(bi, {"closure": closure_name})
+        args = [seq] + [lid for _d, _t, lid in captures]
+        self._emit(Builtin(None, "lib_sort_by", tuple(args), None, True, (), meta))
+
+    def _lower_take(self, e: Call, typ: str | None, bi) -> int:
+        if len(e.args) != 1 or typ is None:
+            raise MirUnsupported("__take arity", self.name, e)
+        place = e.args[0]
+        if not isinstance(place, (Var, Field, TupleIndex, Index)):
+            raise MirUnsupported("__take place", self.name, e)
+        if not self.types.is_owned(typ):
+            value = self.lower_expr(place)
+            if value is None or self._local_type(value) != typ:
+                raise MirUnsupported("__take value", self.name, e)
+            return value
+        root, steps = self._place(place, e)
+        if not steps:
+            if not self.locals_by_id[root].mutable:
+                raise MirUnsupported("__take immutable place", self.name, e)
+            dest = self._temp(typ, "_take", owned=True)
+            self._emit(Move(dest, root))
+            return dest
+        cur, cur_typ = self._read_steps(root, steps)
+        if cur_typ != typ:
+            raise MirUnsupported("__take place type", self.name, e)
+        dest = self._temp(typ, "_take", owned=True)
+        self._emit(Copy(dest, cur))
+        placeholder = self._temp(typ, "_take_empty", owned=True)
+        self._emit_default(placeholder, typ, e)
+        self._write_steps(root, steps, placeholder, e, destroy_leaf=False)
+        return dest
 
     def _lower_try(self, e: Call, typ: str | None, bi) -> int:
         if len(e.args) != 1 or typ is None:
@@ -1707,9 +2200,16 @@ class _Builder:
         return value
 
     def _lower_panic(self, e: Call) -> None:
-        if len(e.args) != 1 or not isinstance(e.args[0], Lit) or type(e.args[0].value) is not str:
-            raise MirUnsupported("panic with a non-literal text", self.name, e)
-        self._terminate(Trap(f"panic: {e.args[0].value}"))
+        if len(e.args) != 1:
+            raise MirUnsupported("panic arity", self.name, e)
+        arg = e.args[0]
+        if isinstance(arg, Lit) and type(arg.value) is str:
+            self._terminate(Trap(f"panic: {arg.value}"))
+            return None
+        value = self.lower_expr(arg)
+        if value is None or self._local_type(value) not in TEXT_TYPES or self.terminated:
+            raise MirUnsupported("panic message", self.name, e)
+        self._terminate(TrapText(value))
         return None
 
     def _lower_number_method(self, e: MethodCall, typ: str) -> int:
@@ -1734,6 +2234,31 @@ class _Builder:
         self._emit(MirIntrinsic(dest, e.name, (obj, *args), obj_t, typ))
         return dest
 
+    def _lower_invoke(self, e: Call, typ: str | None, fpc) -> int | None:
+        decl = fpc.get("decl")
+        func = self.decl_local.get(decl) if decl is not None else None
+        if func is None:
+            raise MirUnsupported("indirect call without a function pointer local", self.name, e)
+        expected = tuple(fpc.get("params") or ())
+        args = []
+        for index, arg in enumerate(e.args):
+            if isinstance(arg, InOutArg):
+                raise MirUnsupported("inout argument through a function pointer", self.name, arg)
+            value = self.lower_expr(arg)
+            if value is None:
+                raise MirUnsupported("void function pointer argument", self.name, arg)
+            if index < len(expected) and self._local_type(value) != expected[index]:
+                raise MirUnsupported("function pointer argument type", self.name, arg)
+            if self.types.is_owned(self._local_type(value)):
+                value = self._as_owned_arg(value, self._local_type(value))
+            args.append(value)
+        ret = None if typ in (None, "void") else typ
+        if ret is not None:
+            self._require_type(ret, e)
+        dest = None if ret is None else self._temp(ret, "_invoke", owned=self.types.is_owned(ret))
+        self._emit(Invoke(dest, func, tuple(args), ret))
+        return dest
+
     def _lower_call(self, e: Call) -> int | None:
         callee = self.tf.call_targets.get(e.node_id)
         if callee is None or callee not in self.owner.typed.functions:
@@ -1747,8 +2272,6 @@ class _Builder:
                 target = self._target_local(a.expr, a)
                 if not self.locals_by_id[target].mutable:
                     raise MirUnsupported("inout argument is not mutable", self.name, a)
-                if self.types.is_owned(self._local_type(target)):
-                    raise MirUnsupported("aggregate inout argument", self.name, a)
                 args.append(None)
                 pending.append((index, target))
             else:
@@ -1822,6 +2345,53 @@ class _Lowerer:
         )
         self.owning = frozenset(typed.owning_structs) | frozenset(typed.ends)
         self.types = TypeTable(self.structs, self.enums, self.owning)
+        self.closure_counter = 0
+
+    def _register_lowered(self, name: str, builder, fn) -> None:
+        self.result[name] = fn
+        pending = set(builder.pending)
+        drops: set[str] = set()
+        local_types = builder.locals_by_id
+        for block in fn.blocks:
+            for instr in block.instructions:
+                if isinstance(instr, (Drop, ReleaseVariant)):
+                    self.types.collect_drops(local_types[instr.local].typ, drops)
+                elif isinstance(instr, Builtin) and instr.kind in DESTRUCTIVE_KINDS \
+                        and instr.has_receiver and instr.args:
+                    self.types.collect_drops(local_types[instr.args[0]].typ, drops)
+        pending.update(drops)
+        for callee in sorted(pending):
+            if callee not in self.result:
+                self.ensure(callee)
+
+    def lower_closure(self, caller_builder, closure, params, ret_t, captures) -> str:
+        self.closure_counter += 1
+        synth_name = f"{caller_builder.name}__closure_{self.closure_counter}"
+        param_nodes = [Param(span=closure.span, node_id=decl, mode="read", name=name, type=typ,
+                             default=None) for decl, name, typ in params]
+        for decl, typ, _lid in captures:
+            param_nodes.append(Param(span=closure.span, node_id=decl, mode="read",
+                                     name=f"__capture_{decl}", type=typ, default=None))
+        body = (ReturnStmt(span=closure.span, node_id=0, value=closure.body),)
+        ast = Function(span=closure.span, node_id=0, name=synth_name, params=tuple(param_nodes),
+                       return_type=ret_t, requires=(), ensures=(), body=body)
+        synth_tf = SimpleNamespace()
+        for attr in ("builtin_calls", "call_targets", "decl_types", "ensures", "enum_inits",
+                     "expr_types", "fn_ptr_calls", "given_away", "loop_var_types", "match_info",
+                     "method_calls", "requires", "resolved", "tuple_lets"):
+            setattr(synth_tf, attr, getattr(caller_builder.tf, attr))
+        synth_tf.ast = ast
+        synth_tf.result_decl_id = None
+        param_types = {}
+        for decl, _name, typ in params:
+            param_types[decl] = typ
+        for decl, typ, _lid in captures:
+            param_types[decl] = typ
+        synth_tf.param_types = param_types
+        builder = _Builder(self, synth_name, synth_tf)
+        fn = builder.build()
+        self._register_lowered(synth_name, builder, fn)
+        return synth_name
 
     def ensure(self, name: str) -> None:
         if name in self.result:
@@ -1839,18 +2409,8 @@ class _Lowerer:
         self.in_progress.add(name)
         builder = _Builder(self, name, tf)
         fn = builder.build()
-        self.result[name] = fn
         self.in_progress.discard(name)
-        pending = set(builder.pending)
-        drops: set[str] = set()
-        local_types = builder.locals_by_id
-        for block in fn.blocks:
-            for instr in block.instructions:
-                if isinstance(instr, (Drop, ReleaseVariant)):
-                    self.types.collect_drops(local_types[instr.local].typ, drops)
-        pending.update(drops)
-        for callee in sorted(pending):
-            self.ensure(callee)
+        self._register_lowered(name, builder, fn)
 
 
 def lower_program(typed, entries: str | Iterable[str]) -> MirProgram:

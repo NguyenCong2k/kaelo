@@ -13,11 +13,12 @@ from core.layout import FLOAT_TYPES, INT_TYPES, float_fits
 from sema.common import int_range
 
 from mir.aggregates import TypeTable
+from mir.builtins import SUPPORTED_KINDS as BUILTIN_KINDS
 from mir.ir import (
-    Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField,
+    Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField, FnRef, Invoke,
     GetTuple, GetVariantField, Intrinsic, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction,
     MirProgram, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, TEXT_TYPES, TextConvert,
-    TextEqual, TextLength, Trap, Unary, Unreachable,
+    TextEqual, TextLength, Trap, TrapText, Unary, Unreachable,
 )
 from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, UNARY_OPS, method_result
 
@@ -452,6 +453,92 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                     _fail(fn, f"TextConvert {instr.source} -> {instr.dest} has wrong endpoint types")
                 defined.add(instr.dest)
                 writes[instr.dest] = writes.get(instr.dest, 0) + 1
+            elif isinstance(instr, FnRef):
+                dest = local(instr.dest, f"block {block.label} FnRef dest")
+                if types.fn_ptr_sig(instr.typ) is None:
+                    _fail(fn, f"FnRef has non-function type {instr.typ!r}")
+                if not types.is_supported(instr.typ):
+                    _fail(fn, f"FnRef has unsupported type {instr.typ!r}")
+                if dest.typ != instr.typ:
+                    _fail(fn, f"FnRef dest has type {dest.typ}, expected {instr.typ}")
+                if not isinstance(instr.callee, str) or not instr.callee:
+                    _fail(fn, "FnRef has an empty callee")
+                if program_functions is not None:
+                    target = program_functions.get(instr.callee)
+                    if target is None:
+                        _fail(fn, f"FnRef names unknown function {instr.callee!r}")
+                    target_locals = target.local_map()
+                    target_params = tuple(target_locals[pid].typ for pid in target.params)
+                    target_ret = target.return_type if target.return_type is not None else "void"
+                    want_params, want_ret = types.fn_ptr_sig(instr.typ)
+                    if target_params != want_params or target_ret != want_ret:
+                        _fail(fn, f"FnRef type {instr.typ!r} does not match function {instr.callee!r}")
+                defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
+            elif isinstance(instr, Invoke):
+                func = local(instr.func, f"block {block.label} Invoke func")
+                sig = types.fn_ptr_sig(func.typ)
+                if sig is None:
+                    _fail(fn, f"Invoke func {instr.func} has non-function type {func.typ!r}")
+                params, ret = sig
+                if len(instr.args) != len(params):
+                    _fail(fn, f"Invoke passes {len(instr.args)} args, expected {len(params)}")
+                ret_expected = None if ret == "void" else ret
+                if instr.return_type != ret_expected:
+                    _fail(fn, f"Invoke declares return {instr.return_type!r}, expected {ret_expected!r}")
+                for i, (aid, pt) in enumerate(zip(instr.args, params)):
+                    arg = local(aid, f"block {block.label} Invoke arg {i}")
+                    if arg.typ != pt:
+                        _fail(fn, f"Invoke arg {i} has type {arg.typ}, expected {pt}")
+                    if types.is_owned(pt) and not arg.owned:
+                        _fail(fn, f"Invoke arg {i} gives away an unowned local {aid}")
+                if instr.return_type is None:
+                    if instr.dest is not None:
+                        _fail(fn, "void Invoke must not have a destination")
+                else:
+                    if instr.dest is None:
+                        _fail(fn, "non-void Invoke needs a destination")
+                    dest = local(instr.dest, f"block {block.label} Invoke dest")
+                    if dest.typ != instr.return_type:
+                        _fail(fn, f"Invoke dest has type {dest.typ}, expected {instr.return_type}")
+                    defined.add(instr.dest)
+                    writes[instr.dest] = writes.get(instr.dest, 0) + 1
+            elif isinstance(instr, Builtin):
+                if instr.kind not in BUILTIN_KINDS:
+                    _fail(fn, f"unknown Builtin {instr.kind!r}")
+                if not isinstance(instr.args, tuple) or not all(type(a) is int for a in instr.args):
+                    _fail(fn, f"Builtin {instr.kind} has malformed args {instr.args!r}")
+                for i, aid in enumerate(instr.args):
+                    local(aid, f"block {block.label} Builtin {instr.kind} arg {i}")
+                if instr.has_receiver and not instr.args:
+                    _fail(fn, f"Builtin {instr.kind} needs a receiver")
+                if not isinstance(instr.meta, tuple) or not all(isinstance(p, tuple) and len(p) == 2 for p in instr.meta):
+                    _fail(fn, f"Builtin {instr.kind} has malformed metadata")
+                if instr.result_typ is None:
+                    if instr.dest is not None:
+                        _fail(fn, f"void Builtin {instr.kind} must not have a destination")
+                else:
+                    if not _is_supported(instr.result_typ, types):
+                        _fail(fn, f"Builtin {instr.kind} has unsupported result type {instr.result_typ!r}")
+                    if instr.dest is None:
+                        _fail(fn, f"Builtin {instr.kind} needs a destination")
+                    dest = local(instr.dest, f"block {block.label} Builtin {instr.kind} dest")
+                    if dest.typ != instr.result_typ:
+                        _fail(fn, f"Builtin {instr.kind} dest has type {dest.typ}, expected {instr.result_typ}")
+                    defined.add(instr.dest)
+                    writes[instr.dest] = writes.get(instr.dest, 0) + 1
+                if not isinstance(instr.moved, tuple) or not all(type(i) is int for i in instr.moved):
+                    _fail(fn, f"Builtin {instr.kind} has malformed moved indices {instr.moved!r}")
+                if len(set(instr.moved)) != len(instr.moved):
+                    _fail(fn, f"Builtin {instr.kind} repeats a moved index")
+                for i in instr.moved:
+                    if not 0 <= i < len(instr.args):
+                        _fail(fn, f"Builtin {instr.kind} moved index {i} is out of range")
+                    if instr.has_receiver and i == 0:
+                        _fail(fn, f"Builtin {instr.kind} cannot consume its receiver")
+                    argloc = local(instr.args[i], f"block {block.label} Builtin {instr.kind} moved arg {i}")
+                    if not argloc.owned or not types.is_owned(argloc.typ):
+                        _fail(fn, f"Builtin {instr.kind} moved arg {i} is not an owned local")
             else:
                 _fail(fn, f"unknown instruction {type(instr).__name__}")
 
@@ -481,6 +568,10 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
         elif isinstance(term, Trap):
             if not isinstance(term.reason, str) or not term.reason:
                 _fail(fn, f"block {block.label} has an empty Trap reason")
+        elif isinstance(term, TrapText):
+            got = local(term.value, f"block {block.label} TrapText")
+            if got.typ not in TEXT_TYPES:
+                _fail(fn, f"block {block.label} TrapText local has type {got.typ}, expected text")
         else:
             _fail(fn, f"block {block.label} has unknown terminator {type(term).__name__}")
 
@@ -535,6 +626,10 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
             return (instr.source,)
         if isinstance(instr, (Call, Intrinsic)):
             return instr.args
+        if isinstance(instr, Builtin):
+            return instr.args
+        if isinstance(instr, Invoke):
+            return (instr.func,) + instr.args
         if isinstance(instr, (MakeStruct, MakeEnum)):
             return instr.fields
         if isinstance(instr, MakeTuple):
@@ -559,6 +654,10 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
             return out + tuple(dest for _, dest in instr.inout)
         if isinstance(instr, (Drop, Forget, ReleaseVariant)):
             return ()
+        if isinstance(instr, Builtin):
+            return () if instr.dest is None else (instr.dest,)
+        if isinstance(instr, Invoke):
+            return () if instr.dest is None else (instr.dest,)
         return (instr.dest,)
 
     def kills_of(instr):
@@ -566,6 +665,10 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
             return (instr.local,)
         if isinstance(instr, Move):
             return (instr.source,)
+        if isinstance(instr, Builtin):
+            return tuple(instr.args[i] for i in instr.moved)
+        if isinstance(instr, Invoke):
+            return tuple(aid for aid in instr.args if types.is_owned(locals_by_id[aid].typ))
         return ()
 
     all_locals = set(locals_by_id)
@@ -610,6 +713,8 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
             _fail(fn, f"block {block.label} branches on possibly uninitialized local {term.condition}")
         if isinstance(term, Return) and term.value is not None and term.value not in cur:
             _fail(fn, f"block {block.label} returns possibly uninitialized local {term.value}")
+        if isinstance(term, TrapText) and term.value not in cur:
+            _fail(fn, f"block {block.label} traps on possibly uninitialized text local {term.value}")
 
 
 def verify_program(program: MirProgram) -> None:

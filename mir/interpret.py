@@ -11,11 +11,16 @@ compare this interpreter with the AST interpreter.
 from __future__ import annotations
 
 from mir.aggregates import EnumValue, StructValue, TypeTable
+from mir.builtins import execute as execute_builtin
+from mir.collections import (
+    ArrayValue, MapValue, MirValueError, SetValue, SliceValue, TextValue, VecValue, clone_value,
+    copy_value,
+)
 from mir.ir import (
-    Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField,
-    GetTuple, GetVariantField, Intrinsic, Jump, MakeEnum, MakeStruct, MakeTuple, MirFunction,
-    MirProgram, Move, ReleaseVariant, Return, TextConvert, TextEqual, TextLength, Trap, Unary,
-    Unreachable,
+    Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget,
+    FnRef, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct,
+    MakeTuple, MirFunction, MirProgram, Move, ReleaseVariant, Return, TextConvert, TextEqual,
+    TextLength, Trap, TrapText, Unary, Unreachable,
 )
 from mir.scalars import MirTrap, binary, cast, coerce_argument, compare, number_method, scalar_const, unary
 
@@ -27,12 +32,75 @@ class MirFuelExhausted(MirTrap):
 _EMPTY = object()
 
 
+class FunctionValue:
+    __slots__ = ("name",)
+
+    def __init__(self, name: str):
+        self.name = name
+
+
 def _coerce_external(value, typ: str, types: TypeTable):
     """Coerce a value passed from outside into a MIR local of type `typ`."""
+    if types.fn_ptr_sig(typ) is not None:
+        if isinstance(value, FunctionValue):
+            return value
+        if isinstance(value, str):
+            return FunctionValue(value)
+        raise MirTrap(f"argument is not {typ}: {value!r}")
     if typ in ("Str", "String"):
-        if not isinstance(value, str):
+        if isinstance(value, TextValue):
+            return value
+        if isinstance(value, str):
+            return TextValue.from_str(value)
+        if isinstance(value, (bytes, bytearray)):
+            return TextValue(bytes(value))
+        raise MirTrap(f"argument is not {typ}: {value!r}")
+    if (elem := types.vec_elem(typ)) is not None:
+        if isinstance(value, VecValue):
+            return value
+        if isinstance(value, (list, tuple)):
+            return VecValue(elem, [_coerce_external(v, elem, types) for v in value])
+        raise MirTrap(f"argument is not {typ}: {value!r}")
+    if (parts := types.array_parts(typ)) is not None:
+        elem, count = parts
+        if isinstance(value, ArrayValue):
+            return value
+        if not isinstance(value, (list, tuple)) or len(value) != count:
             raise MirTrap(f"argument is not {typ}: {value!r}")
-        return value
+        return ArrayValue(elem, [_coerce_external(v, elem, types) for v in value])
+    if (mp := types.map_parts(typ)) is not None:
+        kt, vt = mp
+        if isinstance(value, MapValue):
+            return value
+        if isinstance(value, dict):
+            out = MapValue(kt, vt)
+            for k, v in value.items():
+                out.put_pair(_coerce_external(k, kt, types), _coerce_external(v, vt, types))
+            return out
+        if isinstance(value, (list, tuple)):
+            out = MapValue(kt, vt)
+            for pair in value:
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    raise MirTrap(f"argument is not {typ}: {value!r}")
+                out.put_pair(_coerce_external(pair[0], kt, types), _coerce_external(pair[1], vt, types))
+            return out
+        raise MirTrap(f"argument is not {typ}: {value!r}")
+    if (elem := types.set_elem(typ)) is not None:
+        if isinstance(value, SetValue):
+            return value
+        if isinstance(value, (set, frozenset, list, tuple)):
+            out = SetValue(elem)
+            for item in value:
+                out.insert(_coerce_external(item, elem, types))
+            return out
+        raise MirTrap(f"argument is not {typ}: {value!r}")
+    if (elem := types.slice_elem(typ)) is not None:
+        if isinstance(value, SliceValue):
+            return value
+        if isinstance(value, (list, tuple)):
+            data = [_coerce_external(v, elem, types) for v in value]
+            return SliceValue(data, 0, len(data), elem)
+        raise MirTrap(f"argument is not {typ}: {value!r}")
     if typ not in types.structs and typ not in types.enums and types.tuple_types(typ) is None:
         return coerce_argument(value, typ)
     parts = types.tuple_types(typ)
@@ -83,7 +151,7 @@ def _coerce_external(value, typ: str, types: TypeTable):
 
 
 def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, depth: int,
-                  budget: list[int], capture=(), funcs=None):
+                  budget: list[int], capture=(), funcs=None, output=None):
     if depth > 256:
         raise MirFuelExhausted("call depth limit")
     if len(args) != len(fn.params):
@@ -109,7 +177,7 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
         if drop_name is not None:
             if drop_name not in funcs:
                 raise MirTrap(f"missing destructor {drop_name!r} for {typ}")
-            _run_function(program, types, funcs[drop_name], [value], depth + 1, budget, (), funcs)
+            _run_function(program, types, funcs[drop_name], [value], depth + 1, budget, (), funcs, output)
         if typ in types.structs:
             if not isinstance(value, StructValue) or value.typ != typ:
                 raise MirTrap(f"value is not struct {typ}")
@@ -122,8 +190,32 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
             payload = types.variant_types(typ, value.variant)
             for ft, fv in reversed(tuple(zip(payload, value.fields))):
                 destroy(fv, ft)
+        elif isinstance(value, VecValue):
+            elem = types.vec_elem(typ) or value.elem_typ
+            for item in reversed(value.data):
+                destroy(item, elem)
+            value.clear()
+        elif isinstance(value, MapValue):
+            kt, vt = types.map_parts(typ) or (value.key_typ, value.value_typ)
+            for k, v in reversed(list(value.items.values())):
+                destroy(k, kt)
+                destroy(v, vt)
+            value.clear()
+        elif isinstance(value, SetValue):
+            elem = types.set_elem(typ) or value.elem_typ
+            for key in reversed(list(value.items.values())):
+                destroy(key, elem)
+            value.clear()
+        elif isinstance(value, ArrayValue):
+            elem = (types.array_parts(typ) or (value.elem_typ, len(value.data)))[0]
+            for item in reversed(value.data):
+                destroy(item, elem)
+            value.data.clear()
         else:
-            parts = types.tuple_types(typ) or ()
+            parts = types.tuple_types(typ)
+            if parts is None and (ap := types.array_parts(typ)) is not None:
+                parts = tuple([ap[0]] * ap[1])
+            parts = parts or ()
             if not isinstance(value, tuple) or len(value) != len(parts):
                 raise MirTrap(f"value is not tuple {typ}")
             for ft, fv in reversed(tuple(zip(parts, value))):
@@ -145,11 +237,15 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
                 raise MirFuelExhausted("step limit")
             if isinstance(instr, Const):
                 if instr.typ in ("Str", "String"):
-                    env[instr.dest] = instr.value
+                    env[instr.dest] = TextValue.from_str(instr.value)
                 else:
                     env[instr.dest] = scalar_const(instr.value, instr.typ)
             elif isinstance(instr, Copy):
-                env[instr.dest] = read(instr.source)
+                value = read(instr.source)
+                source_typ = locals_by_id[instr.source].typ
+                if isinstance(value, ArrayValue) or isinstance(value, tuple) or isinstance(value, StructValue) or isinstance(value, EnumValue):
+                    value = copy_value(value, source_typ, types)
+                env[instr.dest] = value
             elif isinstance(instr, Move):
                 value = env.pop(instr.source, _EMPTY)
                 if value is _EMPTY:
@@ -200,7 +296,7 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
                     if modes[index] == "" and types.is_owned(callee_locals[pid].typ):
                         env.pop(aid, None)
                 capture_params = tuple(callee.params[index] for index, _ in instr.inout)
-                result, finals = _run_function(program, types, callee, vals, depth + 1, budget, capture_params, funcs)
+                result, finals = _run_function(program, types, callee, vals, depth + 1, budget, capture_params, funcs, output)
                 if instr.return_type is None:
                     if result is not None:
                         raise MirTrap(f"void callee {instr.callee} returned a value")
@@ -275,21 +371,83 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
                 for index in range(len(payload) - 1, -1, -1):
                     if index not in kept:
                         destroy(value.fields[index], payload[index])
+            elif isinstance(instr, FnRef):
+                env[instr.dest] = FunctionValue(instr.callee)
+            elif isinstance(instr, Invoke):
+                func = read(instr.func)
+                if not isinstance(func, FunctionValue):
+                    raise MirTrap("function pointer is null or not callable")
+                vals = []
+                for aid in instr.args:
+                    if aid not in env:
+                        raise MirTrap(f"read of uninitialized local {aid}")
+                    vals.append(env[aid])
+                for aid in instr.args:
+                    if types.is_owned(locals_by_id[aid].typ):
+                        env.pop(aid, None)
+                target_fn = funcs.get(func.name)
+                if target_fn is None:
+                    raise MirTrap(f"unknown function {func.name!r}")
+                result, _finals = _run_function(program, types, target_fn, vals, depth + 1,
+                                                budget, (), funcs, output)
+                if instr.return_type is None:
+                    if result is not None:
+                        raise MirTrap(f"void callee {func.name} returned a value")
+                else:
+                    if result is None or instr.dest is None:
+                        raise MirTrap(f"non-void callee {func.name} returned nothing")
+                    env[instr.dest] = result
+            elif isinstance(instr, Builtin):
+                vals = []
+                for aid in instr.args:
+                    if aid not in env:
+                        raise MirTrap(f"read of uninitialized local {aid}")
+                    vals.append(env[aid])
+                arg_types = tuple(locals_by_id[aid].typ for aid in instr.args)
+                for aid in instr.moved:
+                    env.pop(instr.args[aid], None)
+
+                def sink(text, line, err):
+                    if output is not None and not err:
+                        output.append(text + ("\n" if line else ""))
+
+                def invoke_closure(callee_name, values):
+                    closure_fn = funcs.get(callee_name)
+                    if closure_fn is None:
+                        raise MirValueError(f"missing closure function {callee_name!r}")
+                    got, _finals = _run_function(program, types, closure_fn, list(values),
+                                                 depth + 1, budget, (), funcs, output)
+                    return got
+
+                try:
+                    result = execute_builtin(
+                        instr.kind, vals, arg_types, instr.result_typ, dict(instr.meta),
+                        instr.has_receiver, types, destroy, sink,
+                        lambda v, t: clone_value(v, t, types), invoke_closure,
+                    )
+                except MirValueError as wrong:
+                    raise MirTrap(str(wrong)) from None
+                if instr.result_typ is not None:
+                    if instr.dest is None:
+                        raise MirTrap(f"builtin {instr.kind} produced an undeclared value")
+                    env[instr.dest] = result
+                elif result is not None:
+                    raise MirTrap(f"void builtin {instr.kind} returned a value")
             elif isinstance(instr, TextLength):
                 value = read(instr.source)
-                if not isinstance(value, str):
+                if not isinstance(value, TextValue):
                     raise MirTrap("text operation on a non-text value")
-                env[instr.dest] = len(value.encode("utf-8"))
+                env[instr.dest] = len(value.data)
             elif isinstance(instr, TextEqual):
                 left, right = read(instr.left), read(instr.right)
-                if not isinstance(left, str) or not isinstance(right, str):
+                if not isinstance(left, TextValue) or not isinstance(right, TextValue):
                     raise MirTrap("text comparison on a non-text value")
-                env[instr.dest] = left == right
+                env[instr.dest] = bytes(left.data) == bytes(right.data)
             elif isinstance(instr, TextConvert):
                 value = read(instr.source)
-                if not isinstance(value, str):
+                if not isinstance(value, TextValue):
                     raise MirTrap("text conversion on a non-text value")
-                env[instr.dest] = value
+                env[instr.dest] = TextValue(bytes(value.data))
             else:
                 raise MirTrap(f"unknown instruction {type(instr).__name__}")
         budget[0] -= 1
@@ -318,14 +476,19 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
             raise MirTrap("unreachable block")
         elif isinstance(term, Trap):
             raise MirTrap(term.reason)
+        elif isinstance(term, TrapText):
+            value = env.get(term.value)
+            if not isinstance(value, TextValue):
+                raise MirTrap("panic message is not text")
+            raise MirTrap("panic: " + bytes(value.data).decode("utf-8", "replace"))
         else:
             raise MirTrap(f"unknown terminator {type(term).__name__}")
 
 
-def run(program: MirProgram, name: str, args=(), *, step_budget: int = 1_000_000):
-    """Run one MIR function; returns its value or raises `MirTrap`."""
+def run(program: MirProgram, name: str, args=(), *, step_budget: int = 1_000_000, output=None):
+    """Run one MIR function; returns its value or raises `MirTrap`; `output` collects print text."""
     fn = program.function(name)
     types = program.type_table()
     funcs = program.by_name()
-    result, _finals = _run_function(program, types, fn, list(args), 0, [step_budget], (), funcs)
+    result, _finals = _run_function(program, types, fn, list(args), 0, [step_budget], (), funcs, output)
     return result

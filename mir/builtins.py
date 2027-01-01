@@ -1,0 +1,705 @@
+"""Reference semantics of Kaelo's collection/text/library builtins for MIR.
+
+The lowering emits a generic `Builtin` instruction naming the operation (`kind`) and its
+operand locals.  This module implements those operations against the mutable wrapper values
+in `mir/collections.py`.  It intentionally owns its semantics instead of importing `interp/`.
+"""
+from __future__ import annotations
+
+import math
+import re
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, Context
+from fractions import Fraction
+
+from core.layout import FLOAT_TYPES, INT_TYPES
+from mir.aggregates import EnumValue, TypeTable
+from mir.collections import (
+    ArrayValue, MapValue, MirValueError, SetValue, SliceValue, TextValue, VecValue, clone_value,
+    copy_value, norm_key, sequence_item, sequence_len, sequence_set, type_parts,
+)
+
+# Kinds handled by execute().  Lowering rejects any other builtin kind with MirUnsupported.
+SUPPORTED_KINDS = frozenset({
+    # synthetic lowering/index/iteration helpers
+    "__len", "__getitem", "__setitem", "__iter_item", "__clone", "lib_box", "map_slot",
+    # vectors
+    "vec_new", "vec_push", "vec_pop", "vec_try_pop", "vec_clear", "vec_reserve",
+    "vec_resize", "vec_truncate", "vec_swap", "vec_swap_remove", "vec_reverse",
+    "vec_sort", "vec_extend_from_slice", "vec_clone", "vec_capacity", "deep_clone",
+    # arrays and slices
+    "array_of", "array_fill", "slice_view", "slice_first", "slice_last",
+    "slice_fill", "slice_swap", "slice_copy_from_slice", "lib_sort_by",
+    # maps and sets
+    "lib_map_new", "lib_map_clear", "lib_map_keys", "lib_insert", "lib_get", "lib_look",
+    "lib_contains", "lib_remove", "lib_set_new", "lib_set_clear", "lib_set_keys",
+    "lib_set_insert", "lib_set_remove", "lib_set_contains",
+    # text
+    "lib_new", "lib_from_str", "lib_str_clone", "lib_as_str", "lib_as_bytes",
+    "lib_push_str", "lib_push_i64", "lib_push_u64", "lib_push_f64", "lib_push_f32",
+    "lib_push_byte", "lib_push_word", "lib_word_at", "lib_str_contains",
+    "lib_str_starts_with", "lib_str_ends_with", "lib_str_find", "lib_str_find_last",
+    "lib_len", "lib_cmp", "lib_eq", "lib_trim", "lib_cut", "lib_split", "lib_utf8",
+    "lib_text_fixed", "lib_text_i64", "lib_text_u64", "lib_text_f64", "lib_text_f32",
+    "lib_str_parse_i64", "lib_str_parse_f64",
+    # io
+    "lib_print_str", "lib_println_str", "lib_eprintln",
+})
+
+# Builtins that can destroy elements through their receiver (lowering uses this to pull drop
+# functions into the MIR program).
+DESTRUCTIVE_KINDS = frozenset({
+    "vec_pop", "vec_try_pop", "vec_clear", "vec_resize", "vec_truncate", "vec_swap_remove",
+    "slice_fill", "slice_copy_from_slice", "lib_sort_by", "lib_map_clear", "lib_map_keys", "lib_insert",
+    "lib_remove", "lib_set_clear", "lib_set_keys", "lib_set_insert", "lib_set_remove",
+    "array_of", "array_fill",
+})
+
+
+def _shortest(x: float, single: bool) -> str:
+    if x != x or x in (0.0, float("inf"), float("-inf")):
+        return format(x, "g")
+    if single:
+        def r32(v):
+            import struct
+            try:
+                return struct.unpack("<f", struct.pack("<f", float(v)))[0]
+            except OverflowError:
+                return math.copysign(math.inf, v)
+
+        def near(v, n):
+            at = Decimal(v)
+            step = Decimal(1).scaleb(at.adjusted() - n + 1)
+            return [str(at.quantize(step, rounding=r, context=Context(prec=200))) for r in (ROUND_FLOOR, ROUND_CEILING)]
+
+        n = next(n for n in range(1, 10) if any(r32(float(s)) == x for s in near(x, n)))
+        text = min((s for s in near(x, n) if r32(float(s)) == x),
+                   key=lambda s: (abs(Fraction(s) - Fraction(x)), Decimal(s).as_tuple().digits[-1] % 2))
+    else:
+        text = repr(x)
+    sign, digits, exponent = Decimal(text).normalize().as_tuple()
+    top, digits = exponent + len(digits) - 1, "".join(map(str, digits))
+    if top < -4 or top >= max(len(digits), 6 if single else 15):
+        digits = digits[0] + "." * (len(digits) > 1) + digits[1:] + f"e{top:+03}"
+    elif exponent >= 0:
+        digits += "0" * exponent
+    else:
+        digits = digits.rjust(1 - exponent, "0")
+        digits = digits[:exponent] + "." + digits[exponent:]
+    return "-" * sign + digits
+
+
+def number_text(x, typ: str) -> bytes:
+    if typ in FLOAT_TYPES:
+        return _shortest(float(x), typ == "f32").encode()
+    return str(int(x)).encode()
+
+
+def default_value(typ: str, types: TypeTable):
+    """The value a missing map slot starts from: `0`, `0.0`, `""` or an empty list."""
+    if typ == "String":
+        return TextValue()
+    if (elem := types.vec_elem(typ)) is not None:
+        return VecValue(elem)
+    if typ in FLOAT_TYPES:
+        return 0.0
+    if typ == "bool":
+        return False
+    return 0
+
+
+def _raw_text(value) -> bytes:
+    if isinstance(value, TextValue):
+        return bytes(value.data)
+    raise MirValueError("value is not text")
+
+
+def _text(value) -> TextValue:
+    if isinstance(value, TextValue):
+        return value
+    raise MirValueError("value is not text")
+
+
+def _enum(types: TypeTable, typ: str, variant: str, fields=()):
+    try:
+        index = types.variant_index(typ, variant)
+    except KeyError as wrong:
+        raise MirValueError(f"enum {typ} has no variant {variant}") from wrong
+    return EnumValue(typ, index, tuple(fields))
+
+
+def _type_tuple(types: TypeTable, typ: str):
+    return type_parts(types, typ)
+
+
+def _cmp_values(a, b, typ: str, types: TypeTable):
+    if isinstance(a, TextValue) and isinstance(b, TextValue):
+        a, b = bytes(a.data), bytes(b.data)
+    if isinstance(a, float) or isinstance(b, float):
+        if a != a:
+            return 0 if b != b else 1
+        if b != b:
+            return -1
+    if a < b:
+        return -1
+    if a > b:
+        return 1
+    return 0
+
+
+def _key_normal(value, typ: str, types: TypeTable):
+    return norm_key(value)
+
+
+def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str | None,
+            meta: dict, has_receiver: bool, types: TypeTable, destroy, write, clone, invoke=None):
+    """Execute one `Builtin`; `destroy(value, typ)` and `clone(value, typ)` are supplied by MIR."""
+    recv = args[0] if has_receiver else None
+    rest = args[1:] if has_receiver else args
+    rtypes = arg_types[1:] if has_receiver else arg_types
+    rtype = arg_types[0] if has_receiver and arg_types else None
+
+    def targs(n: int):
+        if len(rest) != n:
+            raise MirValueError(f"{kind} expects {n} arguments, got {len(rest)}")
+        return rest
+
+    if kind == "__len":
+        targs(0)
+        return sequence_len(recv, rtype, types)
+    if kind == "__getitem":
+        (index,) = targs(1)
+        return sequence_item(recv, rtype, index, types)
+    if kind == "map_slot":
+        (index,) = targs(1)
+        if not isinstance(recv, MapValue):
+            raise MirValueError("map_slot receiver")
+        pair = recv.get_pair(index)
+        if pair is not None:
+            return pair[1]
+        value_typ = (types.map_parts(rtype) or (recv.key_typ, recv.value_typ))[1]
+        recv.put_pair(index, default_value(value_typ, types))
+        return recv.get_pair(index)[1]
+    if kind == "__setitem":
+        index, value = targs(2)
+        updated = sequence_set(recv, rtype, index, value, types)
+        return None if result_typ is None else updated
+    if kind == "__iter_item":
+        (index,) = targs(1)
+        _k, _parts = _type_tuple(types, rtype)
+        if isinstance(recv, MapValue):
+            values = list(recv.items.values())
+            if index < 0 or index >= len(values):
+                raise MirValueError(f"index {index} out of bounds for length {len(values)}")
+            return values[index][0]
+        if isinstance(recv, SetValue):
+            values = list(recv.items.values())
+            if index < 0 or index >= len(values):
+                raise MirValueError(f"index {index} out of bounds for length {len(values)}")
+            return values[index]
+        elem = types.list_elem(rtype)
+        item = sequence_item(recv, rtype, index, types)
+        return copy_value(item, elem, types) if elem is not None else item
+    if kind == "__clone":
+        targs(0)
+        return clone_value(recv, rtype, types)
+
+    if kind == "lib_box":
+        (value,) = targs(1)
+        elem = types.vec_elem(result_typ) or "?"
+        return VecValue(elem, [value], 1)
+
+    # ---- vectors ----
+    if kind == "vec_new":
+        elem = types.vec_elem(result_typ)
+        cap = int(rest[0]) if meta.get("has_capacity") and rest else 0
+        if len(rest) > (1 if meta.get("has_capacity") else 0):
+            raise MirValueError("vec_new arity")
+        return VecValue(elem, (), max(0, cap))
+    if kind == "vec_push":
+        (value,) = targs(1)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_push receiver")
+        recv.push(value)
+        return None
+    if kind == "vec_pop":
+        targs(0)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_pop receiver")
+        return recv.pop()
+    if kind == "vec_try_pop":
+        targs(0)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_try_pop receiver")
+        if recv.data:
+            value = recv.pop()
+            return _enum(types, result_typ, "Some", (value,))
+        return _enum(types, result_typ, "None")
+    if kind == "vec_clear":
+        targs(0)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_clear receiver")
+        elem = types.vec_elem(rtype) or recv.elem_typ
+        for value in reversed(recv.data):
+            destroy(value, elem)
+        recv.clear()
+        return None
+    if kind == "vec_reserve":
+        (cap,) = targs(1)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_reserve receiver")
+        recv.cap = max(recv.cap, int(cap))
+        return None
+    if kind == "vec_capacity":
+        targs(0)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_capacity receiver")
+        return recv.cap
+    if kind == "vec_resize":
+        new_len, value = targs(2)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_resize receiver")
+        elem = types.vec_elem(rtype) or recv.elem_typ
+        new_len = int(new_len)
+        cur = len(recv.data)
+        if new_len < cur:
+            for old in reversed(recv.data[new_len:]):
+                destroy(old, elem)
+            del recv.data[new_len:]
+        elif new_len > cur:
+            recv.ensure_cap(new_len)
+            recv.data.extend(clone(value, elem) for _ in range(cur, new_len))
+        destroy(value, elem)
+        return None
+    if kind == "vec_truncate":
+        (n,) = targs(1)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_truncate receiver")
+        elem = types.vec_elem(rtype) or recv.elem_typ
+        n = max(0, int(n))
+        if n < len(recv.data):
+            for old in reversed(recv.data[n:]):
+                destroy(old, elem)
+            del recv.data[n:]
+        return None
+    if kind == "vec_swap":
+        i, j = targs(2)
+        if not isinstance(recv, (VecValue, ArrayValue)):
+            raise MirValueError("vec_swap receiver")
+        n = len(recv.data)
+        if not (0 <= i < n and 0 <= j < n):
+            raise MirValueError(f"swap({i}, {j}) is out of bounds for length {n}")
+        recv.data[i], recv.data[j] = recv.data[j], recv.data[i]
+        return None
+    if kind == "vec_swap_remove":
+        (i,) = targs(1)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_swap_remove receiver")
+        n = len(recv.data)
+        if not (0 <= i < n):
+            raise MirValueError("index out of bounds")
+        removed = recv.data[i]
+        if i != n - 1:
+            recv.data[i] = recv.data.pop()
+        else:
+            recv.data.pop()
+        return removed
+    if kind == "vec_reverse":
+        targs(0)
+        if not isinstance(recv, (VecValue, ArrayValue)):
+            raise MirValueError("vec_reverse receiver")
+        recv.data.reverse()
+        return None
+    if kind == "vec_sort":
+        targs(0)
+        if not isinstance(recv, (VecValue, ArrayValue)):
+            raise MirValueError("vec_sort receiver")
+        elem = types.vec_elem(rtype) or recv.elem_typ
+        if elem in INT_TYPES or elem in FLOAT_TYPES:
+            def key(x):
+                if isinstance(x, float) and x != x:
+                    return (1, 0.0, 0.0)
+                z = float(x)
+                return (0, z, math.copysign(1.0, z) if z == 0 else 0.0)
+            recv.data.sort(key=key)
+        else:
+            from functools import cmp_to_key
+            recv.data.sort(key=cmp_to_key(lambda a, b: _cmp_values(a, b, elem, types)))
+        return None
+    if kind == "vec_extend_from_slice":
+        (src,) = targs(1)
+        if not isinstance(recv, VecValue):
+            raise MirValueError("vec_extend_from_slice receiver")
+        src_type = rtypes[0]
+        elem = types.vec_elem(rtype) or recv.elem_typ
+        n = sequence_len(src, src_type, types)
+        items = [copy_value(sequence_item(src, src_type, i, types), elem, types) for i in range(n)]
+        for item in items:
+            recv.push(clone(item, elem))
+        return None
+    if kind in ("vec_clone", "deep_clone"):
+        targs(0)
+        return clone(recv, rtype if kind == "vec_clone" else (result_typ or rtype))
+
+    if kind == "lib_sort_by":
+        if invoke is None:
+            raise MirValueError("sort_by needs a callback")
+        seq = recv
+        seq_type = rtype
+        n = sequence_len(seq, seq_type, types)
+        elem = types.list_elem(seq_type) or types.vec_elem(seq_type)
+        items = [sequence_item(seq, seq_type, i, types) for i in range(n)]
+        natural = meta.get("natural")
+        if natural:
+            down = natural == "down"
+            if elem in INT_TYPES or elem in FLOAT_TYPES:
+                def key(x):
+                    if isinstance(x, float) and x != x:
+                        return (1, 0.0, 0.0)
+                    z = float(x)
+                    return (0, z, math.copysign(1.0, z) if z == 0 else 0.0)
+                items.sort(key=key, reverse=down)
+            else:
+                from functools import cmp_to_key
+                items.sort(key=cmp_to_key(lambda a, b: _cmp_values(a, b, elem, types)), reverse=down)
+        else:
+            closure_name = meta.get("closure")
+            capture = list(rest)
+            from functools import cmp_to_key
+
+            def less(a, b):
+                result = invoke(closure_name, [copy_value(a, elem, types),
+                                               copy_value(b, elem, types), *capture])
+                return int(result) < 0
+
+            def cmp(a, b):
+                if less(a, b):
+                    return -1
+                if less(b, a):
+                    return 1
+                return 0
+            items.sort(key=cmp_to_key(cmp))
+        for i, item in enumerate(items):
+            sequence_set(seq, seq_type, i, item, types)
+        return None
+
+    # ---- arrays and slices ----
+    if kind == "array_of":
+        elem, count = types.array_parts(result_typ)
+        if len(rest) != count:
+            raise MirValueError("array literal arity")
+        return ArrayValue(elem, rest)
+    if kind == "array_fill":
+        if len(rest) not in (1, 2):
+            raise MirValueError("array_fill arity")
+        value = rest[0]
+        elem, count = types.array_parts(result_typ)
+        return ArrayValue(elem, [value] + [clone(value, elem) for _ in range(count - 1)])
+    if kind == "slice_view":
+        full = bool(meta.get("full"))
+        if full:
+            if rest:
+                raise MirValueError("slice_view full arity")
+            length = sequence_len(recv, rtype, types)
+            start = 0
+        else:
+            lo, hi = rest
+            length = sequence_len(recv, rtype, types)
+            start = int(lo)
+            hi_i = int(hi)
+            if start < 0 or hi_i < start or hi_i > length:
+                raise MirValueError(f"slice bounds [{start}, {hi_i}) out of range for length {length}")
+            length = hi_i - start
+        if isinstance(recv, SliceValue):
+            backing, base = recv.backing, recv.start + start
+        else:
+            backing, base = recv, start
+        elem = meta.get("elem") or types.slice_elem(result_typ) or types.list_elem(rtype) or "u8"
+        return SliceValue(backing, base, length, elem)
+    if kind in ("slice_first", "slice_last"):
+        targs(0)
+        n = sequence_len(recv, rtype, types)
+        if n == 0:
+            return _enum(types, result_typ, "None")
+        elem = types.slice_elem(rtype) or types.list_elem(rtype)
+        item = sequence_item(recv, rtype, 0 if kind == "slice_first" else n - 1, types)
+        return _enum(types, result_typ, "Some", (clone(item, elem),))
+    if kind == "slice_fill":
+        (value,) = targs(1)
+        elem = types.slice_elem(rtype) or rtypes[1]
+        n = sequence_len(recv, rtype, types)
+        for i in range(n):
+            sequence_set(recv, rtype, i, copy_value(value, elem, types), types)
+        return None
+    if kind == "slice_swap":
+        i, j = targs(2)
+        n = sequence_len(recv, rtype, types)
+        if not (0 <= i < n and 0 <= j < n):
+            raise MirValueError(f"swap({i}, {j}) is out of bounds for length {n}")
+        elem = types.slice_elem(rtype) or types.list_elem(rtype)
+        a = copy_value(sequence_item(recv, rtype, i, types), elem, types)
+        b = copy_value(sequence_item(recv, rtype, j, types), elem, types)
+        sequence_set(recv, rtype, i, b, types)
+        sequence_set(recv, rtype, j, a, types)
+        return None
+    if kind == "slice_copy_from_slice":
+        (src,) = targs(1)
+        src_type = rtypes[0]
+        n_dst = sequence_len(recv, rtype, types)
+        n_src = sequence_len(src, src_type, types)
+        if n_dst != n_src:
+            raise MirValueError(f"Slice.copy_from_slice length mismatch: dst={n_dst}, src={n_src}")
+        elem = types.slice_elem(rtype) or types.list_elem(rtype)
+        snap = [copy_value(sequence_item(src, src_type, i, types), elem, types) for i in range(n_src)]
+        for i, item in enumerate(snap):
+            sequence_set(recv, rtype, i, item, types)
+        return None
+
+    # ---- maps and sets ----
+    if kind == "lib_map_new":
+        kt, vt = types.map_parts(result_typ)
+        cap = int(rest[0]) if rest else 0
+        return MapValue(kt, vt)
+    if kind == "lib_map_clear":
+        targs(0)
+        if not isinstance(recv, MapValue):
+            raise MirValueError("map_clear receiver")
+        kt, vt = types.map_parts(rtype) or (recv.key_typ, recv.value_typ)
+        for k, v in reversed(list(recv.items.values())):
+            destroy(k, kt)
+            destroy(v, vt)
+        recv.clear()
+        return None
+    if kind == "lib_insert":
+        key, value = targs(2)
+        if not isinstance(recv, MapValue):
+            raise MirValueError("map insert receiver")
+        kt, vt = types.map_parts(rtype) or (recv.key_typ, recv.value_typ)
+        old, kept = recv.put_pair(key, value)
+        if old is not None:
+            if old[0] is not key:
+                destroy(key, kt)
+            else:
+                destroy(key, kt)
+            destroy(old[1], vt)
+        return None
+    if kind in ("lib_get", "lib_look"):
+        (key,) = targs(1)
+        if not isinstance(recv, MapValue):
+            raise MirValueError("map lookup receiver")
+        kt, vt = types.map_parts(rtype) or (recv.key_typ, recv.value_typ)
+        pair = recv.get_pair(key)
+        if pair is None:
+            return _enum(types, result_typ, "None")
+        value = pair[1] if kind == "lib_look" else clone(pair[1], vt)
+        return _enum(types, result_typ, "Some", (value,))
+    if kind == "lib_contains":
+        (key,) = targs(1)
+        if isinstance(recv, MapValue):
+            return recv.get_pair(key) is not None
+        if isinstance(recv, SetValue):
+            return recv.contains(key)
+        raise MirValueError("contains receiver")
+    if kind == "lib_remove":
+        (key,) = targs(1)
+        if not isinstance(recv, MapValue):
+            raise MirValueError("map remove receiver")
+        pair = recv.remove(key)
+        if pair is None:
+            return False
+        kt, vt = types.map_parts(rtype) or (recv.key_typ, recv.value_typ)
+        destroy(pair[0], kt)
+        destroy(pair[1], vt)
+        return True
+    if kind == "lib_map_keys":
+        targs(0)
+        if not isinstance(recv, MapValue):
+            raise MirValueError("map_keys receiver")
+        kt, _vt = types.map_parts(rtype) or (recv.key_typ, recv.value_typ)
+        keys = [clone(k, kt) for k, _v in recv.items.values()]
+        return VecValue(types.list_elem(result_typ) or kt, keys, len(keys))
+    if kind == "lib_set_new":
+        elem = types.set_elem(result_typ)
+        return SetValue(elem)
+    if kind == "lib_set_insert":
+        (key,) = targs(1)
+        if not isinstance(recv, SetValue):
+            raise MirValueError("set_insert receiver")
+        elem = types.set_elem(rtype) or recv.elem_typ
+        new = recv.insert(key)
+        if not new:
+            destroy(key, elem)
+        return new
+    if kind == "lib_set_remove":
+        (key,) = targs(1)
+        if not isinstance(recv, SetValue):
+            raise MirValueError("set_remove receiver")
+        elem = types.set_elem(rtype) or recv.elem_typ
+        pair = recv.items.pop(norm_key(key), None)
+        if pair is None:
+            return False
+        destroy(pair, elem)
+        return True
+    if kind == "lib_set_clear":
+        targs(0)
+        if not isinstance(recv, SetValue):
+            raise MirValueError("set_clear receiver")
+        elem = types.set_elem(rtype) or recv.elem_typ
+        for key in reversed(list(recv.items.values())):
+            destroy(key, elem)
+        recv.clear()
+        return None
+    if kind == "lib_set_keys":
+        targs(0)
+        if not isinstance(recv, SetValue):
+            raise MirValueError("set_keys receiver")
+        elem = types.set_elem(rtype) or recv.elem_typ
+        keys = [clone(k, elem) for k in recv.items.values()]
+        return VecValue(elem, keys, len(keys))
+    if kind == "lib_set_contains":
+        (key,) = targs(1)
+        if not isinstance(recv, SetValue):
+            raise MirValueError("set_contains receiver")
+        return recv.contains(key)
+
+    # ---- text ----
+    if kind in ("lib_new", "lib_from_str"):
+        if kind == "lib_new":
+            return TextValue()
+        src = rest[0] if rest else b""
+        if isinstance(src, TextValue):
+            return TextValue(bytes(src.data))
+        return TextValue(src)
+    if kind in ("lib_str_clone", "lib_as_str"):
+        targs(0)
+        return TextValue(bytes(_text(recv).data))
+    if kind == "lib_as_bytes":
+        targs(0)
+        raw = bytes(_text(recv).data)
+        return SliceValue(bytearray(raw), 0, len(raw), "u8")
+    if kind == "lib_push_str":
+        (part,) = targs(1)
+        if not isinstance(recv, TextValue):
+            raise MirValueError("push_str receiver")
+        recv.data.extend(_raw_text(part))
+        return None
+    if kind.startswith("lib_push_") and kind != "lib_push_str" and kind != "lib_push_byte" and kind != "lib_push_word":
+        (value,) = targs(1)
+        if not isinstance(recv, TextValue):
+            raise MirValueError("text push receiver")
+        typ = {"lib_push_i64": "i64", "lib_push_u64": "u64", "lib_push_f64": "f64", "lib_push_f32": "f32"}[kind]
+        recv.data.extend(number_text(value, typ))
+        return None
+    if kind == "lib_push_byte":
+        (value,) = targs(1)
+        recv.data.append(int(value) & 0xFF)
+        return None
+    if kind == "lib_push_word":
+        (value,) = targs(1)
+        recv.data.extend((int(value) & ((1 << 64) - 1)).to_bytes(8, "little"))
+        return None
+    if kind == "lib_word_at":
+        (index,) = targs(1)
+        raw = _raw_text(recv)
+        start = int(index)
+        return int.from_bytes(raw[start:start + 8], "little", signed=True)
+    if kind == "lib_str_contains":
+        (part,) = targs(1)
+        return _raw_text(part) in _raw_text(recv)
+    if kind == "lib_str_starts_with":
+        (part,) = targs(1)
+        return _raw_text(recv).startswith(_raw_text(part))
+    if kind == "lib_str_ends_with":
+        (part,) = targs(1)
+        return _raw_text(recv).endswith(_raw_text(part))
+    if kind in ("lib_str_find", "lib_str_find_last"):
+        (part,) = targs(1)
+        raw, wanted = _raw_text(recv), _raw_text(part)
+        idx = raw.find(wanted) if kind == "lib_str_find" else raw.rfind(wanted)
+        if idx < 0:
+            return _enum(types, result_typ, "None")
+        return _enum(types, result_typ, "Some", (idx,))
+    if kind == "lib_len":
+        targs(0)
+        return sequence_len(recv, rtype, types)
+    if kind == "lib_cmp":
+        (other,) = targs(1)
+        a, b = _raw_text(recv), _raw_text(other)
+        return (a > b) - (a < b)
+    if kind == "lib_eq":
+        (other,) = targs(1)
+        return _raw_text(recv) == _raw_text(other)
+    if kind == "lib_trim":
+        targs(0)
+        return TextValue(_raw_text(recv).strip())
+    if kind == "lib_cut":
+        lo, hi = targs(2)
+        raw = _raw_text(recv)
+        lo_i, hi_i = int(lo), int(hi)
+        if not (0 <= lo_i <= hi_i <= len(raw)):
+            raise MirValueError(f"slice {lo_i}..{hi_i} is outside a text of {len(raw)} bytes")
+        if any(0 < i < len(raw) and raw[i] & 0xC0 == 0x80 for i in (lo_i, hi_i)):
+            raise MirValueError("slice cuts a character in two")
+        return TextValue(raw[lo_i:hi_i])
+    if kind == "lib_split":
+        (sep,) = targs(1)
+        raw, by = _raw_text(recv), _raw_text(sep)
+        if not by:
+            raise MirValueError("split() needs a separator that is not empty")
+        parts = raw.split(by)
+        elem = types.list_elem(result_typ) or "String"
+        return VecValue(elem, [TextValue(part) for part in parts], len(parts))
+    if kind == "lib_utf8":
+        (data,) = targs(1)
+        if isinstance(data, SliceValue):
+            raw = bytes(data.items())
+        elif isinstance(data, VecValue):
+            raw = bytes(int(x) & 0xFF for x in data.data)
+        elif isinstance(data, TextValue):
+            raw = _raw_text(data)
+        else:
+            raw = bytes(data)
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return _enum(types, result_typ, "Err", (1,))
+        return _enum(types, result_typ, "Ok", (TextValue(raw),))
+    if kind == "lib_text_fixed":
+        value, digits = targs(2)
+        return TextValue(f"{float(value):.{int(digits)}f}")
+    if kind in ("lib_text_i64", "lib_text_u64", "lib_text_f64", "lib_text_f32"):
+        (value,) = targs(1)
+        return TextValue(number_text(value, kind[9:]))
+    if kind in ("lib_str_parse_i64", "lib_str_parse_f64"):
+        targs(0)
+        raw = _raw_text(recv)
+        try:
+            if kind.endswith("i64"):
+                text = raw.decode("ascii")
+                if not text or text != text.strip() or any(ch.isspace() for ch in text):
+                    raise ValueError
+                body = text[1:] if text[0] in "+-" else text
+                if not body or not body.isdigit():
+                    raise ValueError
+                value = int(text, 10)
+                if value < -(1 << 63) or value > (1 << 63) - 1:
+                    raise ValueError
+            else:
+                if not re.fullmatch(rb"[+-]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?|inf|infinity|nan)", raw, re.I):
+                    raise ValueError
+                value = float(raw.decode("ascii"))
+            return _enum(types, result_typ, "Ok", (value,))
+        except ValueError:
+            return _enum(types, result_typ, "Err", (1,))
+
+    # ---- io ----
+    if kind in ("lib_print_str", "lib_println_str", "lib_eprintln"):
+        (value,) = targs(1)
+        text = _raw_text(value).decode("utf-8", "replace")
+        if kind == "lib_println_str":
+            write(text, True, False)
+        elif kind == "lib_eprintln":
+            write(text, True, True)
+        else:
+            write(text, False, False)
+        return None
+    raise MirValueError(f"unsupported builtin {kind!r}")
