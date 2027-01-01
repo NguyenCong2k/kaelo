@@ -349,3 +349,15 @@ Tr?ng th?i: **gi? AST codegen d?ng chung c? l? do; ch?a x?a nh?nh n?o**.
 - **Gi?m vi?c l?p l?i**: contract policy ???c truy?n v?o `lower_program` ?? pilot kh?ng h? c?c clause ?? b? policy lo?i; `mir/facts.py` cung c?p view b?t bi?n (obligations/evidence/calls) thay v? qu?t l?i AST; `bounds_proof` cache per-site certificate v? shared analysis.
 - **?o hi?n t?i**: `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations` ? `Ran 66 tests in 74.619s ... OK`; `fuzz`/oracle to?n h?c prover gi? nguy?n (`tests.test_prover_math`, `test_prove` kh?ng ??i m? ngu?n prover).
 - **Ghi nh?n gi?i h?n**: ch?a c? benchmark b? nh? RSS/compile-time ??y ?? tr?n nhi?u m?y; c?c t?i ?u m?i d?a tr?n ?o ??n m?y, kh?ng tuy?n b? t??ng ???ng m? m?y; m?i quy?t ??nh b? check v?n d?a tr?n b?ng ch?ng ?? x?c minh (`certified_site`/`proof`), kh?ng ??nh ??i t?nh ??ng ??n.
+
+## C?p nh?t ti?p Giai ?o?n 8?11
+
+- **G?8 nh?m (4) function pointer**: `codegen/mir_pilot.py` h? tr? local/parameter ki?u `fn(...)`, `FnRef` (n?p ??a ch? `@kaelo_<callee>`), `Invoke` (null guard `icmp eq ptr fp, null` v?i c?ng th?ng b?o/v? tr? nh? AST, g?i gi?n ti?p c?ng ABI `c_ext`). Closure kh?ng escape ???c sema n?i tuy?n (v? d? `|y| y + x`) c?ng ?i pilot. Test `test_pilot_function_pointer_calls_match_ast`: native debug/release AST?pilot kh?p (`apply(9) + call_with(4, twice) == 12`), IR c? null guard, `half/twice/apply/call_with` ??u `"mir"`; closure capture boxed/Vec/struct v?n fallback `parameter ... / owned local ...`.
+- **C?n fallback G?8**: struct/enum/tuple, Vec/slice method, fixed array, closure c? capture boxed, method, parallel/GPU (ghi l? do trong `pilot`).
+- **G?9**: `Invoke.site` ???c g?n ?? `!dbg` c?a l?i g?i gi?n ti?p tr? ??ng node Call; debug metadata pilot v?n gi? line/column cho contract Trap v? bounds guard.
+- **G?10**: ch?a x?a AST codegen (fallback v?n c?n cho c?c nh?m tr?n); c?c nh?nh contract/function pointer ?? d?ng chung MIR lowering + `invoke` emitter thay cho ???ng ri?ng.
+- **G?11 benchmark ??y ?? h?n** (`bench/phase11_bench.py`, m?t ngu?n 8 h?m: contract, loop/slice, g?i n?i b?, function pointer, Vec fallback):
+  - check (parse+sema): **229.57 ms**, peak traced **5.46 MB**;
+  - sinh IR Python: pilot **148.51 ms / 0.16 MB** (6 h?m `mir`, 2 fallback: `takes_vec: parameter v type Vec[i64]`, `main: entry point`), AST **118.86 ms / 0.12 MB**; cache: pilot 4 analysis builds, 4 certificate entries; AST 0 analysis builds;
+  - native compile (clang): debug pilot 688.87 ms vs AST 591.85 ms; release pilot 467.67 ms vs AST 474.98 ms; ch?y exe (median 5 l?n) ~16?17 ms c? hai; k?t qu? native kh?p `28` (exit code).
+  - Nh?n x?t trung th?c: pilot t?n th?m ~30 ms Python/codegen tr?n file nh? do sinh MIR + verify + static evidence; l?i ?ch hi?n t?i l? m?t ngu?n ng? ngh?a/ch?ng ch?, ch?a ph?i t?c ?? compile nhanh h?n; c?c s? l? ?o ??n m?y.

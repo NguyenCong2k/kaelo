@@ -22,7 +22,7 @@ from core.tree import (
     ExprStmt, Field, ForStmt, IfExpr, IfStmt, Index, LetStmt, Lit, RangeExpr, ReturnStmt, Unary,
     Var, WhileStmt, walk,
 )
-from core.types import slice_elem
+from core.types import is_fn_ptr_type, slice_elem
 from sema.common import int_bits, is_unsigned
 from sema.names.prelude import of_library
 
@@ -51,6 +51,11 @@ def _is_slice(typ: str | None) -> bool:
     return _is_int(elem)
 
 
+def _is_plain(typ: str | None) -> bool:
+    """Scalar stored by value in pilot allocas (integer/bool or function pointer)."""
+    return _is_scalar(typ) or is_fn_ptr_type(typ)
+
+
 def _precheck(tf) -> str | None:
     """Cheap source-shape gate so unsupported functions never pay for MIR lowering."""
     if tf.is_method or tf.canonical_name and tf.canonical_name != tf.ast.name:
@@ -71,6 +76,9 @@ def _precheck(tf) -> str | None:
         elif _is_slice(pt):
             if p.mode not in ("", "read", "inout"):
                 return f"parameter mode {p.mode!r}"
+        elif is_fn_ptr_type(pt):
+            if p.mode == "inout":
+                return f"inout function pointer parameter {p.name}"
         else:
             return f"parameter {p.name} type {pt}"
     for node in walk(tf.ast.body):
@@ -84,7 +92,7 @@ def _precheck(tf) -> str | None:
 
 
 def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Jump, Return, Trap, Unary as MUnary, Unreachable
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, FnRef, Invoke, Jump, Return, Trap, Unary as MUnary, Unreachable
 
     if fn.return_type is not None and not _is_scalar(fn.return_type):
         return f"return type {fn.return_type}"
@@ -92,7 +100,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
     for loc in fn.locals:
         if loc.owned:
             return f"owned local {loc.name} ({loc.typ})"
-        if not (_is_scalar(loc.typ) or _is_slice(loc.typ)):
+        if not (_is_plain(loc.typ) or _is_slice(loc.typ)):
             return f"local {loc.name} type {loc.typ}"
     modes = fn.param_modes or ("",) * len(fn.params)
     for pid, mode in zip(fn.params, modes):
@@ -102,11 +110,39 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
         if mode == "inout" and not _is_slice(loc.typ):
             return "inout scalar parameter"
     allowed = (Const, Copy, Alias, MBinary, MUnary, MCompare, MCast, Builtin, MCall,
-               Jump, Branch, Return, Unreachable)
+               FnRef, Invoke, Jump, Branch, Return, Unreachable)
     for block in fn.blocks:
         for instr in block.instructions:
             if not isinstance(instr, allowed):
                 return f"instruction {type(instr).__name__} outside pilot"
+            if isinstance(instr, FnRef):
+                dest = locals_.get(instr.dest)
+                if dest is None or not is_fn_ptr_type(dest.typ):
+                    return "FnRef destination type"
+                if typed is None:
+                    return "typed program required for function references"
+                callee = typed.functions.get(instr.callee)
+                if callee is None:
+                    return f"FnRef to unknown function {instr.callee}"
+                if of_library(callee.ast.span) or callee.ast.attributes or callee.ast.name == "main":
+                    return "FnRef callee outside pilot"
+                if callee.ast.return_type not in (None, "void") and not _is_scalar(callee.ast.return_type):
+                    return f"FnRef callee return type {callee.ast.return_type}"
+                if any(p.mode == "inout" or not _is_scalar(callee.param_types.get(p.node_id, p.type))
+                       for p in callee.ast.params):
+                    return "FnRef callee parameters outside pilot"
+                continue
+            if isinstance(instr, Invoke):
+                if instr.return_type is not None and not _is_scalar(instr.return_type):
+                    return f"invoke return type {instr.return_type}"
+                floc = locals_.get(instr.func)
+                if floc is None or not is_fn_ptr_type(floc.typ):
+                    return "invoke target is not a function pointer local"
+                for alid in instr.args:
+                    aloc = locals_.get(alid)
+                    if aloc is None or not _is_scalar(aloc.typ):
+                        return "invoke argument type"
+                continue
             if isinstance(instr, MCall):
                 if instr.inout:
                     return "call with inout arguments"
@@ -304,14 +340,14 @@ class _MirPilot:
 
     def _load(self, lid: int) -> str:
         loc = self.locals[lid]
-        if not _is_scalar(loc.typ):
+        if not _is_plain(loc.typ):
             raise _PilotUnsupported(f"scalar load of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         return self.let(f"load {ty}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
 
     def _store(self, lid: int, value: str):
         loc = self.locals[lid]
-        if not _is_scalar(loc.typ):
+        if not _is_plain(loc.typ):
             raise _PilotUnsupported(f"scalar store of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         self.line(f"store {ty} {value}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
@@ -321,7 +357,7 @@ class _MirPilot:
         if _is_slice(typ):
             p, n = self._slice_of(source)
             self._store_slice(dest, p, n)
-        elif _is_scalar(typ):
+        elif _is_plain(typ):
             self._store(dest, self._load(source))
         else:
             raise _PilotUnsupported(f"copy of {typ}")
@@ -427,9 +463,32 @@ def _emit_function(p: _MirPilot) -> list[str]:
 
 
 def _emit_instr(p: _MirPilot, instr) -> None:
-    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Unary as MUnary
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, FnRef, Invoke, Unary as MUnary
 
     em = p.em
+    if isinstance(instr, FnRef):
+        callee_tf = em.typed.functions[instr.callee]
+        sym = em.internal_symbol(callee_tf.canonical_name or callee_tf.ast.name,
+                                 em.needs_c_wrapper(callee_tf))
+        p._store(instr.dest, sym)
+        return
+    if isinstance(instr, Invoke):
+        fp = p._load(instr.func)
+        node = p.node_for(instr.site)
+        p._cur_node = node
+        isnull = p.let(f"icmp eq ptr {fp}, null", "cbnull")
+        p.guard(isnull, "guard", node)
+        args_ir = []
+        for lid in instr.args:
+            loc = p.locals[lid]
+            args_ir.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}{p._load(lid)}")
+        if instr.return_type is None:
+            p.line(f"call void {fp}({', '.join(args_ir)})")
+        else:
+            ret_ll = em.ll_type(instr.return_type)
+            res = p.let(f"call {c_ext(instr.return_type)}{ret_ll} {fp}({', '.join(args_ir)})")
+            p._store(instr.dest, res)
+        return
     if isinstance(instr, MCall):
         callee_tf = em.typed.functions[instr.callee]
         sym = em.internal_symbol(callee_tf.canonical_name or callee_tf.ast.name,

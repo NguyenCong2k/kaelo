@@ -215,6 +215,40 @@ class MirPilot(unittest.TestCase):
         self.assertEqual("mir", rel_result.pilot["inc"])
         self.assertNotIn("'require n >= 0' does not hold", rel_text)
 
+    def test_pilot_function_pointer_calls_match_ast(self):
+        source = "\n".join([
+            "fn half(x: int) -> int { x / 2 }",
+            "fn twice(x: int) -> int { x * 2 }",
+            "fn apply(x: int) -> int { let f = half",
+            "  f(x) }",
+            "fn call_with(x: int, f: fn(int) -> int) -> int { f(x) }",
+            "fn main() -> int { apply(9) + call_with(4, twice) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        for name in ("half", "twice", "apply", "call_with"):
+            self.assertEqual("mir", result.pilot[name], name)
+        self.assertIn("icmp eq ptr", text)          # null function-pointer guard
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"fp_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+            self.assertEqual(12, built[0][0])       # 9 / 2 + 4 * 2
+        # Simple non-escaping closure inlined by sema also runs through the pilot.
+        closure = "\n".join([
+            "fn f(x: int) -> int { let g = |y: int| y + x",
+            "  g(1) }",
+            "fn main() -> int { f(2) }",
+            "",
+        ])
+        _t, _text, cres, _rep = _generate(closure, pilot=True)
+        self.assertEqual("mir", cres.pilot["f"])
+
     def test_pilot_debug_metadata_and_contract_source_locations(self):
         source = "\n".join([
             "fn work(n: int) -> int require n > 0 { n + 1 }",
