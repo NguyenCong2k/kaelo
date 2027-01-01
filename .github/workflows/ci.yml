@@ -11,6 +11,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      # LLDB in the Windows LLVM 22 package loads python311.dll.
+      # Put Python 3.12 first on PATH for Kaelo by setting it up last.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
