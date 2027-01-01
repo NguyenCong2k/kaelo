@@ -186,369 +186,418 @@ def _precheck(emitter, tf) -> str | None:
     return None
 
 
-def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Return, Trap, Unary as MUnary, Unreachable
+class _Gate:
+    """Shared type predicates for the per-instruction checks of `_mir_gate`."""
 
+    def __init__(self, typed, evidence):
+        self.typed, self.evidence, self.locals = typed, evidence, {}
+
+    @staticmethod
     def p_dest_mismatch(locs, dest, typ):
         return dest not in locs or locs[dest].typ != typ
 
-    def value_type(t: str | None) -> bool:
-        return _is_scalar(t) or (_is_plain(t) if typed is None else _is_value(t, typed))
+    def value_type(self, t: str | None) -> bool:
+        return _is_scalar(t) or (_is_plain(t) if self.typed is None else _is_value(t, self.typed))
 
-    def memory_type(t: str | None) -> bool:
-        return typed is not None and _is_memory(t, typed)
+    def memory_type(self, t: str | None) -> bool:
+        return self.typed is not None and _is_memory(t, self.typed)
 
-    def data_type(t: str | None) -> bool:
-        return value_type(t) or memory_type(t)
+    def data_type(self, t: str | None) -> bool:
+        return self.value_type(t) or self.memory_type(t)
 
-    if fn.return_type is not None and not data_type(fn.return_type):
+
+def _gate_aggregate(ctx: _Gate, instr):
+    from mir.ir import EnumTest, GetField, GetTuple, GetVariantField, MakeEnum, MakeStruct, MakeTuple
+    typed, locals_, data_type = ctx.typed, ctx.locals, ctx.data_type
+    if isinstance(instr, (MakeStruct, GetField, MakeTuple, GetTuple)):
+        if typed is None:
+            return f"{type(instr).__name__} requires a typed program"
+        if isinstance(instr, MakeStruct):
+            if instr.typ not in typed.structs or not data_type(instr.typ) or instr.typ in typed.enums:
+                return f"struct type {instr.typ}"
+            expected = [ft for _n, ft in typed.structs[instr.typ]]
+            actual = [locals_[lid].typ for lid in instr.fields if lid in locals_]
+            if len(actual) != len(expected) or len(instr.fields) != len(expected) or actual != expected:
+                return "MakeStruct field types"
+        elif isinstance(instr, GetField):
+            if not data_type(instr.typ) or instr.typ not in typed.structs:
+                return f"GetField type {instr.typ}"
+            fields = [ft for _n, ft in typed.structs[instr.typ]]
+            if not 0 <= instr.field < len(fields):
+                return "GetField index"
+            if instr.dest in locals_ and locals_[instr.dest].typ != fields[instr.field]:
+                return "GetField destination type"
+        elif isinstance(instr, MakeTuple):
+            parts = split_tuple_types(instr.typ)
+            if parts is None or not data_type(instr.typ):
+                return f"tuple type {instr.typ}"
+            actual = [locals_[lid].typ for lid in instr.items if lid in locals_]
+            if len(actual) != len(parts) or actual != list(parts):
+                return "MakeTuple item types"
+        elif isinstance(instr, GetTuple):
+            obj = locals_.get(instr.obj)
+            parts = split_tuple_types(obj.typ) if obj else None
+            if parts is None or not 0 <= instr.index < len(parts):
+                return "GetTuple index"
+            if instr.dest in locals_ and locals_[instr.dest].typ != parts[instr.index]:
+                return "GetTuple destination type"
+        return None
+    if isinstance(instr, (MakeEnum, EnumTest, GetVariantField)):
+        if typed is None:
+            return f"{type(instr).__name__} requires a typed program"
+        if instr.typ not in typed.enums or not data_type(instr.typ):
+            return f"enum type {instr.typ}"
+        variants = typed.enums[instr.typ]
+        if isinstance(instr, MakeEnum):
+            if not 0 <= instr.variant < len(variants):
+                return "MakeEnum variant"
+            payload = variants[instr.variant][1]
+            actual = [locals_[lid].typ for lid in instr.fields if lid in locals_]
+            if len(actual) != len(payload) or actual != list(payload):
+                return "MakeEnum field types"
+        elif isinstance(instr, EnumTest):
+            if not 0 <= instr.variant < len(variants):
+                return "EnumTest variant"
+            if instr.dest not in locals_ or locals_[instr.dest].typ != "bool":
+                return "EnumTest destination type"
+        else:
+            if not 0 <= instr.variant < len(variants):
+                return "GetVariantField variant"
+            payload = variants[instr.variant][1]
+            if not 0 <= instr.field < len(payload):
+                return "GetVariantField field"
+            if instr.dest in locals_ and locals_[instr.dest].typ != payload[instr.field]:
+                return "GetVariantField destination type"
+        return None
+    return None
+
+
+def _gate_callable(ctx: _Gate, instr):
+    from mir.ir import Call as MCall, FnRef, Invoke
+    typed, locals_, data_type, memory_type = ctx.typed, ctx.locals, ctx.data_type, ctx.memory_type
+    if isinstance(instr, FnRef):
+        dest = locals_.get(instr.dest)
+        if dest is None or not is_fn_ptr_type(dest.typ):
+            return "FnRef destination type"
+        if typed is None:
+            return "typed program required for function references"
+        callee = typed.functions.get(instr.callee)
+        if callee is None:
+            return f"FnRef to unknown function {instr.callee}"
+        if of_library(callee.ast.span) or callee.ast.attributes or callee.ast.name == "main":
+            return "FnRef callee outside pilot"
+        if callee.ast.return_type not in (None, "void") and not _is_scalar(callee.ast.return_type):
+            return f"FnRef callee return type {callee.ast.return_type}"
+        if any(p.mode == "inout" or not _is_scalar(callee.param_types.get(p.node_id, p.type))
+               for p in callee.ast.params):
+            return "FnRef callee parameters outside pilot"
+        return None
+    if isinstance(instr, Invoke):
+        if instr.return_type is not None and not _is_scalar(instr.return_type):
+            return f"invoke return type {instr.return_type}"
+        floc = locals_.get(instr.func)
+        if floc is None or not is_fn_ptr_type(floc.typ):
+            return "invoke target is not a function pointer local"
+        for alid in instr.args:
+            aloc = locals_.get(alid)
+            if aloc is None or not _is_scalar(aloc.typ):
+                return "invoke argument type"
+        return None
+    if isinstance(instr, MCall):
+        if typed is None:
+            return "typed program required for calls"
+        if instr.return_type is not None and not (
+                data_type(instr.return_type) and not _is_slice(instr.return_type)):
+            return f"call return type {instr.return_type}"
+        if memory_type(instr.return_type) and instr.dest is None:
+            return "call with memory result needs destination"
+        for alid in instr.args:
+            aloc = locals_.get(alid)
+            if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ) or _is_vec(aloc.typ)):
+                return "call argument type"
+        callee = typed.functions.get(instr.callee)
+        if callee is None:
+            return f"call to unknown function {instr.callee}"
+        if of_library(callee.ast.span):
+            return "call to library function"
+        if callee.ast.attributes:
+            return "callee has attributes"
+        if callee.ast.name == "main":
+            return "call to main"
+        cparams = [callee.param_types.get(p.node_id, p.type) for p in callee.ast.params]
+        if len(cparams) != len(instr.args) or any(
+                not (data_type(t) or _is_slice(t) or _is_vec(t)) for t in cparams):
+            return "callee parameters outside pilot"
+        callee_modes = [p.mode for p in callee.ast.params]
+        if any(mode not in ("", "read", "inout") for mode in callee_modes):
+            return "callee parameter mode"
+        for arg_index, caller_lid in instr.inout:
+            if not 0 <= arg_index < len(cparams) or caller_lid not in locals_:
+                return "call with inout arguments"
+            if callee_modes[arg_index] != "inout":
+                return "call with inout arguments"
+            if locals_[caller_lid].typ != cparams[arg_index]:
+                return "call with inout arguments"
+        inout_indices = {arg_index for arg_index, _lid in instr.inout}
+        for i, mode in enumerate(callee_modes):
+            if mode == "inout" and i not in inout_indices:
+                return "call with inout arguments"
+        if callee.ast.return_type not in (None, "void") and not (
+                data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type)):
+            return f"callee return type {callee.ast.return_type}"
+        return None
+    return None
+
+
+def _gate_scalar(instr):
+    from mir.ir import Binary as MBinary, Cast as MCast, Compare as MCompare, Unary as MUnary
+    if isinstance(instr, MBinary):
+        if not _is_int(instr.typ):
+            return f"binary type {instr.typ}"
+    elif isinstance(instr, MUnary):
+        if instr.op == "not":
+            if instr.typ != "bool":
+                return "not on non-bool"
+        elif not _is_int(instr.typ):
+            return f"unary type {instr.typ}"
+    elif isinstance(instr, MCompare):
+        if not _is_scalar(instr.operand_typ):
+            return f"compare type {instr.operand_typ}"
+        if instr.operand_typ == "bool" and instr.op not in ("==", "!="):
+            return "ordered bool comparison"
+    elif isinstance(instr, MCast):
+        if not (_is_int(instr.from_typ) and _is_int(instr.to_typ)):
+            return "non-integer cast"
+        if instr.checked:
+            return "checked cast outside pilot"
+    return None
+
+
+def _gate_builtin(ctx: _Gate, instr):
+    from mir.ir import Builtin
+    typed, locals_, evidence, data_type, memory_type = ctx.typed, ctx.locals, ctx.evidence, ctx.data_type, ctx.memory_type
+    p_dest_mismatch = ctx.p_dest_mismatch
+    if instr.kind == "slice_view":
+        if typed is None:
+            return "slice_view requires a typed program"
+        if not instr.has_receiver or not instr.args:
+            return "slice_view receiver"
+        full = bool(dict(instr.meta).get("full"))
+        if len(instr.args) != (1 if full else 3):
+            return "slice_view arity"
+        recv = locals_.get(instr.args[0])
+        if recv is None:
+            return "slice_view receiver type"
+        if _is_slice(recv.typ):
+            elem = slice_elem(recv.typ)
+        elif _is_vec(recv.typ):
+            elem = vec_elem(recv.typ)
+        elif memory_type(recv.typ) and array_parts(recv.typ) is not None:
+            elem = array_parts(recv.typ)[0]
+        else:
+            return "slice_view receiver type"
+        if not _is_int(elem) or instr.result_typ != f"Slice[{elem}]":
+            return "slice_view result type"
+        if instr.dest not in locals_ or locals_[instr.dest].typ != instr.result_typ:
+            return "slice_view destination type"
+        if not full:
+            for lid in instr.args[1:]:
+                bloc = locals_.get(lid)
+                if bloc is None or not _is_int(bloc.typ):
+                    return "slice_view bound type"
+        return None
+    if instr.kind in ("slice_first", "slice_last"):
+        if typed is None:
+            return f"{instr.kind} requires a typed program"
+        if not instr.has_receiver or len(instr.args) != 1:
+            return f"{instr.kind} receiver"
+        recv = locals_.get(instr.args[0])
+        if recv is None:
+            return f"{instr.kind} receiver type"
+        if _is_slice(recv.typ):
+            elem = slice_elem(recv.typ)
+        elif _is_vec(recv.typ):
+            elem = vec_elem(recv.typ)
+        elif memory_type(recv.typ) and array_parts(recv.typ) is not None:
+            elem = array_parts(recv.typ)[0]
+        else:
+            return f"{instr.kind} receiver type"
+        opt = instr.result_typ
+        if _is_int(elem) and opt in typed.enums and not typed.lies_in_memory(opt):
+            names = {vn for vn, _p in typed.enums[opt]}
+            if {"Some", "None"} <= names and instr.dest in locals_ \
+                    and locals_[instr.dest].typ == opt:
+                return None
+        return f"{instr.kind} result type {opt}"
+    if instr.kind == "__iter_item":
+        if not instr.has_receiver or len(instr.args) != 2:
+            return "__iter_item signature"
+        recv = locals_.get(instr.args[0])
+        idx = locals_.get(instr.args[1])
+        if recv is None or idx is None or not _is_int(idx.typ):
+            return "__iter_item types"
+        if _is_slice(recv.typ):
+            elem = slice_elem(recv.typ)
+        elif _is_vec(recv.typ):
+            elem = vec_elem(recv.typ)
+        elif memory_type(recv.typ) and array_parts(recv.typ) is not None:
+            elem = array_parts(recv.typ)[0]
+        else:
+            return "__iter_item receiver type"
+        if not _is_int(elem) or instr.result_typ != elem \
+                or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
+            return "__iter_item element type"
+        return None
+    if instr.kind == "vec_sort":
+        if not instr.has_receiver or len(instr.args) != 1 or instr.result_typ is not None \
+                or instr.dest is not None:
+            return "vec_sort signature"
+        recv = locals_.get(instr.args[0])
+        if recv is None or not memory_type(recv.typ) \
+                or array_parts(recv.typ) is None:
+            return "vec_sort receiver type"
+        elem, count = array_parts(recv.typ)
+        if not _is_int(elem) or count <= 0 or elem not in SORT_NUMBERS:
+            return f"vec_sort element type {elem}"
+        if dict(instr.meta).get("elem") not in (None, elem):
+            return "vec_sort metadata"
+        return None
+    if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
+        if not instr.has_receiver or instr.result_typ is not None or instr.dest is not None:
+            return f"{instr.kind} result outside pilot"
+        if len(instr.args) < 1:
+            return f"{instr.kind} receiver"
+        recv = locals_.get(instr.args[0])
+        if recv is None or not _is_slice(recv.typ):
+            return f"{instr.kind} receiver type"
+        elem = slice_elem(recv.typ)
+        if not _is_int(elem):
+            return f"{instr.kind} element type"
+        if instr.kind == "slice_fill":
+            val = locals_.get(instr.args[1]) if len(instr.args) == 2 else None
+            if val is None or val.typ != elem:
+                return "slice_fill value type"
+        elif instr.kind == "slice_swap":
+            if len(instr.args) != 3:
+                return "slice_swap arity"
+            for lid in instr.args[1:]:
+                iloc = locals_.get(lid)
+                if iloc is None or not _is_int(iloc.typ):
+                    return "slice_swap index type"
+        else:
+            other = locals_.get(instr.args[1]) if len(instr.args) == 2 else None
+            if other is None or other.typ != recv.typ:
+                return "slice_copy_from_slice operand type"
+        return None
+    if instr.kind == "array_of":
+        if typed is None:
+            return "array_of requires a typed program"
+        ap = array_parts(instr.result_typ)
+        if ap is None or not memory_type(instr.result_typ):
+            return f"array_of type {instr.result_typ}"
+        elem, count = ap
+        if instr.has_receiver or len(instr.args) != count:
+            return "array_of arity"
+        if any(locals_.get(lid) is None or locals_[lid].typ != elem
+               for lid in instr.args):
+            return "array_of element type"
+        return None
+    if instr.kind not in ("lib_len", "__getitem", "__setitem"):
+        return f"builtin {instr.kind}"
+    if not instr.has_receiver or not instr.args:
+        return f"builtin {instr.kind} receiver"
+    recv = locals_.get(instr.args[0])
+    if recv is None:
+        return f"builtin {instr.kind} receiver type"
+    is_arr = memory_type(recv.typ) and array_parts(recv.typ) is not None
+    is_vec = _is_vec(recv.typ)
+    if not (_is_slice(recv.typ) or is_arr or is_vec):
+        return f"builtin {instr.kind} receiver type"
+    if instr.kind == "__setitem" and is_vec:
+        return "__setitem on Vec outside pilot"
+    if instr.kind == "lib_len":
+        if len(instr.args) != 1 or instr.result_typ != "usize":
+            return "lib_len signature"
+        return None
+    if len(instr.args) != (2 if instr.kind == "__getitem" else 3):
+        return f"{instr.kind} arity"
+    elem = slice_elem(recv.typ) if _is_slice(recv.typ) else vec_elem(recv.typ) if is_vec else array_parts(recv.typ)[0]
+    if is_arr and not data_type(elem):
+        return f"{instr.kind} element type {elem}"
+    if is_vec and not _is_scalar(elem):
+        return f"{instr.kind} element type {elem}"
+    idx = locals_.get(instr.args[1])
+    if idx is None or not _is_int(idx.typ):
+        return f"{instr.kind} index type"
+    meta = dict(instr.meta)
+    site = meta.get("check_site")
+    if type(site) is not int or site not in evidence:
+        return f"{instr.kind} lacks check_site evidence"
+    if instr.kind == "__getitem":
+        if instr.result_typ != elem or instr.dest is None:
+            return "__getitem result"
+        if memory_type(elem) and p_dest_mismatch(locals_, instr.dest, elem):
+            return "__getitem destination type"
+    else:
+        value = locals_.get(instr.args[2])
+        if value is None or value.typ != elem:
+            return "__setitem value type"
+        if _is_slice(recv.typ):
+            if instr.result_typ is not None:
+                return "__setitem result outside pilot"
+        elif instr.result_typ != recv.typ or instr.dest is None:
+            return "__setitem result outside pilot"
+    return None
+
+
+_GATE_HANDLERS = {}
+
+
+def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Return, Trap, Unary as MUnary, Unreachable
+    ctx = _Gate(typed, evidence)
+    if fn.return_type is not None and not ctx.data_type(fn.return_type):
         return f"return type {fn.return_type}"
-    locals_ = {loc.id: loc for loc in fn.locals}
+    locals_ = ctx.locals = {loc.id: loc for loc in fn.locals}
     for loc in fn.locals:
         if loc.owned:
             return f"owned local {loc.name} ({loc.typ})"
-        if not (data_type(loc.typ) or _is_slice(loc.typ) or _is_vec(loc.typ)):
+        if not (ctx.data_type(loc.typ) or _is_slice(loc.typ) or _is_vec(loc.typ)):
             return f"local {loc.name} type {loc.typ}"
     modes = fn.param_modes or ("",) * len(fn.params)
     for pid, mode in zip(fn.params, modes):
         loc = locals_.get(pid)
         if loc is None:
             return f"missing parameter local {pid}"
-        if mode == "inout" and not _is_slice(loc.typ) and not data_type(loc.typ):
+        if mode == "inout" and not _is_slice(loc.typ) and not ctx.data_type(loc.typ):
             return f"inout parameter {loc.name} type {loc.typ}"
     allowed = (Const, Copy, Alias, MBinary, MUnary, MCompare, MCast, Builtin, MCall,
                FnRef, Invoke, MakeStruct, GetField, MakeTuple, GetTuple,
                MakeEnum, EnumTest, GetVariantField,
                Jump, Branch, Return, Unreachable)
+    global _GATE_HANDLERS
+    if not _GATE_HANDLERS:
+        _GATE_HANDLERS.update({
+            MakeStruct: _gate_aggregate, GetField: _gate_aggregate, MakeTuple: _gate_aggregate,
+            GetTuple: _gate_aggregate, MakeEnum: _gate_aggregate, EnumTest: _gate_aggregate,
+            GetVariantField: _gate_aggregate, FnRef: _gate_callable, Invoke: _gate_callable,
+            MCall: _gate_callable, MBinary: _gate_scalar, MUnary: _gate_scalar, MCompare: _gate_scalar,
+            MCast: _gate_scalar, Builtin: _gate_builtin,
+        })
     for block in fn.blocks:
         for instr in block.instructions:
             if not isinstance(instr, allowed):
                 return f"instruction {type(instr).__name__} outside pilot"
-            if isinstance(instr, (MakeStruct, GetField, MakeTuple, GetTuple)):
-                if typed is None:
-                    return f"{type(instr).__name__} requires a typed program"
-                if isinstance(instr, MakeStruct):
-                    if instr.typ not in typed.structs or not data_type(instr.typ) or instr.typ in typed.enums:
-                        return f"struct type {instr.typ}"
-                    expected = [ft for _n, ft in typed.structs[instr.typ]]
-                    actual = [locals_[lid].typ for lid in instr.fields if lid in locals_]
-                    if len(actual) != len(expected) or len(instr.fields) != len(expected) or actual != expected:
-                        return "MakeStruct field types"
-                elif isinstance(instr, GetField):
-                    if not data_type(instr.typ) or instr.typ not in typed.structs:
-                        return f"GetField type {instr.typ}"
-                    fields = [ft for _n, ft in typed.structs[instr.typ]]
-                    if not 0 <= instr.field < len(fields):
-                        return "GetField index"
-                    if instr.dest in locals_ and locals_[instr.dest].typ != fields[instr.field]:
-                        return "GetField destination type"
-                elif isinstance(instr, MakeTuple):
-                    parts = split_tuple_types(instr.typ)
-                    if parts is None or not data_type(instr.typ):
-                        return f"tuple type {instr.typ}"
-                    actual = [locals_[lid].typ for lid in instr.items if lid in locals_]
-                    if len(actual) != len(parts) or actual != list(parts):
-                        return "MakeTuple item types"
-                elif isinstance(instr, GetTuple):
-                    obj = locals_.get(instr.obj)
-                    parts = split_tuple_types(obj.typ) if obj else None
-                    if parts is None or not 0 <= instr.index < len(parts):
-                        return "GetTuple index"
-                    if instr.dest in locals_ and locals_[instr.dest].typ != parts[instr.index]:
-                        return "GetTuple destination type"
-                continue
-            if isinstance(instr, (MakeEnum, EnumTest, GetVariantField)):
-                if typed is None:
-                    return f"{type(instr).__name__} requires a typed program"
-                if instr.typ not in typed.enums or not data_type(instr.typ):
-                    return f"enum type {instr.typ}"
-                variants = typed.enums[instr.typ]
-                if isinstance(instr, MakeEnum):
-                    if not 0 <= instr.variant < len(variants):
-                        return "MakeEnum variant"
-                    payload = variants[instr.variant][1]
-                    actual = [locals_[lid].typ for lid in instr.fields if lid in locals_]
-                    if len(actual) != len(payload) or actual != list(payload):
-                        return "MakeEnum field types"
-                elif isinstance(instr, EnumTest):
-                    if not 0 <= instr.variant < len(variants):
-                        return "EnumTest variant"
-                    if instr.dest not in locals_ or locals_[instr.dest].typ != "bool":
-                        return "EnumTest destination type"
-                else:
-                    if not 0 <= instr.variant < len(variants):
-                        return "GetVariantField variant"
-                    payload = variants[instr.variant][1]
-                    if not 0 <= instr.field < len(payload):
-                        return "GetVariantField field"
-                    if instr.dest in locals_ and locals_[instr.dest].typ != payload[instr.field]:
-                        return "GetVariantField destination type"
-                continue
-            if isinstance(instr, FnRef):
-                dest = locals_.get(instr.dest)
-                if dest is None or not is_fn_ptr_type(dest.typ):
-                    return "FnRef destination type"
-                if typed is None:
-                    return "typed program required for function references"
-                callee = typed.functions.get(instr.callee)
-                if callee is None:
-                    return f"FnRef to unknown function {instr.callee}"
-                if of_library(callee.ast.span) or callee.ast.attributes or callee.ast.name == "main":
-                    return "FnRef callee outside pilot"
-                if callee.ast.return_type not in (None, "void") and not _is_scalar(callee.ast.return_type):
-                    return f"FnRef callee return type {callee.ast.return_type}"
-                if any(p.mode == "inout" or not _is_scalar(callee.param_types.get(p.node_id, p.type))
-                       for p in callee.ast.params):
-                    return "FnRef callee parameters outside pilot"
-                continue
-            if isinstance(instr, Invoke):
-                if instr.return_type is not None and not _is_scalar(instr.return_type):
-                    return f"invoke return type {instr.return_type}"
-                floc = locals_.get(instr.func)
-                if floc is None or not is_fn_ptr_type(floc.typ):
-                    return "invoke target is not a function pointer local"
-                for alid in instr.args:
-                    aloc = locals_.get(alid)
-                    if aloc is None or not _is_scalar(aloc.typ):
-                        return "invoke argument type"
-                continue
-            if isinstance(instr, MCall):
-                if typed is None:
-                    return "typed program required for calls"
-                if instr.return_type is not None and not (
-                        data_type(instr.return_type) and not _is_slice(instr.return_type)):
-                    return f"call return type {instr.return_type}"
-                if memory_type(instr.return_type) and instr.dest is None:
-                    return "call with memory result needs destination"
-                for alid in instr.args:
-                    aloc = locals_.get(alid)
-                    if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ) or _is_vec(aloc.typ)):
-                        return "call argument type"
-                callee = typed.functions.get(instr.callee)
-                if callee is None:
-                    return f"call to unknown function {instr.callee}"
-                if of_library(callee.ast.span):
-                    return "call to library function"
-                if callee.ast.attributes:
-                    return "callee has attributes"
-                if callee.ast.name == "main":
-                    return "call to main"
-                cparams = [callee.param_types.get(p.node_id, p.type) for p in callee.ast.params]
-                if len(cparams) != len(instr.args) or any(
-                        not (data_type(t) or _is_slice(t) or _is_vec(t)) for t in cparams):
-                    return "callee parameters outside pilot"
-                callee_modes = [p.mode for p in callee.ast.params]
-                if any(mode not in ("", "read", "inout") for mode in callee_modes):
-                    return "callee parameter mode"
-                for arg_index, caller_lid in instr.inout:
-                    if not 0 <= arg_index < len(cparams) or caller_lid not in locals_:
-                        return "call with inout arguments"
-                    if callee_modes[arg_index] != "inout":
-                        return "call with inout arguments"
-                    if locals_[caller_lid].typ != cparams[arg_index]:
-                        return "call with inout arguments"
-                inout_indices = {arg_index for arg_index, _lid in instr.inout}
-                for i, mode in enumerate(callee_modes):
-                    if mode == "inout" and i not in inout_indices:
-                        return "call with inout arguments"
-                if callee.ast.return_type not in (None, "void") and not (
-                        data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type)):
-                    return f"callee return type {callee.ast.return_type}"
-                continue
-            if isinstance(instr, MBinary):
-                if not _is_int(instr.typ):
-                    return f"binary type {instr.typ}"
-            elif isinstance(instr, MUnary):
-                if instr.op == "not":
-                    if instr.typ != "bool":
-                        return "not on non-bool"
-                elif not _is_int(instr.typ):
-                    return f"unary type {instr.typ}"
-            elif isinstance(instr, MCompare):
-                if not _is_scalar(instr.operand_typ):
-                    return f"compare type {instr.operand_typ}"
-                if instr.operand_typ == "bool" and instr.op not in ("==", "!="):
-                    return "ordered bool comparison"
-            elif isinstance(instr, MCast):
-                if not (_is_int(instr.from_typ) and _is_int(instr.to_typ)):
-                    return "non-integer cast"
-                if instr.checked:
-                    return "checked cast outside pilot"
-            elif isinstance(instr, Builtin):
-                if instr.kind == "slice_view":
-                    if typed is None:
-                        return "slice_view requires a typed program"
-                    if not instr.has_receiver or not instr.args:
-                        return "slice_view receiver"
-                    full = bool(dict(instr.meta).get("full"))
-                    if len(instr.args) != (1 if full else 3):
-                        return "slice_view arity"
-                    recv = locals_.get(instr.args[0])
-                    if recv is None:
-                        return "slice_view receiver type"
-                    if _is_slice(recv.typ):
-                        elem = slice_elem(recv.typ)
-                    elif _is_vec(recv.typ):
-                        elem = vec_elem(recv.typ)
-                    elif memory_type(recv.typ) and array_parts(recv.typ) is not None:
-                        elem = array_parts(recv.typ)[0]
-                    else:
-                        return "slice_view receiver type"
-                    if not _is_int(elem) or instr.result_typ != f"Slice[{elem}]":
-                        return "slice_view result type"
-                    if instr.dest not in locals_ or locals_[instr.dest].typ != instr.result_typ:
-                        return "slice_view destination type"
-                    if not full:
-                        for lid in instr.args[1:]:
-                            bloc = locals_.get(lid)
-                            if bloc is None or not _is_int(bloc.typ):
-                                return "slice_view bound type"
-                    continue
-                if instr.kind in ("slice_first", "slice_last"):
-                    if typed is None:
-                        return f"{instr.kind} requires a typed program"
-                    if not instr.has_receiver or len(instr.args) != 1:
-                        return f"{instr.kind} receiver"
-                    recv = locals_.get(instr.args[0])
-                    if recv is None:
-                        return f"{instr.kind} receiver type"
-                    if _is_slice(recv.typ):
-                        elem = slice_elem(recv.typ)
-                    elif _is_vec(recv.typ):
-                        elem = vec_elem(recv.typ)
-                    elif memory_type(recv.typ) and array_parts(recv.typ) is not None:
-                        elem = array_parts(recv.typ)[0]
-                    else:
-                        return f"{instr.kind} receiver type"
-                    opt = instr.result_typ
-                    if _is_int(elem) and opt in typed.enums and not typed.lies_in_memory(opt):
-                        names = {vn for vn, _p in typed.enums[opt]}
-                        if {"Some", "None"} <= names and instr.dest in locals_ \
-                                and locals_[instr.dest].typ == opt:
-                            continue
-                    return f"{instr.kind} result type {opt}"
-                if instr.kind == "__iter_item":
-                    if not instr.has_receiver or len(instr.args) != 2:
-                        return "__iter_item signature"
-                    recv = locals_.get(instr.args[0])
-                    idx = locals_.get(instr.args[1])
-                    if recv is None or idx is None or not _is_int(idx.typ):
-                        return "__iter_item types"
-                    if _is_slice(recv.typ):
-                        elem = slice_elem(recv.typ)
-                    elif _is_vec(recv.typ):
-                        elem = vec_elem(recv.typ)
-                    elif memory_type(recv.typ) and array_parts(recv.typ) is not None:
-                        elem = array_parts(recv.typ)[0]
-                    else:
-                        return "__iter_item receiver type"
-                    if not _is_int(elem) or instr.result_typ != elem \
-                            or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
-                        return "__iter_item element type"
-                    continue
-                if instr.kind == "vec_sort":
-                    if not instr.has_receiver or len(instr.args) != 1 or instr.result_typ is not None \
-                            or instr.dest is not None:
-                        return "vec_sort signature"
-                    recv = locals_.get(instr.args[0])
-                    if recv is None or not memory_type(recv.typ) \
-                            or array_parts(recv.typ) is None:
-                        return "vec_sort receiver type"
-                    elem, count = array_parts(recv.typ)
-                    if not _is_int(elem) or count <= 0 or elem not in SORT_NUMBERS:
-                        return f"vec_sort element type {elem}"
-                    if dict(instr.meta).get("elem") not in (None, elem):
-                        return "vec_sort metadata"
-                    continue
-                if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
-                    if not instr.has_receiver or instr.result_typ is not None or instr.dest is not None:
-                        return f"{instr.kind} result outside pilot"
-                    if len(instr.args) < 1:
-                        return f"{instr.kind} receiver"
-                    recv = locals_.get(instr.args[0])
-                    if recv is None or not _is_slice(recv.typ):
-                        return f"{instr.kind} receiver type"
-                    elem = slice_elem(recv.typ)
-                    if not _is_int(elem):
-                        return f"{instr.kind} element type"
-                    if instr.kind == "slice_fill":
-                        val = locals_.get(instr.args[1]) if len(instr.args) == 2 else None
-                        if val is None or val.typ != elem:
-                            return "slice_fill value type"
-                    elif instr.kind == "slice_swap":
-                        if len(instr.args) != 3:
-                            return "slice_swap arity"
-                        for lid in instr.args[1:]:
-                            iloc = locals_.get(lid)
-                            if iloc is None or not _is_int(iloc.typ):
-                                return "slice_swap index type"
-                    else:
-                        other = locals_.get(instr.args[1]) if len(instr.args) == 2 else None
-                        if other is None or other.typ != recv.typ:
-                            return "slice_copy_from_slice operand type"
-                    continue
-                if instr.kind == "array_of":
-                    if typed is None:
-                        return "array_of requires a typed program"
-                    ap = array_parts(instr.result_typ)
-                    if ap is None or not memory_type(instr.result_typ):
-                        return f"array_of type {instr.result_typ}"
-                    elem, count = ap
-                    if instr.has_receiver or len(instr.args) != count:
-                        return "array_of arity"
-                    if any(locals_.get(lid) is None or locals_[lid].typ != elem
-                           for lid in instr.args):
-                        return "array_of element type"
-                    continue
-                if instr.kind not in ("lib_len", "__getitem", "__setitem"):
-                    return f"builtin {instr.kind}"
-                if not instr.has_receiver or not instr.args:
-                    return f"builtin {instr.kind} receiver"
-                recv = locals_.get(instr.args[0])
-                if recv is None:
-                    return f"builtin {instr.kind} receiver type"
-                is_arr = memory_type(recv.typ) and array_parts(recv.typ) is not None
-                is_vec = _is_vec(recv.typ)
-                if not (_is_slice(recv.typ) or is_arr or is_vec):
-                    return f"builtin {instr.kind} receiver type"
-                if instr.kind == "__setitem" and is_vec:
-                    return "__setitem on Vec outside pilot"
-                if instr.kind == "lib_len":
-                    if len(instr.args) != 1 or instr.result_typ != "usize":
-                        return "lib_len signature"
-                    continue
-                if len(instr.args) != (2 if instr.kind == "__getitem" else 3):
-                    return f"{instr.kind} arity"
-                elem = slice_elem(recv.typ) if _is_slice(recv.typ) else vec_elem(recv.typ) if is_vec else array_parts(recv.typ)[0]
-                if is_arr and not data_type(elem):
-                    return f"{instr.kind} element type {elem}"
-                if is_vec and not _is_scalar(elem):
-                    return f"{instr.kind} element type {elem}"
-                idx = locals_.get(instr.args[1])
-                if idx is None or not _is_int(idx.typ):
-                    return f"{instr.kind} index type"
-                meta = dict(instr.meta)
-                site = meta.get("check_site")
-                if type(site) is not int or site not in evidence:
-                    return f"{instr.kind} lacks check_site evidence"
-                if instr.kind == "__getitem":
-                    if instr.result_typ != elem or instr.dest is None:
-                        return "__getitem result"
-                    if memory_type(elem) and p_dest_mismatch(locals_, instr.dest, elem):
-                        return "__getitem destination type"
-                else:
-                    value = locals_.get(instr.args[2])
-                    if value is None or value.typ != elem:
-                        return "__setitem value type"
-                    if _is_slice(recv.typ):
-                        if instr.result_typ is not None:
-                            return "__setitem result outside pilot"
-                    elif instr.result_typ != recv.typ or instr.dest is None:
-                        return "__setitem result outside pilot"
+            handler = _GATE_HANDLERS.get(type(instr))
+            if handler is not None:
+                reason = handler(ctx, instr) if handler is not _gate_scalar else handler(instr)
+                if reason is not None:
+                    return reason
         term = block.terminator
         if not isinstance(term, (Jump, Branch, Return, Unreachable, Trap)):
             return f"terminator {type(term).__name__} outside pilot"
     return None
+
 
 
 def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]:
@@ -1153,7 +1202,7 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
     return out
 
 
-def _emit_instr(p: _MirPilot, instr) -> None:
+def _emit_aggregates(p: _MirPilot, instr) -> None:
     from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
 
     em = p.em
@@ -1246,6 +1295,12 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             value = p.let(f"extractvalue {em.ll_type(obj_typ)} {obj}, {instr.index}", "gtpl")
             p._store_value(instr.dest, value)
         return
+
+
+def _emit_calls(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+
+    em = p.em
     if isinstance(instr, FnRef):
         callee_tf = em.typed.functions[instr.callee]
         sym = em.internal_symbol(callee_tf.canonical_name or callee_tf.ast.name,
@@ -1301,6 +1356,12 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             res = p.let(f"call {c_ext(instr.return_type)}{ret_ll} {sym}({', '.join(args_ir)})")
             p._store_value(instr.dest, res)
         return
+
+
+def _emit_values(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+
+    em = p.em
     if isinstance(instr, Const):
         p._store(instr.dest, p._literal(instr.typ, instr.value))
         return
@@ -1409,6 +1470,12 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             res = p.let(f"{'sext' if src_signed else 'zext'} i{sw} {v} to i{dw}")
         p._store(instr.dest, res)
         return
+
+
+def _emit_builtin(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+
+    em = p.em
     if isinstance(instr, Builtin):
         if instr.kind == "vec_sort":
             recv = instr.args[0]
@@ -1617,7 +1684,22 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             if instr.dest is not None:
                 raise _PilotUnsupported("__setitem result outside pilot")
         return
-    raise _PilotUnsupported(f"instruction {type(instr).__name__}")
+
+
+def _emit_instr(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+
+    if isinstance(instr, (MakeEnum, EnumTest, GetVariantField, MakeStruct, GetField, MakeTuple, GetTuple)):
+        _emit_aggregates(p, instr)
+    elif isinstance(instr, (FnRef, Invoke, MCall)):
+        _emit_calls(p, instr)
+    elif isinstance(instr, (Const, Alias, Copy, MBinary, MUnary, MCompare, MCast)):
+        _emit_values(p, instr)
+    elif isinstance(instr, Builtin):
+        _emit_builtin(p, instr)
+    else:
+        raise _PilotUnsupported(f"instruction {type(instr).__name__}")
+
 
 
 def _emit_term(p: _MirPilot, term) -> None:

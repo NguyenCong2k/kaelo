@@ -809,3 +809,9 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 
 - `mir/interpret.py`: `_run_function` 346→~50 dòng (kiểm depth/arity, tạo `_Run`, vòng block + terminator). `_Run` giữ env/locals/blocks/funcs/budget/capture/depth và các method `read`, `destroy` (đệ quy drop), `drop_local`; instruction tra qua `_RUN_HANDLERS[type(instr)]` với 26 handler `_run_<kind>` (lớn nhất `_run_builtin` ~58 dòng); terminator vẫn trong `_run_function`.
 - Kiểm chứng: `tests.test_mir tests.test_same_everywhere` → **Ran 20 tests in 105.944s OK**.
+
+#### P2 — Tách `_mir_gate` và `_emit_instr` của MIR pilot
+
+- `codegen/mir_pilot.py`: `_mir_gate` 363→~55 dòng: `_Gate` giữ typed/evidence/locals và predicate `value_type/memory_type/data_type/p_dest_mismatch`; kiểm tra instruction chia thành `_gate_aggregate`, `_gate_callable`, `_gate_scalar`, `_gate_builtin` tra qua `_GATE_HANDLERS[type(instr)]` (populate lần đầu trong `_mir_gate` để giữ import `mir.ir` lười); terminator/header vẫn trong `_mir_gate`.
+- `_emit_instr` 465→~20 dòng dispatcher sang `_emit_aggregates` (89), `_emit_calls` (55), `_emit_values` (108), `_emit_builtin` (212), giữ nguyên body phát IR và `_PilotUnsupported` cũ.
+- Kiểm chứng: `tests.test_mir_pilot` → **Ran 27 tests in 50.734s OK** (sau `_emit_instr` split; `_mir_gate` split chạy cùng bộ 27 tests OK trước đó).
