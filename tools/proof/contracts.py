@@ -20,13 +20,28 @@ class Prover:
         self.slot_cache = ClauseSlots()
         self._indirect_req_sigs = None
         self._mir_facts = {}
+        self._mir_call_results = {}
+
+    def mir_call_matches(self, name: str, site) -> bool | None:
+        """Whether MIR facts confirm the direct call site `site` of `name` names the same callee."""
+        if site is None or getattr(site, "callee", "*") == "*":
+            return None
+        key = (name, site.node_id, site.callee)
+        if key not in self._mir_call_results:
+            facts = self.mir_contract_facts(name)
+            if facts is None:
+                self._mir_call_results[key] = None
+            else:
+                from mir.facts import call_sites_by_site
+                self._mir_call_results[key] = call_sites_by_site(facts).get(site.node_id) == site.callee
+        return self._mir_call_results[key]
 
     def mir_contract_facts(self, name: str):
         """MIR facts for a function when lowering succeeds; None when it is outside MIR."""
         if name not in self._mir_facts:
             tf = self.typed.functions.get(name)
             facts = None
-            if tf is not None and not of_library(tf.ast.span) and (tf.ast.requires or tf.ast.ensures):
+            if tf is not None and not of_library(tf.ast.span):
                 try:
                     from mir.ir import MirError
                     from mir.lower import lower_program
@@ -89,8 +104,23 @@ class Prover:
                     oid = obligation_ids_by_site(facts).get(("ensure", clauses[index].node_id))
                     if oid:
                         return p._replace(obligation_id=oid)
+        callee_require = ""
+        if kind == "calls":
+            site = getattr(p, "call_site", None)
+            if site is not None and getattr(site, "callee", "*") != "*":
+                self.mir_call_matches(name, site)
+                callee_tf = self.typed.functions.get(site.callee)
+                if callee_tf is not None and callee_tf.ast.requires:
+                    clause = next((i for i, c in enumerate(callee_tf.ast.requires)
+                                   if c.node_id == site.require_id), None)
+                    callee_facts = self.mir_contract_facts(site.callee)
+                    if clause is not None and callee_facts is not None:
+                        from mir.facts import obligation_ids_by_site
+                        callee_require = obligation_ids_by_site(callee_facts).get(
+                            ("require", callee_tf.ast.requires[clause].node_id), "")
         from tools.obligations import identity
-        oid, group, slot = identity(self.typed, name, kind, index, p, slots=self.slot_cache)
+        oid, group, slot = identity(self.typed, name, kind, index, p, slots=self.slot_cache,
+                                    callee_require=callee_require)
         return p._replace(obligation_id=oid, obligation_group=group, obligation_slot=slot)
 
     def promises(self, name) -> tuple[list[Promise], list[Promise]]:

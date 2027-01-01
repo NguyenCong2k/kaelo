@@ -34,6 +34,7 @@ class MirFacts:
     evidence_unproven: int
     calls: tuple[str, ...]
     locals_by_type: tuple[tuple[str, int], ...]
+    call_sites: tuple[tuple[str, int], ...] = ()  # (callee canonical, source Call node id)
 
 
 def contract_obligations(fn) -> tuple[ContractObligation, ...]:
@@ -57,12 +58,15 @@ def function_facts(fn) -> MirFacts:
     evidence = {site: dict(pairs) for site, pairs in fn.check_evidence}
     proven = sum(1 for facts in evidence.values() if facts.get("status") == "proven_sema")
     calls = []
+    call_sites = []
     for block in fn.blocks:
         for instr in block.instructions:
             if isinstance(instr, (Call, Invoke)):
                 callee = getattr(instr, "callee", None)
                 if callee:
                     calls.append(callee)
+                    if getattr(instr, "site", None) is not None:
+                        call_sites.append((callee, instr.site))
     counts: dict[str, int] = {}
     for loc in fn.locals:
         counts[loc.typ] = counts.get(loc.typ, 0) + 1
@@ -72,4 +76,10 @@ def function_facts(fn) -> MirFacts:
         evidence_total=len(evidence), evidence_proven=proven,
         evidence_unproven=len(evidence) - proven, calls=tuple(calls),
         locals_by_type=tuple(sorted(counts.items())),
+        call_sites=tuple(call_sites),
     )
+
+
+def call_sites_by_site(facts: MirFacts) -> dict[int, str]:
+    """MIR-observed direct call sites: source node id -> callee canonical."""
+    return {site: callee for callee, site in facts.call_sites}

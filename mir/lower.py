@@ -2451,7 +2451,7 @@ class _Builder:
             raise MirUnsupported("method argument count", self.name, e)
         ret = None if typ in (None, "void") else typ
         dest = None if ret is None else self._temp(ret, "_method_call", owned=self.types.is_owned(ret))
-        self._emit(MirCall(dest, callee, tuple(resolved), ret, tuple(pending)))
+        self._emit(MirCall(dest, callee, tuple(resolved), ret, tuple(pending), e.node_id))
         self.pending.add(callee)
         if writeback is not None:
             root, steps, dummy = writeback
@@ -2809,7 +2809,7 @@ class _Builder:
             self._require_type(ret, e)
         dest = None if ret is None else self._temp(
             ret, "_call", owned=self.types.is_owned(ret))
-        self._emit(MirCall(dest, callee, tuple(resolved_args), ret, tuple(inout)))
+        self._emit(MirCall(dest, callee, tuple(resolved_args), ret, tuple(inout), e.node_id))
         for temp, root, steps, a in writebacks:
             self._write_steps(root, steps, temp, a)
         self.pending.add(callee)

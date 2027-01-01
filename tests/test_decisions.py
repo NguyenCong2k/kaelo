@@ -675,6 +675,19 @@ class Decisions(unittest.TestCase):
         own, _calls = prover.promises("inc")
         self.assertEqual(obligations[1].obligation_id, own[0].obligation_id)
         self.assertEqual(own[0].obligation_id, prover.promises("inc")[0][0].obligation_id)
+        # Call obligations embed the callee's versioned require_id and match MIR call-site facts.
+        from core.decisions import require_id, structural_slots
+        inc_tf = typed.functions["inc"]
+        inc_slot = structural_slots(inc_tf).get(inc_tf.ast.requires[0].node_id)
+        callee_req = require_id("inc", 0, inc_tf.requires[0], inc_slot)
+        main_prover = Prover(typed)
+        main_calls = main_prover.promises("main")[1]
+        call_inc = next(p for p in main_calls if p.call_site and p.call_site.callee == "inc")
+        self.assertIn(callee_req, call_inc.obligation_id)
+        self.assertIs(True, main_prover.mir_call_matches("main", call_inc.call_site))
+        main_facts = main_prover.mir_contract_facts("main")
+        self.assertIn(("inc", call_inc.call_site.node_id), main_facts.call_sites)
+        self.assertEqual(("inc",), main_facts.calls)
         for profile, pilot in (("debug", True), ("debug", False),
                                ("release", True), ("release", False)):
             _t, _text, _result, report = _generate(source, profile=profile, mir_pilot=pilot)
@@ -686,6 +699,9 @@ class Decisions(unittest.TestCase):
             self.assertEqual(obligations[1].obligation_id, ensure["obligation_id"])
             self.assertEqual("ensure_plan", ensure["rule"])
             self.assertEqual(1, ensure["rule_version"])
+            if profile != "debug":
+                self.assertIs(True, ensure["evidence"]["plan_proven"])
+                self.assertEqual("release", ensure["evidence"]["plan_profile"])
             if profile == "debug":
                 self.assertEqual(("kept", "debug_profile"),
                                  (ensure["outcome"], ensure["reason"]))
@@ -696,6 +712,17 @@ class Decisions(unittest.TestCase):
                 self.assertEqual("mir", _result.pilot["inc"])
             else:
                 self.assertEqual("pilot disabled", _result.pilot["inc"])
+        from core.config import BuildConfig
+        from tools.compile import plan_contracts
+        cfg = BuildConfig(target="win64" if os.name == "nt" else "linux64",
+                          profile="release", keep_contracts=True, checked=True,
+                          clang_flags=(), mir_pilot=True)
+        plan, _doubts, _calls = plan_contracts(typed, "exe", False, True, cfg)
+        reason, evidence = plan.ensure_decision(typed.functions["inc"], 0)
+        self.assertEqual("proven_at_all_callers", reason)
+        self.assertIs(True, evidence["proven"])
+        self.assertEqual((0, "proven_at_all_callers"),
+                         next((i, r) for i, r, _e in plan.ensure_reasons["inc"]))
 
     def test_versioned_rules_for_arith_null_and_slice_guards(self):
         import dataclasses

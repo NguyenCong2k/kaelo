@@ -118,6 +118,7 @@ class Call:
     # `(argument index, caller local)` pairs: after a normal return, copy the final value of the
     # callee's inout parameter back into the caller's mutable local.
     inout: tuple[tuple[int, int], ...] = ()
+    site: int | None = None  # source call node id for contract obligation facts (optional)
 
 
 @dataclass(frozen=True)

@@ -170,6 +170,7 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
     cfg = config or typed.build
     prover, needed, indirect = Prover(typed, checked=cfg.checked), set(), set()
     doubts, open_calls, kept, kept_requires = [], [], {}, {}
+    ensure_reasons: dict[str, tuple] = {}
     call_stats: dict[tuple[str, int], list[int]] = {}
     for name, tf in typed.functions.items():
         indirect.update(canonical for canonical, _params, _ret in tf.fn_refs())
@@ -180,6 +181,23 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
             ensures, calls = prover.promises(name)
             if keep_ensure:
                 kept[name] = tuple(i for i, p in enumerate(ensures) if fast or not p.proven)
+            if tf.ast.ensures:
+                entries = []
+                emitted = set(kept.get(name, ()))
+                for i, p in enumerate(ensures):
+                    if cfg.profile == "debug":
+                        reason = "debug_profile"
+                    elif i in emitted:
+                        reason = "kept_ensure"
+                    elif cfg.keep_contracts:
+                        reason = "proven_at_all_callers"
+                    else:
+                        reason = "release_profile_default"
+                    evidence = (("proven", bool(p.proven)), ("fast", bool(fast)),
+                                ("keep_ensure", bool(keep_ensure)), ("profile", cfg.profile),
+                                ("keep_contracts", bool(cfg.keep_contracts)))
+                    entries.append((i, reason, evidence))
+                ensure_reasons[name] = tuple(entries)
             for clause, p in zip(tf.ast.ensures, ensures, strict=True):
                 if not p.proven:
                     doubts.append({"file": clause.span.file, "line": p.line, "ensure": p.text, "checked": keep_ensure})
@@ -226,7 +244,7 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
                     decisions.append((i, "no_unproven_callers", evidence))
             require_reasons[name] = tuple(decisions)
 
-    plan = ContractPlan(kept, kept_requires, require_reasons)
+    plan = ContractPlan(kept, kept_requires, require_reasons, ensure_reasons)
     calls = []
     for file, p in open_calls:
         if p.call_site.callee == "*":

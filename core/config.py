@@ -34,6 +34,9 @@ class ContractPlan:
     # canonical function -> tuple of (require index, reason code, evidence pairs); recorded
     # by plan_contracts from the prover facts it already computed, never by re-running it.
     require_reasons: Mapping[str, tuple[tuple[int, str, tuple[tuple[str, object], ...]], ...]] = field(default_factory=dict)
+    # canonical function -> tuple of (ensure index, reason code, evidence pairs), one entry per
+    # postcondition obligation so reports explain kept/removed/disabled_by_configuration per clause.
+    ensure_reasons: Mapping[str, tuple[tuple[int, str, tuple[tuple[str, object], ...]], ...]] = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "kept", MappingProxyType(dict(self.kept)))
@@ -43,6 +46,11 @@ class ContractPlan:
             frozen[name] = tuple((idx, reason, tuple((str(k), v) for k, v in evidence))
                                  for idx, reason, evidence in entries)
         object.__setattr__(self, "require_reasons", MappingProxyType(frozen))
+        frozen_ensure = {}
+        for name, entries in self.ensure_reasons.items():
+            frozen_ensure[name] = tuple((idx, reason, tuple((str(k), v) for k, v in evidence))
+                                        for idx, reason, evidence in entries)
+        object.__setattr__(self, "ensure_reasons", MappingProxyType(frozen_ensure))
 
     @staticmethod
     def _name(tf) -> str:
@@ -51,6 +59,13 @@ class ContractPlan:
     def require_decision(self, tf, index: int):
         """(reason, evidence dict) recorded for one entry require, or (None, {})."""
         for idx, reason, evidence in self.require_reasons.get(self._name(tf), ()):
+            if idx == index:
+                return reason, dict(evidence)
+        return None, {}
+
+    def ensure_decision(self, tf, index: int):
+        """(reason, evidence dict) recorded for one ensure clause, or (None, {})."""
+        for idx, reason, evidence in self.ensure_reasons.get(self._name(tf), ()):
             if idx == index:
                 return reason, dict(evidence)
         return None, {}

@@ -556,6 +556,7 @@ class BaseMixin:
         for i, (clause, text) in enumerate(zip(self.fn.ensures, self.tf.ensures)):
             occurrence = sum(1 for t in self.tf.ensures[:i] if t == text)
             identity = ensure_id(self.canonical, occurrence, text)
+            plan_reason, plan_evidence = self.contract_plan.ensure_decision(self.tf, i)
             if i in emitted:
                 if self.profile == "debug":
                     reason, sema_proof = "debug_profile", "not_evaluated"
@@ -568,11 +569,16 @@ class BaseMixin:
                 else:
                     reason, sema_proof = "release_profile_default", "not_evaluated"
                 outcome = "removed"
+            if plan_reason is not None:
+                reason = plan_reason
+            evidence = {"profile": self.profile, "checked_build": self.checked}
+            for key, value in sorted(plan_evidence.items()):
+                evidence[f"plan_{key}"] = value
             deps = ("rule:ensure-plan-v1", f"config:profile={self.profile}",
                     f"config:keep_contracts={self.config.keep_contracts}")
             log.record(identity, "ensure", self.canonical, clause.span.line, text,
                        outcome, reason,
-                       evidence={"profile": self.profile, "checked_build": self.checked},
+                       evidence=evidence,
                        dependencies=deps, sema_proof=sema_proof,
                        mir_certificate="not_applicable", proof=sema_proof)
 

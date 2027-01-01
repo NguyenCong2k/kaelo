@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from hashlib import blake2b
 
-from core.decisions import structural_slots as clause_slots
+from core.decisions import require_id, structural_slots as clause_slots
 
 
 def _hash(text: str, size: int = 8) -> str:
@@ -45,7 +45,8 @@ def _require_index(typed, callee: str, require_id: int) -> int:
     return -1
 
 
-def identity(typed, caller: str, kind: str, index: int, promise, *, slots: ClauseSlots | None = None) -> tuple[str, str, str]:
+def identity(typed, caller: str, kind: str, index: int, promise, *, slots: ClauseSlots | None = None,
+             callee_require: str = "") -> tuple[str, str, str]:
     """(obligation_id, group, slot) for one Promise of `caller` in a check report.
 
     `index` is the position of the promise in its list (ensures or calls); `kind` is "ensure" or "calls".
@@ -76,10 +77,19 @@ def identity(typed, caller: str, kind: str, index: int, promise, *, slots: Claus
     callee = site.callee
     clause = 0 if callee == "*" else _require_index(typed, callee, site.require_id)
     group = f"{caller}|call|{callee}|{clause}|{text_hash}"
-    tf = typed.functions.get(caller)
+    tf = typed.functions.get(caller) if typed is not None else None
     table = slots.slots(tf) if tf is not None and slots is not None else (clause_slots(tf) if tf is not None else {})
     slot = table.get(site.node_id, "")
-    return (f"{group}|{slot}" if slot else group), group, slot
+    callee_req = callee_require
+    callee_tf = typed.functions.get(callee) if typed is not None and callee != "*" else None
+    if not callee_req and callee_tf is not None and 0 <= clause < len(callee_tf.ast.requires):
+        callee_clause = callee_tf.ast.requires[clause]
+        callee_table = (slots.slots(callee_tf) if slots is not None else clause_slots(callee_tf))
+        callee_slot = callee_table.get(callee_clause.node_id, "")
+        if callee_slot:
+            callee_req = require_id(callee, clause, callee_tf.requires[clause], callee_slot)
+    suffix = "|".join(part for part in (slot, callee_req) if part)
+    return (f"{group}|{suffix}" if suffix else group), group, slot
 
 
 def _proven(entry: dict) -> bool:
