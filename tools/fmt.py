@@ -380,11 +380,42 @@ def _one_function(text: str, name: str) -> bool:
 
 def _find_tf(checked, name: str):
     """Locate the TypedFunction for `name` (plain function or `Type.method`) inside `checked`."""
+    from syntax.display import plain_name
     for canonical, tf in checked.own_functions():
         short = canonical.rpartition("::")[2]
-        if short == name or canonical == name or tf.ast.name == name:
+        if short == name or canonical == name or tf.ast.name == name or plain_name(short) == name:
+            return canonical, tf
+        if tf.is_method:
+            parts = short.split("__")
+            if len(parts) >= 2 and f"{parts[0]}.{parts[-1]}" == name:
+                return canonical, tf
+        elif short.split("__", 1)[0] == name:
             return canonical, tf
     return None, None
+
+
+def _function_node(text: str, name: str):
+    """The parsed Function/method node for one function text, or None when it cannot be read."""
+    owner, _, last = name.rpartition(".")
+    try:
+        program = parse_source(f"struct {owner} {{\n{text}\n}}" if owner else text, "<function>")
+    except ParseError:
+        return None
+    if owner:
+        functions = [m for i in program.impls for m in i.methods]
+    else:
+        functions = [*program.functions, *(d for d in program.generics.declared.values()
+                                                if type(d).__name__ == "Function")]
+    return next((f for f in functions if f.name == last), None)
+
+
+def _contract_parts(node):
+    """The parts of a function declaration that replace-fn may not silently change."""
+    attributes = canonical_json(tuple(getattr(node, "attributes", ()) or ()))
+    requires = tuple(canonical_json(c) for c in node.requires)
+    ensures = tuple(canonical_json(c) for c in node.ensures)
+    uses = tuple(sorted(node.uses or ()))
+    return attributes, requires, ensures, uses
 
 
 def _broken_lines(report: dict) -> list[str]:
@@ -447,17 +478,24 @@ def replace_fn(ns) -> int:
 
     instead[resolved] = out  # the file changes only once all is well; kept on Refused so diagnostics show the candidate line
     after_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
-    if before_checked is not None and not allow_change:
-        _, old_tf = _find_tf(before_checked, ns.name)
-        _, new_tf = _find_tf(after_checked, ns.name)
-        if old_tf is not None and new_tf is not None:
-            old_uses = set(old_tf.ast.uses or ())
-            new_uses = set(new_tf.ast.uses or ())
-            if old_tf.requires != new_tf.requires or old_tf.ensures != new_tf.ensures or new_uses - old_uses:
-                refuse(
-                    f"contract of '{ns.name}' changed (require, ensure, or uses cannot be silently altered)",
-                    "keep the existing require/ensure/uses clauses, or pass --allow-contract-change to change them explicitly",
-                )
+    if not allow_change:
+        old_node, new_node = _function_node(old, ns.name), _function_node(new, ns.name)
+        if old_node is not None and new_node is not None:
+            changed = _contract_parts(old_node) != _contract_parts(new_node)
+        elif before_checked is not None:
+            _, old_tf = _find_tf(before_checked, ns.name)
+            _, new_tf = _find_tf(after_checked, ns.name)
+            changed = old_tf is not None and new_tf is not None and (
+                old_tf.requires != new_tf.requires or old_tf.ensures != new_tf.ensures
+                or set(old_tf.ast.uses or ()) != set(new_tf.ast.uses or ())
+                or repr(old_tf.ast.attributes) != repr(new_tf.ast.attributes))
+        else:
+            changed = False
+        if changed:
+            refuse(
+                f"contract of '{ns.name}' changed (require, ensure, uses or attributes cannot be silently altered)",
+                "keep the existing require/ensure/uses clauses and attributes, or pass --allow-contract-change to change them explicitly",
+            )
 
     # The candidate is validated with the same obligation scope as `kaelo check`: own functions, calls to
     # imported functions with requires, indirect calls and reachable imported contracts (F-001).

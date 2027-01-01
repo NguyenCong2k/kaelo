@@ -164,10 +164,10 @@ class _ContractDependencies:
                 for _n, payload in self.typed.enums[t]:
                     todo.extend(payload)
             try:
-                todo.extend(type_node(t).args)
+                todo.extend(str(arg) for arg in type_node(t).args)
             except Exception:
                 pass
-        result = _sha({"type": typ, "parts": sorted(parts)})
+        result = _sha({"type": typ, "parts": sorted(parts, key=lambda item: str(item[0]))})
         self._type_cache[typ] = result
         return result
 

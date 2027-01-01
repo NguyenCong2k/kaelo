@@ -199,9 +199,43 @@ struct S {
         source = self.write("a.klo", "# one\n@test\n@test(stops = \"no\")\nfn f() { panic(\"no\") }\n@export_c\npub fn g(a: int) -> int { a }\n".replace("@test\n", "", 1))
         self.json("replace-fn", source, "f", "--with", self.write("new.txt", 'fn f() { panic("no!") }'))
         self.assertIn('# one\n@test(stops = "no")\nfn f() { panic("no!") }\n@export_c', source.read_text())
-        self.json("replace-fn", source, "f", "--with", self.write("new.txt", '@test\nfn f() { print(1) }'))
+        changed = self.write("new.txt", '@test\nfn f() { print(1) }')
+        before = source.read_bytes()
+        refused = kaelo("replace-fn", source, "f", "--with", changed)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn("contract of 'f' changed", refused.stdout + refused.stderr)
+        self.assertEqual(before, source.read_bytes())
+        self.json("replace-fn", source, "f", "--with", changed, "--allow-contract-change")
         self.assertIn('# one\n@test\nfn f() { print(1) }\n@export_c\npub fn g', source.read_text())
         self.assertEqual([p.name for p in self.tmp.iterdir() if p.name[0] == "."], [])
+
+    def test_replace_fn_contract_guard_covers_methods_generics_and_broken_old_file(self):
+        source = self.write("m.klo", ("struct P { x: int\n"
+                                      "  fn f() -> int require self.x >= 0 { self.x } }\n"
+                                      "fn id[T](x: T) -> int ensure result == 1 { 1 }\n"
+                                      "fn use() -> int { P { x: 2 }.f() + id(3) }\n"))
+        before = source.read_bytes()
+        for name, bad in (("P.f", "fn f() -> int { self.x }"),
+                          ("id", "fn id[T](x: T) -> int { 1 }")):
+            candidate = self.write("candidate.txt", bad + "\n")
+            done = kaelo("replace-fn", source, name, "--with", candidate)
+            self.assertNotEqual(done.returncode, 0, (name, done.stdout + done.stderr))
+            self.assertIn(f"contract of '{name}' changed", done.stdout + done.stderr)
+            self.assertEqual(before, source.read_bytes(), name)
+        # The same contracts for a method still replace cleanly.
+        self.json("replace-fn", source, "P.f", "--with",
+                  self.write("candidate.txt", "fn f() -> int require self.x >= 0 { self.x + 0 }\n"))
+        self.assertIn("self.x + 0", source.read_text(encoding="utf-8"))
+        # A broken old file cannot skip the guard: removing its require still needs the flag.
+        broken = self.write("broken.klo", 'fn f(n: int) -> int require n > 0 { "wrong" }\n')
+        removed = self.write("removed.txt", "fn f(n: int) -> int { n }\n")
+        refused = kaelo("replace-fn", broken, "f", "--with", removed)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn("contract of 'f' changed", refused.stdout + refused.stderr)
+        self.assertIn('"wrong"', broken.read_text(encoding="utf-8"))
+        allowed = kaelo("replace-fn", broken, "f", "--with", removed, "--allow-contract-change")
+        self.assertEqual(0, allowed.returncode, allowed.stdout + allowed.stderr)
+        self.assertEqual("fn f(n: int) -> int { n }\n", broken.read_text(encoding="utf-8"))
 
     def test_a_change_far_below(self):
         """What a method, a function in a variable, or an end does is part of whoever uses it."""
