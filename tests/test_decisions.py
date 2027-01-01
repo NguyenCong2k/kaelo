@@ -387,15 +387,22 @@ class Decisions(unittest.TestCase):
         typed, errors = check(source)
         self.assertEqual([], [d.message for d in errors])
         bounds_proof.clear_analysis_cache()
-        before_builds = bounds_proof.analysis_cache_info()["builds"]
+        before = bounds_proof.analysis_cache_info()
         program = lower_program(typed, ["f"])  # lowering filter + verifier share one analysis
-        after_lower = bounds_proof.analysis_cache_info()["builds"]
-        self.assertEqual(1, after_lower - before_builds)
+        after_lower_info = bounds_proof.analysis_cache_info()
+        after_lower = after_lower_info["builds"]
+        self.assertEqual(1, after_lower - before["builds"])
+        self.assertGreaterEqual(after_lower_info["analysis_hits"] - before["analysis_hits"], 1)
+        self.assertGreaterEqual(after_lower_info["certificate_hits"] - before["certificate_hits"], 1)
         fn = program.function("f")
         site = fn.check_evidence[0][0]
         facts = dict(fn.check_evidence[0][1])
+        before_repeat = bounds_proof.analysis_cache_info()
         for _ in range(5):
             self.assertTrue(bounds_proof.certified_site(fn, site, facts))
+        after_repeat = bounds_proof.analysis_cache_info()
+        self.assertGreaterEqual(after_repeat["analysis_hits"] - before_repeat["analysis_hits"], 5)
+        self.assertGreaterEqual(after_repeat["certificate_hits"] - before_repeat["certificate_hits"], 5)
         verify_program(MirProgram(program.functions, program.structs, program.enums, program.owning))
         self.assertEqual(after_lower, bounds_proof.analysis_cache_info()["builds"])
         # Changing the CFG produces a new analysis; changing only evidence metadata reuses it.

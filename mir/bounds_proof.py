@@ -33,6 +33,8 @@ UNPROVEN_FACTS = frozenset({"status", "rule", "reason"})
 _SAFE_VEC_KINDS = frozenset({"lib_len", "__getitem", "__setitem", "__iter_item"})
 _ANALYSIS_LIMIT = 64
 _ANALYSIS_BUILDS = 0
+_ANALYSIS_HITS = 0
+_CERTIFICATE_HITS = 0
 
 
 CONST_ARITH_FACTS = frozenset({
@@ -303,9 +305,11 @@ _ANALYSIS_CACHE: "OrderedDict[tuple, _Analysis]" = OrderedDict()
 
 
 def _analysis_for(fn) -> _Analysis:
+    global _ANALYSIS_HITS
     key = (id(fn.locals), id(fn.blocks), fn.entry, fn.params)
     found = _ANALYSIS_CACHE.get(key)
     if found is not None:
+        _ANALYSIS_HITS += 1
         _ANALYSIS_CACHE.move_to_end(key)
         return found
     analysis = _Analysis(fn)
@@ -316,10 +320,12 @@ def _analysis_for(fn) -> _Analysis:
 
 
 def analysis_cache_info() -> dict:
-    """Small diagnostic hook for tests/benchmarks: cached entries and certificate results."""
+    """Small diagnostic hook for tests/benchmarks: cached entries, builds and cache hits."""
     return {"functions": len(_ANALYSIS_CACHE),
             "certificates": sum(len(a._certified) for a in _ANALYSIS_CACHE.values()),
-            "builds": _ANALYSIS_BUILDS}
+            "builds": _ANALYSIS_BUILDS,
+            "analysis_hits": _ANALYSIS_HITS,
+            "certificate_hits": _CERTIFICATE_HITS}
 
 
 def clear_analysis_cache() -> None:
@@ -708,6 +714,7 @@ def _check_const_slice(fn, site: int, facts: dict, analysis: _Analysis) -> str |
 
 
 def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:
+    global _CERTIFICATE_HITS
     if _shape_error(facts) is not None:
         return _shape_error(facts)
     if facts.get("status") != "proven_sema":
@@ -715,6 +722,7 @@ def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:
     analysis = _analysis_for(fn)
     key = (site, tuple(sorted(facts.items())))
     if key in analysis._certified:
+        _CERTIFICATE_HITS += 1
         return analysis._certified[key]
     rule = facts.get("rule")
     version = facts.get("rule_version")
