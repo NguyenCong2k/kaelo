@@ -822,3 +822,8 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 - Đo lại bằng cùng script (`self.<method>` trỏ sang mixin khác): mixin 19, method **361→356**, cặp có hướng **129→126**, tham chiếu chéo **1.692→1.670**; số cặp gọi qua lại vẫn 32 (các cạnh còn lại là hợp tác lõi `check_expr`/`_new`/`_replace`/`_bind` giữa các tầng kiểm tra).
 - Thêm test kiến trúc `test_checker_mixin_coupling_does_not_grow` (`tests/test_architecture.py`): chặn method >356, cạnh chéo >126, tham chiếu >1.670 và mixin ≠19 để không tái tích tụ.
 - Kiểm chứng: `tests.test_audit_syntax tests.test_broken_text tests.test_order tests.test_architecture` → **Ran 40 tests in 69.840s OK** (gồm 18 test architecture với budget mới).
+
+#### P2 — Tách `_Builder.lower_expr` trong MIR lowering
+
+- `mir/lower.py`: `lower_expr` 338→28 dòng (typ + Match/Quantifier/OldExpr/void/require_type + dispatch theo nhóm node); tách `_lower_expr_apply` (MethodCall/EnumInit/StructLit/TupleLit/TupleIndex/Index/Field/Call), `_lower_expr_leaf` (Lit/Var), `_lower_expr_ops` (Unary/Binary/Compare/Cast/BoolOp/Implies), `_lower_expr_control` (IfExpr/BlockExpr); body giữ nguyên từng nhánh. Hàm lớn nhất trong `_Builder` còn lại `_lower_enum_match` ~120 dòng; bản thân `_Builder` vẫn là lớp lớn (còn ~2.8k dòng, 96 method) — ứng viên tách mixin trong đợt sau.
+- Kiểm chứng: `tests.test_mir tests.test_mir_pilot` → **Ran 46 tests in 57.872s OK**.

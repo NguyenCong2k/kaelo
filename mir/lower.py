@@ -1542,6 +1542,23 @@ class _Builder:
                 return self.lower_expr(e.expr)
             finally:
                 self.in_old -= 1
+        if isinstance(e, (MethodCall, EnumInit, StructLit, TupleLit, TupleIndex, Index, Field, Call)):
+            return self._lower_expr_apply(e, typ)
+        if typ == "void":
+            if isinstance(e, (IfExpr, BlockExpr)):
+                self._lower_void_block_expr(e)
+                return None
+            raise MirUnsupported(f"void expression {type(e).__name__}", self.name, e)
+        self._require_type(typ, e)
+        if isinstance(e, (Lit, Var)):
+            return self._lower_expr_leaf(e, typ)
+        if isinstance(e, (Unary, Binary, Compare, Cast, BoolOp, Implies)):
+            return self._lower_expr_ops(e, typ)
+        if isinstance(e, (IfExpr, BlockExpr)):
+            return self._lower_expr_control(e, typ)
+        raise MirUnsupported(type(e).__name__, self.name, e)
+
+    def _lower_expr_apply(self, e, typ: str | None) -> int | None:
         if isinstance(e, MethodCall):
             return self._lower_method_call(e, typ)
         if isinstance(e, EnumInit):
@@ -1569,13 +1586,10 @@ class _Builder:
                 return self._lower_call(e)
             self._require_type(typ, e)
             return self._lower_call(e)
-        if typ == "void":
-            if isinstance(e, (IfExpr, BlockExpr)):
-                self._lower_void_block_expr(e)
-                return None
-            raise MirUnsupported(f"void expression {type(e).__name__}", self.name, e)
-        self._require_type(typ, e)
 
+        raise MirUnsupported(type(e).__name__, self.name, e)
+
+    def _lower_expr_leaf(self, e, typ: str) -> int:
         if isinstance(e, Lit):
             if typ in TEXT_TYPES:
                 if not isinstance(e.value, str):
@@ -1657,6 +1671,9 @@ class _Builder:
                 return self._clone_local(dst, typ, f"_{e.name}_copy")
             return dst
 
+        raise MirUnsupported(type(e).__name__, self.name, e)
+
+    def _lower_expr_ops(self, e, typ: str) -> int | None:
         if isinstance(e, Unary):
             if e.op == "-" and isinstance(e.operand, Lit) and typ in INT_TYPES \
                     and type(e.operand.value) is int and not e.operand.char:
@@ -1769,6 +1786,9 @@ class _Builder:
             self._switch(join_label)
             return out
 
+        raise MirUnsupported(type(e).__name__, self.name, e)
+
+    def _lower_expr_control(self, e, typ: str) -> int | None:
         if isinstance(e, IfExpr):
             if isinstance(e.test, Lit) and e.test.value is True and e.else_expr is None and not e.else_stmts:
                 # `{ stmts; value }` as a match arm's value: an `if true` without an else branch.
@@ -1868,6 +1888,7 @@ class _Builder:
             return out
 
         raise MirUnsupported(type(e).__name__, self.name, e)
+
 
     def _lower_void_block_expr(self, e) -> None:
         if isinstance(e, IfExpr):
