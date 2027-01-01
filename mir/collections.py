@@ -133,6 +133,26 @@ class SetValue:
         self.items.clear()
 
 
+class MutexValue:
+    """A shared cell: `lock` reads and writes `value`; `into_inner` empties it."""
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+
+EMPTY = object()
+
+
+class AtomicValue:
+    """A shared atomic integer/bool cell; operations act on one cell at a time."""
+    __slots__ = ("value", "typ")
+
+    def __init__(self, value, typ: str):
+        self.value = value
+        self.typ = typ
+
+
 class ArrayValue:
     __slots__ = ("elem_typ", "data")
 
@@ -232,7 +252,7 @@ def copy_value(value, typ: str, types):
     """Shallow value copy mirroring interp.machine._copy_value."""
     if isinstance(value, TextValue):
         return value
-    if isinstance(value, (VecValue, MapValue, SetValue, SliceValue)):
+    if isinstance(value, (VecValue, MapValue, SetValue, SliceValue, MutexValue, AtomicValue)):
         return value
     if isinstance(value, ArrayValue):
         return ArrayValue(value.elem_typ, [copy_value(v, types.array_parts(typ)[0], types)
@@ -276,8 +296,12 @@ def clone_value(value, typ: str, types):
     if isinstance(value, ArrayValue):
         elem = (types.array_parts(typ) or (value.elem_typ, len(value.data)))[0]
         return ArrayValue(elem, [clone_value(v, elem, types) for v in value.data])
+    if isinstance(value, (MutexValue, AtomicValue)):
+        return value
     if isinstance(value, SliceValue):
-        return SliceValue(value.backing, value.start, value.length, value.elem_typ)
+        elem = types.slice_elem(typ) or value.elem_typ
+        items = [clone_value(v, elem, types) for v in value.items()]
+        return SliceValue(items, 0, len(items), elem)
     if typ in types.structs:
         fields = tuple(clone_value(v, ft, types)
                        for v, (_n, ft) in zip(value.fields, types.struct_fields(typ)))
@@ -343,22 +367,25 @@ def sequence_item(value, typ: str, index, types):
 
 def sequence_set(value, typ: str, index, item, types):
     """Set one element; mutable containers change in place and return themselves, tuples return a new tuple."""
+    kind, parts = type_parts(types, typ)
     if isinstance(value, (VecValue, ArrayValue)):
         if isinstance(index, bool) or not isinstance(index, int) or index < 0 or index >= len(value.data):
             raise MirValueError(f"index {index} out of bounds for length {len(value.data)}")
-        value.data[index] = item
+        value.data[index] = copy_value(item, value.elem_typ, types)
         return value
     if isinstance(value, SliceValue):
-        value.set(index, item)
+        value.set(index, copy_value(item, value.elem_typ, types))
         return value
     if isinstance(value, tuple):
         if isinstance(index, bool) or not isinstance(index, int) or index < 0 or index >= len(value):
             raise MirValueError(f"index {index} out of bounds for length {len(value)}")
-        parts = list(value)
-        parts[index] = item
-        return tuple(parts)
+        parts_ = list(value)
+        elem = types.tuple_types(typ)[index] if types.tuple_types(typ) else typ
+        parts_[index] = copy_value(item, elem, types)
+        return tuple(parts_)
     if isinstance(value, MapValue):
-        value.put_pair(index, item)
+        vt = (types.map_parts(typ) or (value.key_typ, value.value_typ))[1]
+        value.put_pair(index, copy_value(item, vt, types))
         return value
     raise MirValueError(f"value of type {typ} does not support indexed assignment")
 

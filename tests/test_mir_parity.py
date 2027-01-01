@@ -5,8 +5,9 @@ floating-point arithmetic and casts, scalar match, inclusive and labelled loops,
 shift traps, bitwise/comparison/unary operators, explicit narrowing casts, boolean
 short-circuiting, control flow and compound assignments, plus Stage-2 structs/enums/tuples,
 Option/Result, text basics, ownership drops, and Stage-3 vectors/arrays/slices/maps/sets, text
-methods, closures, function pointers and user methods.  Every success case is run through all
-four backends and every trap case must stop in AST, MIR and both native builds.
+methods, closures, function pointers and user methods, plus Stage-4 parallel loops/scopes,
+Mutex/lock, atomics, slice quantifiers, inout places and old() snapshots.  Every success case is
+run through all four backends and every trap case must stop in AST, MIR and both native builds.
 """
 from __future__ import annotations
 
@@ -301,6 +302,48 @@ def make_table() -> _Table:
     table.add("s3_vec_index_trap", "x: int", "int", "let v = [1, 2]\n v[x]", (5,), trap=True)
     table.defs.append("fn s3_panic_dyn(x: int) -> int { panic(f\"boom {x}\") }")
     table.traps.append(("s3_panic_dyn", (3,)))
+    # Stage-4 parallel loops/scopes, Mutex/lock, atomics, slice quantifiers, inout places,
+    # closures with block returns, array value semantics and old() snapshots.
+    table.add("s4_parallel_for", "x: int", "int",
+              "var v: [int; 4] = [0; 4]\n parallel for i in 0..4 { v[i] = x + i as int }\n"
+              " v[0] + v[1] + v[2] + v[3]", (5,))
+    table.add("s4_parallel_scope", "x: int", "int",
+              "var a = 0\n var b = 0\n parallel { spawn { a = x } spawn { b = x + 1 } }\n"
+              " a * 10 + b", (4,))
+    table.add("s4_mutex_lock", "x: int", "int",
+              "let m = Mutex.new(1)\n parallel for i in 0..x { lock v = m { v += i } }\n"
+              " m.into_inner()", (5,))
+    table.add("s4_mutex_early", "x: int", "int",
+              "var m = Mutex.new(x)\n for i in 0..3 { lock v = m { v += 1\n if i == 1 { break } } }\n"
+              " m.into_inner()", (0,))
+    table.add("s4_atomic", "x: int", "int",
+              "let n = AtomicI64.new(5)\n let old = n.fetch_add(x)\n"
+              " let b = AtomicBool.new(false)\n let s = b.swap(true)\n"
+              " old * 100 + n.load() * 10 + (if s { 0 } else { 1 }) + (if b.load() { 0 } else { 2 })",
+              (3,))
+    table.defs.append("fn s4_sum_pos(a: Slice[int]) -> int\n require forall y in a: y > 0\n"
+                      " ensure result >= 0\n{ var s = 0\n for y in a { s += y }\n s }")
+    table.add("s4_quantifier", "x: int", "int",
+              "var v = [x, x + 1, x + 2]\n s4_sum_pos(v.as_mut_slice())", (2,))
+    table.defs.append("fn s4_bump(mut n: int) { n += 1 }")
+    table.add("s4_inout_field", "x: int", "int",
+              "var p = Pair { a: x, b: 2 }\n s4_bump(mut p.a)\n p.a * 10 + p.b", (3,))
+    table.defs.append("fn s4_each(v: [int], f: fn(int) -> int) -> int { var s = 0\n"
+                      " for y in v { s += f(y) }\n s }")
+    table.add("s4_block_return", "x: int", "int",
+              "var calls = 0\n let b = s4_each([1, 2, 3], |y| { calls += 1\n"
+              " return y + calls })\n b * 10 + calls + x", (4,))
+    table.add("s4_map_array_copy", "x: int", "int",
+              "var m: Map[str, [int; 2]] = {}\n m[\"a\"] = [1, 2]\n m[\"b\"] = m[\"a\"]\n"
+              " m[\"b\"][0] = x\n m[\"b\"][0] + m[\"a\"][0] + m[\"a\"][1]", (30,))
+    table.defs.append("fn s4_push_checked(mut v: [int], x: int)\n"
+                      " ensure v.len == old(v.len) + 1\n{ v.push(x) }")
+    table.add("s4_old_snapshot", "x: int", "int",
+              "var v = [4]\n s4_push_checked(mut v, x)\n v[0] * 10 + v[1]", (9,))
+    table.defs.append("struct S4Inner { n: int\n mut fn inc() { self.n += 1 } }")
+    table.defs.append("struct S4Outer { c: S4Inner }")
+    table.add("s4_nested_method", "x: int", "int",
+              "var o = S4Outer { c: S4Inner { n: x } }\n o.c.inc()\n o.c.n", (3,))
     return table
 
 

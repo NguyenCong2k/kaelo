@@ -14,14 +14,16 @@ from fractions import Fraction
 from core.layout import FLOAT_TYPES, INT_TYPES
 from mir.aggregates import EnumValue, TypeTable
 from mir.collections import (
-    ArrayValue, MapValue, MirValueError, SetValue, SliceValue, TextValue, VecValue, clone_value,
-    copy_value, norm_key, sequence_item, sequence_len, sequence_set, type_parts,
+    AtomicValue, EMPTY, ArrayValue, MapValue, MirValueError, MutexValue, SetValue, SliceValue,
+    TextValue, VecValue, clone_value, copy_value, norm_key, sequence_item, sequence_len,
+    sequence_set, type_parts,
 )
 
 # Kinds handled by execute().  Lowering rejects any other builtin kind with MirUnsupported.
 SUPPORTED_KINDS = frozenset({
     # synthetic lowering/index/iteration helpers
     "__len", "__getitem", "__setitem", "__iter_item", "__clone", "lib_box", "map_slot",
+    "__const_seq",
     # vectors
     "vec_new", "vec_push", "vec_pop", "vec_try_pop", "vec_clear", "vec_reserve",
     "vec_resize", "vec_truncate", "vec_swap", "vec_swap_remove", "vec_reverse",
@@ -33,6 +35,10 @@ SUPPORTED_KINDS = frozenset({
     "lib_map_new", "lib_map_clear", "lib_map_keys", "lib_insert", "lib_get", "lib_look",
     "lib_contains", "lib_remove", "lib_set_new", "lib_set_clear", "lib_set_keys",
     "lib_set_insert", "lib_set_remove", "lib_set_contains",
+    # shared cells: Mutex/Atomic
+    "lib_mutex_new", "lib_into_inner", "mutex_get", "mutex_set",
+    "lib_atomic_new", "lib_atomic_load", "lib_atomic_store", "lib_atomic_swap",
+    "lib_atomic_cmp", "lib_atomic_add", "lib_atomic_sub", "lib_atomic_min", "lib_atomic_max",
     # text
     "lib_new", "lib_from_str", "lib_str_clone", "lib_as_str", "lib_as_bytes",
     "lib_push_str", "lib_push_i64", "lib_push_u64", "lib_push_f64", "lib_push_f32",
@@ -92,6 +98,111 @@ def number_text(x, typ: str) -> bytes:
     if typ in FLOAT_TYPES:
         return _shortest(float(x), typ == "f32").encode()
     return str(int(x)).encode()
+
+
+def _wrap_i64(value: int) -> int:
+    return ((int(value) + (1 << 63)) % (1 << 64)) - (1 << 63)
+
+
+def _sort_four(v, less):
+    c1, c2 = less(v[1], v[0]), less(v[3], v[2])
+    a, b = (v[1], v[0]) if c1 else (v[0], v[1])
+    c, d = (v[3], v[2]) if c2 else (v[2], v[3])
+    c3, c4 = less(c, a), less(d, b)
+    left = a if c3 else c if c4 else b
+    right = d if c4 else b if c3 else c
+    if less(right, left):
+        left, right = right, left
+    return [c if c3 else a, left, right, b if c4 else d]
+
+
+def _sort_merge(v, less):
+    n, half = len(v), len(v) // 2
+    out, left, right, last_left, last_right = [None] * n, 0, half, half - 1, n - 1
+    for i in range(half):
+        if less(v[right], v[left]):
+            out[i], right = v[right], right + 1
+        else:
+            out[i], left = v[left], left + 1
+        if less(v[last_right], v[last_left]):
+            out[n - 1 - i], last_left = v[last_left], last_left - 1
+        else:
+            out[n - 1 - i], last_right = v[last_right], last_right - 1
+    if n % 2:
+        if left <= last_left:
+            out[half], left = v[left], left + 1
+        else:
+            out[half], right = v[right], right + 1
+    return out if (left, right) == (last_left + 1, last_right + 1) else None
+
+
+def _sort_insertion(a, start, less):
+    for i in range(start, len(a)):
+        x = a[i]
+        while i > 0 and less(x, a[i - 1]):
+            a[i] = a[i - 1]
+            i -= 1
+        a[i] = x
+    return a
+
+
+def _sort_few(a, less):
+    n = len(a)
+    if n < 2:
+        return a
+    halves = []
+    for part in (a[:n // 2], a[n // 2:]):
+        size = 8 if n >= 16 else 4 if n >= 8 else 1
+        first = _sort_merge(_sort_four(part[:4], less) + _sort_four(part[4:8], less), less) \
+            if size == 8 else _sort_four(part[:4], less) if size == 4 else part[:1]
+        if first is None:
+            return _sort_insertion(a, 1, less)
+        halves += _sort_insertion(first + part[size:], size, less)
+    return _sort_merge(halves, less) or _sort_insertion(halves, 1, less)
+
+
+def introsort(a, less):
+    """The comparisons and swaps of the native sort, so comparator side effects agree."""
+    def swap(i, j):
+        a[i], a[j] = a[j], a[i]
+
+    def sift(p, root, n):
+        while (child := 2 * root + 1) < n:
+            if child + 1 < n and less(a[p + child], a[p + child + 1]):
+                child += 1
+            if not less(a[p + root], a[p + child]):
+                return
+            swap(p + root, p + child)
+            root = child
+
+    def run(p, n, depth, pred):
+        while n > 32:
+            if not depth:
+                for i in range(n + n // 2 - 1, 0, -1):
+                    if i >= n:
+                        sift(p, i - n, n)
+                    else:
+                        swap(p, p + i)
+                        sift(p, 0, i)
+                return
+            depth -= 1
+            i, j, k = p + n // 4, p + n // 2, p + n // 4 + n // 2
+            ij, ik, jk = less(a[i], a[j]), less(a[i], a[k]), less(a[j], a[k])
+            swap(p, i if ij != ik else k if ij != jk else j)
+            pivot = a[p]
+            same = pred is not None and not less(a[pred], pivot)
+            m = p
+            for r in range(p + 1, p + n):
+                left = not less(pivot, a[r]) if same else less(a[r], pivot)
+                swap(r, m + 1)
+                m += left
+            swap(p, m)
+            if not same:
+                run(p, m - p, depth, pred)
+            p, n, pred = m + 1, n - (m - p) - 1, m
+        a[p:p + n] = _sort_few(a[p:p + n], less)
+
+    run(0, len(a), 64, None)
 
 
 def default_value(typ: str, types: TypeTable):
@@ -169,6 +280,21 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
     if kind == "__getitem":
         (index,) = targs(1)
         return sequence_item(recv, rtype, index, types)
+    if kind == "__const_seq":
+        ck, parts = type_parts(types, result_typ)
+        if ck == "vec":
+            elem = parts[0]
+            return VecValue(elem, [copy_value(v, elem, types) for v in rest])
+        if ck == "slice":
+            elem = parts[0]
+            items = [copy_value(v, elem, types) for v in rest]
+            return SliceValue(items, 0, len(items), elem)
+        if ck == "array":
+            elem, count = parts
+            if len(rest) != count:
+                raise MirValueError("__const_seq array arity")
+            return ArrayValue(elem, [copy_value(v, elem, types) for v in rest])
+        raise MirValueError("__const_seq container")
     if kind == "map_slot":
         (index,) = targs(1)
         if not isinstance(recv, MapValue):
@@ -219,7 +345,8 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         (value,) = targs(1)
         if not isinstance(recv, VecValue):
             raise MirValueError("vec_push receiver")
-        recv.push(value)
+        elem = types.vec_elem(rtype) or recv.elem_typ
+        recv.push(copy_value(value, elem, types))
         return None
     if kind == "vec_pop":
         targs(0)
@@ -364,20 +491,13 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         else:
             closure_name = meta.get("closure")
             capture = list(rest)
-            from functools import cmp_to_key
 
             def less(a, b):
                 result = invoke(closure_name, [copy_value(a, elem, types),
                                                copy_value(b, elem, types), *capture])
                 return int(result) < 0
 
-            def cmp(a, b):
-                if less(a, b):
-                    return -1
-                if less(b, a):
-                    return 1
-                return 0
-            items.sort(key=cmp_to_key(cmp))
+            introsort(items, less)
         for i, item in enumerate(items):
             sequence_set(seq, seq_type, i, item, types)
         return None
@@ -387,13 +507,14 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         elem, count = types.array_parts(result_typ)
         if len(rest) != count:
             raise MirValueError("array literal arity")
-        return ArrayValue(elem, rest)
+        return ArrayValue(elem, [copy_value(v, elem, types) for v in rest])
     if kind == "array_fill":
         if len(rest) not in (1, 2):
             raise MirValueError("array_fill arity")
         value = rest[0]
         elem, count = types.array_parts(result_typ)
-        return ArrayValue(elem, [value] + [clone(value, elem) for _ in range(count - 1)])
+        first = copy_value(value, elem, types)
+        return ArrayValue(elem, [first] + [clone(value, elem) for _ in range(count - 1)])
     if kind == "slice_view":
         full = bool(meta.get("full"))
         if full:
@@ -474,7 +595,7 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         if not isinstance(recv, MapValue):
             raise MirValueError("map insert receiver")
         kt, vt = types.map_parts(rtype) or (recv.key_typ, recv.value_typ)
-        old, kept = recv.put_pair(key, value)
+        old, kept = recv.put_pair(key, copy_value(value, vt, types))
         if old is not None:
             if old[0] is not key:
                 destroy(key, kt)
@@ -560,6 +681,69 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         if not isinstance(recv, SetValue):
             raise MirValueError("set_contains receiver")
         return recv.contains(key)
+
+    # ---- shared cells: Mutex/Atomic ----
+    if kind == "lib_mutex_new":
+        if len(rest) != 1 or recv is not None:
+            raise MirValueError("Mutex.new arity")
+        return MutexValue(rest[0])
+    if kind == "mutex_get":
+        targs(0)
+        if not isinstance(recv, MutexValue):
+            raise MirValueError("mutex_get receiver")
+        if recv.value is EMPTY:
+            raise MirValueError("mutex value was already taken")
+        return recv.value
+    if kind == "mutex_set":
+        if len(rest) != 1 or not isinstance(recv, MutexValue):
+            raise MirValueError("mutex_set receiver or arity")
+        recv.value = rest[0]
+        return None
+    if kind == "lib_into_inner":
+        targs(0)
+        if not isinstance(recv, MutexValue):
+            raise MirValueError("into_inner receiver")
+        if recv.value is EMPTY:
+            raise MirValueError("mutex value was already taken")
+        value, recv.value = recv.value, EMPTY
+        return value
+    if kind == "lib_atomic_new":
+        if len(rest) != 1 or recv is not None:
+            raise MirValueError("atomic new arity")
+        return AtomicValue(rest[0], result_typ or "")
+    if kind in ("lib_atomic_load", "lib_atomic_store", "lib_atomic_swap", "lib_atomic_cmp",
+                "lib_atomic_add", "lib_atomic_sub", "lib_atomic_min", "lib_atomic_max"):
+        if not isinstance(recv, AtomicValue):
+            raise MirValueError(f"{kind} receiver")
+        op = kind[len("lib_atomic_"):]
+        old = recv.value
+        if op == "load":
+            targs(0)
+            return old
+        if op == "store":
+            (value,) = targs(1)
+            recv.value = value
+            return None
+        if op == "swap":
+            (value,) = targs(1)
+            recv.value = value
+            return old
+        if op == "cmp":
+            expected, new = targs(2)
+            same = old == expected
+            if same:
+                recv.value = new
+            return same
+        (value,) = targs(1)
+        if op == "add":
+            recv.value = _wrap_i64(old + value)
+        elif op == "sub":
+            recv.value = _wrap_i64(old - value)
+        elif op == "min":
+            recv.value = min(old, value)
+        elif op == "max":
+            recv.value = max(old, value)
+        return old
 
     # ---- text ----
     if kind in ("lib_new", "lib_from_str"):

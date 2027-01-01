@@ -10,11 +10,13 @@ compare this interpreter with the AST interpreter.
 """
 from __future__ import annotations
 
+import sys
+
 from mir.aggregates import EnumValue, StructValue, TypeTable
 from mir.builtins import execute as execute_builtin
 from mir.collections import (
-    ArrayValue, MapValue, MirValueError, SetValue, SliceValue, TextValue, VecValue, clone_value,
-    copy_value,
+    AtomicValue, EMPTY, ArrayValue, MapValue, MirValueError, MutexValue, SetValue, SliceValue,
+    TextValue, VecValue, clone_value, copy_value,
 )
 from mir.ir import (
     Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget,
@@ -94,6 +96,14 @@ def _coerce_external(value, typ: str, types: TypeTable):
                 out.insert(_coerce_external(item, elem, types))
             return out
         raise MirTrap(f"argument is not {typ}: {value!r}")
+    if types.mutex_inner(typ) is not None:
+        if isinstance(value, MutexValue):
+            return value
+        raise MirTrap(f"argument is not {typ}: {value!r}")
+    if typ in ("AtomicI64", "AtomicBool"):
+        if isinstance(value, AtomicValue):
+            return value
+        raise MirTrap(f"argument is not {typ}: {value!r}")
     if (elem := types.slice_elem(typ)) is not None:
         if isinstance(value, SliceValue):
             return value
@@ -150,9 +160,14 @@ def _coerce_external(value, typ: str, types: TypeTable):
     raise MirTrap(f"argument type {typ!r} is unsupported")
 
 
+# Deep recursion is legal in Kaelo programs; the reference interpreter needs matching headroom.
+if sys.getrecursionlimit() < 30000:
+    sys.setrecursionlimit(30000)
+
+
 def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, depth: int,
                   budget: list[int], capture=(), funcs=None, output=None):
-    if depth > 256:
+    if depth > 4000:
         raise MirFuelExhausted("call depth limit")
     if len(args) != len(fn.params):
         raise MirTrap(f"{fn.name} expects {len(fn.params)} arguments, got {len(args)}")
@@ -161,7 +176,13 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
     locals_by_id = fn.local_map()
     env = {}
     for pid, value in zip(fn.params, args):
-        env[pid] = _coerce_external(value, locals_by_id[pid].typ, types)
+        ptyp = locals_by_id[pid].typ
+        converted = _coerce_external(value, ptyp, types)
+        if pid not in capture:
+            # By-value parameters get their own copy of value-semantics data (arrays, tuples,
+            # plain structs); reference containers and shared cells keep their identity.
+            converted = copy_value(converted, ptyp, types)
+        env[pid] = converted
     blocks: dict[str, Block] = fn.block_map()
 
     def read(lid: int):
@@ -211,6 +232,11 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
             for item in reversed(value.data):
                 destroy(item, elem)
             value.data.clear()
+        elif isinstance(value, MutexValue):
+            inner = types.mutex_inner(typ)
+            if value.value is not EMPTY and inner is not None:
+                destroy(value.value, inner)
+            value.value = EMPTY
         else:
             parts = types.tuple_types(typ)
             if parts is None and (ap := types.array_parts(typ)) is not None:

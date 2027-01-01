@@ -119,6 +119,12 @@ class TypeTable:
         args = args_of(typ)
         return args[0] if len(args) == 1 else None
 
+    def mutex_inner(self, typ: str | None) -> str | None:
+        if not typ or not typ.startswith("Mutex[") or not typ.endswith("]"):
+            return None
+        args = args_of(typ)
+        return args[0] if len(args) == 1 else None
+
     def is_hashable(self, typ: str) -> bool:
         if typ in SCALAR_TYPES or typ in TEXT_TYPES:
             return True
@@ -159,6 +165,10 @@ class TypeTable:
                   and self.is_hashable(mp[0]))
         elif (elem := self.set_elem(typ)) is not None:
             ok = self.is_supported(elem, nxt) and self.is_hashable(elem)
+        elif (inner := self.mutex_inner(typ)) is not None:
+            ok = self.is_supported(inner, nxt)
+        elif typ in ("AtomicI64", "AtomicBool"):
+            ok = True
         else:
             ok = False
         if not _seen:
@@ -190,6 +200,8 @@ class TypeTable:
             found = self.needs_destroy(mp[0]) or self.needs_destroy(mp[1])
         elif (elem := self.set_elem(typ)) is not None:
             found = self.needs_destroy(elem)
+        elif (inner := self.mutex_inner(typ)) is not None:
+            found = self.needs_destroy(inner)
         else:
             parts = split_tuple_types(typ) or ()
             found = any(self.needs_destroy(ft) for ft in parts)
@@ -218,6 +230,8 @@ class TypeTable:
             self.collect_drops(mp[1], out, seen)
         elif (elem := self.set_elem(typ)) is not None:
             self.collect_drops(elem, out, seen)
+        elif (inner := self.mutex_inner(typ)) is not None:
+            self.collect_drops(inner, out, seen)
         else:
             for ft in split_tuple_types(typ) or ():
                 self.collect_drops(ft, out, seen)

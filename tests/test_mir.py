@@ -215,18 +215,13 @@ fn min_i8() -> i8 { -128 }
 
     def test_rejects_unsupported_source_and_malformed_mir(self):
         sources = {
-            "parallel for": ("fn f() -> int { var s = 0\n parallel for i in 0..4 { s += 1 }\n s }",
-                             "ParallelForStmt"),
-            "parallel scope": ("fn f() -> int { var a = 0\n parallel { spawn { a = 1 } }\n a }",
-                               "ParallelScopeStmt"),
-            "mutex and lock": ("fn f() -> int { let m = Mutex.new(4)\n lock v = m { return v + 1 }\n 0 }",
-                               "type 'Mutex[i64]'"),
+            "channel": ("fn f() -> int { let c: Channel[int] = Channel.new(1)\n c.send(1)\n 1 }",
+                        "type 'Channel[i64]'"),
+            "raw pointer": ("fn f(p: RawPtr) -> int { 1 }", "type 'RawPtr'"),
             "arena": ("fn f() -> int { var a = Arena.new()\n let s = a.alloc[f32](4)\n return s.len as int }",
                       "type 'Arena'"),
             "extern ffI": ('extern "C" { fn abs(x: i32) -> i32 }\nfn f(x: int) -> int { abs(x as i32) as int }',
                            "call to 'abs'"),
-            "slice quantifier": ("fn f(v: [int]) -> int\n  require forall x in v: x > 0\n{ 1 }",
-                                 "Quantifier over a non-range iterable"),
         }
         for label, (source, reason) in sources.items():
             with self.subTest(label=label):
@@ -1454,6 +1449,199 @@ fn set_std() -> int {
                 self.assertEqual(expected, self._trap_text(typed, name, args))
                 self.assertEqual(expected, self._mir_trap_text(program, name, args))
 
+    def test_stage4_parallel_mutex_atomic_and_contracts_differential(self):
+        source = """struct A { m: Mutex[int]
+  fn get(add: int) -> int { lock v = self.m { v += add
+    return v } }
+}
+struct Box2 { a: int, b: int }
+
+fn mutex_basic() -> int { let a = A { m: Mutex.new(4) }
+  let first = a.get(3)
+  let second = a.get(10)
+  first * 100 + second
+}
+fn early(mut m: Mutex[int], opt: int?) -> int? {
+  lock x = m {
+    x += 1
+    let v = opt?
+    if v > 0 { return x }
+    let _z = v
+  }
+  None
+}
+fn mutex_early() -> int { var m = Mutex.new(0)
+  let none = early(mut m, None)
+  let some = early(mut m, 3)
+  for i in 0..2 { lock x = m { x += 1
+    break } }
+  let a: int = none ?? -100
+  let b: int = some ?? -100
+  m.into_inner() * 10000 + a * 100 + b
+}
+fn mutex_vec() -> int { let m = Mutex[[int]].new([])
+  parallel for i in 0..4 threads 4 {
+    lock list = m { list.push(i as int) }
+  }
+  var v = m.into_inner()
+  v.sort()
+  v[0] + v[1] * 10 + v[2] * 100 + v[3] * 1000
+}
+fn par_loop() -> int { var v: [int] = []
+  for i in 0..8 { v.push(0) }
+  parallel for i in 0..8 { v[i] = i as int * 2 }
+  v.sum()
+}
+fn par_slice() -> int { var v = [0, 0, 0, 0, 0, 0, 0, 0]
+  let s = v.as_mut_slice()
+  parallel for i in 0..8 { s[i] = i as int * i as int }
+  v.sum()
+}
+fn par_mutex() -> int { let m = Mutex.new(0)
+  var n = 4
+  parallel for i in 0..10 threads n as usize { lock total = m { total += i } }
+  lock total = m { return total }
+  0
+}
+fn par_threads_bad() -> int { let m = Mutex.new(0)
+  parallel for i in 0..4 threads 0 { lock total = m { total += i } }
+  m.into_inner()
+}
+fn par_scope() -> int { var a = 0
+  var b = 0
+  parallel { spawn { a = 5 } spawn { b = 7 } }
+  a * 10 + b
+}
+fn par_scope_arr() -> int { var x = [0, 0, 0, 0]
+  parallel { spawn { x[0] = 1
+    x[1] = 2 } spawn { x[2] = 3
+    x[3] = 4 } }
+  x[0] * 1000 + x[1] * 100 + x[2] * 10 + x[3]
+}
+fn atomic_ops() -> int { let n = AtomicI64.new(5)
+  let old = n.fetch_add(3)
+  let old2 = n.fetch_sub(1)
+  let m = n.fetch_min(4)
+  let x = n.fetch_max(10)
+  n.store(42)
+  let cas = n.compare_exchange(42, 50)
+  let cas2 = n.compare_exchange(42, 7)
+  let fin = n.load()
+  let b = AtomicBool.new(false)
+  let b0 = b.swap(true)
+  b.store(false)
+  let b1 = b.swap(true)
+  let bf = b.load()
+  old * 100000000 + old2 * 1000000 + m * 100000 + x * 10000 + fin * 100 + (if cas { 50 } else { 0 }) + (if cas2 { 30 } else { 0 }) + (if not b0 and not b1 and bf { 1 } else { 0 })
+}
+fn sum_pos(a: Slice[int]) -> int
+  require forall x in a: x >= 0
+  ensure result >= 0
+{ var s = 0
+  for x in a { s += x }
+  s }
+fn q_ok() -> int { var v = [1, 2, 3]
+  sum_pos(v.as_mut_slice())
+}
+fn q_bad() -> int { var v = [1, -2, 3]
+  sum_pos(v.as_mut_slice())
+}
+fn q_exists(a: Slice[int]) -> int
+  require exists x in a: x > 5
+{ 1 }
+fn q_ex_ok() -> int { var v = [1, 2, 9]
+  q_exists(v.as_mut_slice())
+}
+fn q_ex_bad() -> int { var v = [1, 2, 4]
+  q_exists(v.as_mut_slice())
+}
+fn q_vec() -> int { var v = [2, 4, 6]
+  let all_even = true
+  for x in v { }
+  sum_pos(v.as_mut_slice())
+}
+fn inc(mut v: int) { v += 1 }
+fn bump_field() -> int { var b = Box2 { a: 1, b: 2 }
+  inc(mut b.a)
+  inc(mut b.b)
+  b.a * 10 + b.b
+}
+fn bump_index() -> int { var v = [1, 2, 3]
+  inc(mut v[1])
+  var a: [int; 3] = [4, 5, 6]
+  inc(mut a[2])
+  v.sum() * 100 + a.sum()
+}
+fn bump_swap() -> int { var b = Box2 { a: 1, b: 2 }
+  swap(mut b.a, mut b.b)
+  b.a * 10 + b.b
+}
+fn swap(mut p: int, mut q: int) { let t = p
+  p = q
+  q = t }
+@gpu
+fn gpu_map(x: int) -> int { let v = [x, x + 1, x + 2]
+  v.map(|y| y * 2).sum()
+}
+fn gpu_call() -> int { gpu_map(5) }
+
+fn push_checked(mut v: [int], x: int)
+  ensure v.len == old(v.len) + 1 and (v.len == 1 or v[0] == old(v[0]))
+{ v.push(x) }
+fn old_deep() -> int { var v = [4]
+  push_checked(mut v, 9)
+  push_checked(mut v, 11)
+  v[0] * 100 + v[1] * 10 + v[2]
+}
+struct C4 { n: int, v: [int]
+  mut fn inc() { self.n += 1
+    self.v.push(1) } }
+struct D4 { c: C4 }
+fn nested_method() -> int { var d = D4 { c: C4 { n: 1, v: [] } }
+  d.c.inc()
+  d.c.n * 10 + d.c.v.len as int
+}
+fn map_array_copy() -> int { var m: Map[str, [int; 2]] = {}
+  m["a"] = [1, 2]
+  m["b"] = m["a"]
+  m["b"][0] = 30
+  m["b"][0] + m["a"][0] + m["a"][1]
+}
+fn const_slice() -> int { P_CONST.sum() }
+const P_CONST: Slice[int] = [2, 3, 5, 7]
+fn map_vec_push2() -> int { var m: Map[str, [int]] = {}
+  m["a"].push(1)
+  m["a"].push(2)
+  m["a"].len as int * 10 + m["a"][1]
+}
+fn map_counts2() -> int { let v = [3, 1, 2, 1, 3]
+  let c = v.counts()
+  c[3] * 100 + c[1] * 10 + c[2]
+}
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["mutex_basic", "early", "mutex_early", "mutex_vec", "par_loop", "par_slice",
+                 "par_mutex", "par_threads_bad", "par_scope", "par_scope_arr", "atomic_ops",
+                 "sum_pos", "q_ok", "q_bad", "q_exists", "q_ex_ok", "q_ex_bad", "q_vec",
+                 "inc", "bump_field", "bump_index", "bump_swap", "swap", "gpu_map", "gpu_call",
+                 "push_checked", "old_deep", "nested_method", "map_array_copy",
+                 "const_slice", "map_vec_push2", "map_counts2"]
+        program = lower_program(typed, names)
+        cases = [("mutex_basic", ()), ("mutex_early", ()), ("mutex_vec", ()), ("par_loop", ()),
+                 ("par_slice", ()), ("par_mutex", ()), ("par_threads_bad", ()), ("par_scope", ()),
+                 ("par_scope_arr", ()), ("atomic_ops", ()), ("q_ok", ()), ("q_bad", ()),
+                 ("q_ex_ok", ()), ("q_ex_bad", ()), ("q_vec", ()), ("bump_field", ()),
+                 ("bump_index", ()), ("bump_swap", ()), ("gpu_call", ()), ("old_deep", ()),
+                 ("nested_method", ()), ("map_array_copy", ()),
+                 ("const_slice", ()), ("map_vec_push2", ()), ("map_counts2", ()),
+                 ("early", (0, None)), ("early", (1, 3)), ("gpu_map", (5,)),
+                 ("sum_pos", ([1, 2, 3],)), ("q_exists", ([1, 2, 9],)), ("inc", (4,)),
+                 ("swap", (3, 5))]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+
     def test_verifier_builtin_and_function_pointer_matrix(self):
         from mir import (
             Block, Branch, Builtin, Const, Copy, Drop, FnRef, Invoke, Jump, Local, MirFunction,
@@ -1505,6 +1693,18 @@ fn set_std() -> int {
                     Invoke(3, 1, (0,), "i64")),
                    Return(3)),
                 half_str)),
+            MirProgram((fn("shared_cells",
+                           (Local(0, "m", "Mutex[i64]", owned=True),
+                            Local(1, "a", "AtomicI64", owned=True),
+                            Local(2, "out", "i64"), Local(3, "five", "i64"),
+                            Local(4, "one", "i64")),
+                           (Const(3, 5, "i64"),
+                            Builtin(0, "lib_mutex_new", (3,), "Mutex[i64]", False, (), ()),
+                            Const(4, 1, "i64"),
+                            Builtin(1, "lib_atomic_new", (4,), "AtomicI64", False, (), ()),
+                            Builtin(2, "lib_into_inner", (0,), "i64", True, (), ()),
+                            Drop(1), Drop(0)),
+                           Return(2)),)),
         ]
         for program in valid:
             verify_program(program)
