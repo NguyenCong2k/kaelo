@@ -23,6 +23,7 @@ class BuildConfig:
     keep_contracts: bool = False        # keep required entry checks and unproven postconditions in release
     clang_flags: tuple[str, ...] = ("-mavx2",)
     gpu: bool = False                   # the loops of @gpu functions run on a graphics card if there is one
+    mir_pilot: bool = False             # route eligible pure scalar/slice functions through MIR -> LLVM
 
 
 @dataclass(frozen=True)

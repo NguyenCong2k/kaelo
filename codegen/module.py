@@ -16,6 +16,7 @@ from .clear import ClearMixin
 from .containers import ContainersMixin
 from .debug_info import DebugInfoBuilder
 from .expressions import ExpressionsMixin
+from .mir_pilot import try_emit as try_mir_pilot
 from .statements import StatementsMixin
 from runtime.cache import cached_runtime
 
@@ -54,8 +55,16 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None,
     for name in typed.function_order:
         emitter = FunctionEmitter(typed.functions[name], typed, cfg, result, plan)
         try:
-            parts += ["\n".join(emitter.generate()), *emitter.extra_functions]
-            inner_types += emitter.extra_types
+            if cfg.mir_pilot:
+                pilot_lines, pilot_status = try_mir_pilot(emitter)
+            else:
+                pilot_lines, pilot_status = None, "pilot disabled"
+            result.pilot[name] = pilot_status
+            if pilot_lines is not None:
+                parts.append("\n".join(pilot_lines))
+            else:
+                parts += ["\n".join(emitter.generate()), *emitter.extra_functions]
+                inner_types += emitter.extra_types
         except CodegenAbort as why:
             wrong.append(why.diagnostic)
     if not wrong and result.card and result.card.loops:

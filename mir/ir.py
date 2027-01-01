@@ -78,6 +78,7 @@ class Binary:
     left: int
     right: int
     typ: str
+    site: int | None = None  # source AST node id for diagnostics (optional)
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Unary:
     op: str
     operand: int
     typ: str
+    site: int | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class Cast:
     from_typ: str
     to_typ: str
     checked: bool = False
+    site: int | None = None
 
 
 @dataclass(frozen=True)

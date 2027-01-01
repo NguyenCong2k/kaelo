@@ -12,7 +12,7 @@ MAY_USE = {
     "mir": ("core", "syntax", "sema"),
     "runtime": ("core",),
     "interp": ("core", "syntax", "sema"),
-    "codegen": ("core", "syntax", "sema", "runtime"),
+    "codegen": ("core", "syntax", "sema", "runtime", "mir"),
     "extensions": ("core", "syntax", "sema", "codegen"),
     "tools": ("core", "syntax", "sema", "runtime", "interp", "codegen", "extensions"),
     "python": (),
@@ -103,7 +103,19 @@ class Architecture(unittest.TestCase):
             for _, module, names, top in imports(ast.parse(file.read_text(encoding="utf-8"))):
                 if top:
                     todo += [module, *(f"{module}.{n}" for n in names)]
-        self.assertFalse([n for n in seen if n.split(".")[0] in ("interp", "codegen", "runtime")])
+        self.assertFalse([n for n in seen if n.split(".")[0] in ("interp", "codegen", "runtime", "mir")])
+
+    def test_mir_ir_import_is_light(self):
+        """Codegen may read MIR data structures without importing lowering/interpreter/verifier."""
+        import subprocess
+        import sys
+        code = ("import sys, mir.ir; heavy = {'mir.lower', 'mir.interpret', 'mir.builtins', "
+                "'mir.collections', 'mir.verify', 'mir.aggregates'}; "
+                "assert not (heavy & set(sys.modules)), sorted(heavy & set(sys.modules))")
+        done = subprocess.run([sys.executable, "-B", "-c", code], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual({"core", "syntax", "sema", "runtime", "mir"}, set(MAY_USE["codegen"]))
 
     def test_nothing_is_imported_in_vain(self):
         for file in sources(*MAY_USE, "tests", "bench", "editors"):

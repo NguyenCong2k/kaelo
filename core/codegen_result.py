@@ -16,3 +16,4 @@ class CodegenResult:
     card: Any = None
     runtime_object: str | None = None
     decision_log: Any = None
+    pilot: dict = field(default_factory=dict)

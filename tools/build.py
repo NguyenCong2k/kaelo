@@ -49,6 +49,7 @@ def build(ns) -> int:
                                check_entry=not ns.unchecked_entry, keep_contracts=ns.keep_contracts, keep_ensure=ns.keep_ensure,
                                debug_traps=ns.debug_traps,
                                with_bindings=bool(languages),
+                               mir_pilot=getattr(ns, "mir_pilot", False),
                                link=(ns.search_dirs, ns.libs, ns.link_files))
         if languages:
             base = project.bindgen_output_base() if project and not ns.bindgen else out.with_suffix("")

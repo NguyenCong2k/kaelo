@@ -1,0 +1,527 @@
+"""Pilot MIR -> LLVM backend for a small pure subset of functions.
+
+The pilot covers plain top-level functions whose parameters and result are integer/bool
+scalars or read/mutable Slice[T] of integer scalars, with no contracts or attributes, whose
+lowered MIR only contains scalar operations, short-circuit/control flow and slice length /
+index reads/writes.  Everything else falls back to the existing AST codegen path.
+
+Design constraints:
+  * Only `mir.ir`/`mir.lower` are imported lazily when codegen attempts a function; `kaelo check`
+    never imports this module or the heavy MIR interpreter.
+  * Values live in per-local allocas, so MIR blocks map directly to LLVM blocks without an SSA
+    rewrite.  The generated function has the same symbol and parameter ABI as AST codegen.
+  * Checked arithmetic, division/shift traps and slice bounds checks match the language rules;
+    bounds decisions are recorded in the same per-build DecisionLog as AST codegen.
+"""
+from __future__ import annotations
+
+from core.c_abi import c_ext
+from core.layout import INT_TYPES, PRIM_SIZES
+from core.tree import (
+    AssignStmt, Binary, BoolOp, BreakStmt, Cast, Compare, CompoundAssignStmt, ContinueStmt,
+    ExprStmt, Field, ForStmt, IfExpr, IfStmt, Index, LetStmt, Lit, RangeExpr, ReturnStmt, Unary,
+    Var, WhileStmt, walk,
+)
+from core.types import slice_elem
+from sema.common import int_bits, is_unsigned
+from sema.names.prelude import of_library
+
+PILOT_INT_TYPES = frozenset(t for t in INT_TYPES if PRIM_SIZES.get(t, 16) <= 8)
+_ALLOWED_AST = (
+    Lit, Var, Binary, Unary, Cast, Compare, BoolOp, IfExpr, IfStmt, ForStmt, WhileStmt,
+    LetStmt, AssignStmt, CompoundAssignStmt, ReturnStmt, BreakStmt, ContinueStmt, ExprStmt,
+    RangeExpr, Index, Field,
+)
+
+
+class _PilotUnsupported(Exception):
+    pass
+
+
+def _is_int(typ: str | None) -> bool:
+    return typ in PILOT_INT_TYPES
+
+
+def _is_scalar(typ: str | None) -> bool:
+    return _is_int(typ) or typ == "bool"
+
+
+def _is_slice(typ: str | None) -> bool:
+    elem = slice_elem(typ) if typ else None
+    return _is_int(elem)
+
+
+def _precheck(tf) -> str | None:
+    """Cheap source-shape gate so unsupported functions never pay for MIR lowering."""
+    if tf.is_method or tf.canonical_name and tf.canonical_name != tf.ast.name:
+        return "method or generic function"
+    if tf.ast.name == "main" or tf.ast.name.startswith("__"):
+        return "entry point or synthetic function"
+    if tf.ast.attributes or tf.ast.requires or tf.ast.ensures:
+        return "attributes or contracts"
+    if of_library(tf.ast.span):
+        return "library function"
+    if tf.ast.return_type not in (None, "void") and not _is_scalar(tf.ast.return_type):
+        return f"return type {tf.ast.return_type}"
+    for p in tf.ast.params:
+        pt = tf.param_types.get(p.node_id, p.type)
+        if pt == "bool" or _is_int(pt):
+            if p.mode == "inout":
+                return f"inout scalar parameter {p.name}"
+        elif _is_slice(pt):
+            if p.mode not in ("", "read", "inout"):
+                return f"parameter mode {p.mode!r}"
+        else:
+            return f"parameter {p.name} type {pt}"
+    for node in walk(tf.ast.body):
+        if not isinstance(node, _ALLOWED_AST):
+            return f"source node {type(node).__name__} outside pilot"
+        if isinstance(node, Field) and node.name != "len":
+            return "field access outside pilot"
+        if isinstance(node, Cast) and node.checked:
+            return "checked cast outside pilot"
+    return None
+
+
+def _mir_gate(fn, evidence: dict[int, dict]) -> str | None:
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Cast as MCast, Compare as MCompare, Const, Copy, Jump, Return, Unary as MUnary, Unreachable
+
+    if fn.return_type is not None and not _is_scalar(fn.return_type):
+        return f"return type {fn.return_type}"
+    locals_ = {loc.id: loc for loc in fn.locals}
+    for loc in fn.locals:
+        if loc.owned:
+            return f"owned local {loc.name} ({loc.typ})"
+        if not (_is_scalar(loc.typ) or _is_slice(loc.typ)):
+            return f"local {loc.name} type {loc.typ}"
+    modes = fn.param_modes or ("",) * len(fn.params)
+    for pid, mode in zip(fn.params, modes):
+        loc = locals_.get(pid)
+        if loc is None:
+            return f"missing parameter local {pid}"
+        if mode == "inout" and not _is_slice(loc.typ):
+            return "inout scalar parameter"
+    allowed = (Const, Copy, Alias, MBinary, MUnary, MCompare, MCast, Builtin, Jump, Branch, Return, Unreachable)
+    for block in fn.blocks:
+        for instr in block.instructions:
+            if not isinstance(instr, allowed):
+                return f"instruction {type(instr).__name__} outside pilot"
+            if isinstance(instr, MBinary):
+                if not _is_int(instr.typ):
+                    return f"binary type {instr.typ}"
+            elif isinstance(instr, MUnary):
+                if instr.op == "not":
+                    if instr.typ != "bool":
+                        return "not on non-bool"
+                elif not _is_int(instr.typ):
+                    return f"unary type {instr.typ}"
+            elif isinstance(instr, MCompare):
+                if not _is_scalar(instr.operand_typ):
+                    return f"compare type {instr.operand_typ}"
+                if instr.operand_typ == "bool" and instr.op not in ("==", "!="):
+                    return "ordered bool comparison"
+            elif isinstance(instr, MCast):
+                if not (_is_int(instr.from_typ) and _is_int(instr.to_typ)):
+                    return "non-integer cast"
+                if instr.checked:
+                    return "checked cast outside pilot"
+            elif isinstance(instr, Builtin):
+                if instr.kind not in ("lib_len", "__getitem", "__setitem"):
+                    return f"builtin {instr.kind}"
+                if not instr.has_receiver or not instr.args:
+                    return f"builtin {instr.kind} receiver"
+                recv = locals_.get(instr.args[0])
+                if recv is None or not _is_slice(recv.typ):
+                    return f"builtin {instr.kind} receiver type"
+                if instr.kind == "lib_len":
+                    if len(instr.args) != 1 or instr.result_typ != "usize":
+                        return "lib_len signature"
+                else:
+                    if len(instr.args) != (2 if instr.kind == "__getitem" else 3):
+                        return f"{instr.kind} arity"
+                    elem = slice_elem(recv.typ)
+                    idx = locals_.get(instr.args[1])
+                    if idx is None or not _is_int(idx.typ):
+                        return f"{instr.kind} index type"
+                    if instr.kind == "__getitem":
+                        if instr.result_typ != elem:
+                            return "__getitem result"
+                    else:
+                        if instr.result_typ is not None:
+                            return "__setitem result outside pilot"
+                        value = locals_.get(instr.args[2])
+                        if value is None or value.typ != elem:
+                            return "__setitem value type"
+                    meta = dict(instr.meta)
+                    site = meta.get("check_site")
+                    if type(site) is not int or site not in evidence:
+                        return f"{instr.kind} lacks check_site evidence"
+        term = block.terminator
+        if not isinstance(term, (Jump, Branch, Return, Unreachable)):
+            return f"terminator {type(term).__name__} outside pilot"
+    return None
+
+
+def try_emit(emitter) -> tuple[list[str] | None, str]:
+    """Try to emit one function through MIR -> LLVM; (lines, "mir") or (None, fallback reason)."""
+    reason = _precheck(emitter.tf)
+    if reason is not None:
+        return None, reason
+    try:
+        from mir.ir import MirUnsupported
+        from mir.lower import lower_program
+    except Exception as wrong:  # pragma: no cover - import failure is a build environment problem
+        return None, f"mir import failed: {wrong}"
+    try:
+        program = lower_program(emitter.typed, [emitter.canonical])
+    except MirUnsupported as wrong:
+        return None, f"mir unsupported: {wrong.reason}"
+    try:
+        fn = program.function(emitter.canonical)
+    except KeyError:
+        return None, "mir function missing"
+    evidence = {node: dict(pairs) for node, pairs in fn.check_evidence}
+    reason = _mir_gate(fn, evidence)
+    if reason is not None:
+        return None, reason
+    log = getattr(emitter.result, "decision_log", None)
+    saved_log = log.checkpoint() if log is not None else None
+    literals_before = len(emitter.result.literals)
+    try:
+        lines = _MirPilot(emitter, fn, evidence).emit()
+    except _PilotUnsupported as why:
+        if log is not None and saved_log is not None:
+            log.restore(saved_log)
+        del emitter.result.literals[literals_before:]
+        return None, str(why)
+    return lines, "mir"
+
+
+class _MirPilot:
+    def __init__(self, emitter, fn, evidence: dict[int, dict]):
+        self.em = emitter
+        self.fn = fn
+        self.evidence = evidence
+        self.locals = {loc.id: loc for loc in fn.locals}
+        self.nodes = {node.node_id: node for node in walk(emitter.tf.ast)}
+        self.nodes.setdefault(emitter.tf.ast.node_id, emitter.tf.ast)
+        self.tmp_counter = 0
+        self.label_counter = 0
+        self.out: list[str] = []
+        self.blocks = list(fn.blocks)
+        entry = next((i for i, b in enumerate(self.blocks) if b.label == fn.entry), 0)
+        if entry:
+            self.blocks.insert(0, self.blocks.pop(entry))
+        self.labels = {block.label: ("entry" if i == 0 else f"pilot_{i}")
+                       for i, block in enumerate(self.blocks)}
+        self.slot = {loc.id: f"%ml{loc.id}" for loc in fn.locals}
+
+    # ---- helpers ----
+    def line(self, line: str):
+        self.out.append("  " + line)
+
+    def tmp(self, prefix: str = "m") -> str:
+        self.tmp_counter += 1
+        return f"%{prefix}{self.tmp_counter}"
+
+    def let(self, expr: str, prefix: str = "m") -> str:
+        name = self.tmp(prefix)
+        self.line(f"{name} = {expr}")
+        return name
+
+    def label(self, prefix: str) -> str:
+        self.label_counter += 1
+        return f"{prefix}_{self.label_counter}"
+
+    def node_for(self, site) -> object:
+        node = self.nodes.get(site) if site is not None else None
+        return node if node is not None else self.em.fn
+
+    def guard(self, bad: str, reason: str, node):
+        trap, ok = self.label("ptrap"), self.label("pok")
+        self.line(f"br i1 {bad}, label %{trap}, label %{ok}")
+        self.out.append(f"{trap}:")
+        if self.em.config.debug_traps:
+            place = self.em.place_of(node)
+            where = self.em._cstr_const(reason, "tr")
+            self.line(f"call void @stop_at(ptr {where}, {place})")
+        self.line("call void @llvm.trap()")
+        self.line("unreachable")
+        self.out.append(f"{ok}:")
+
+    def _slice_of(self, lid: int) -> tuple[str, str]:
+        p = self.let(f"load ptr, ptr {self.slot[lid]}_p, align 8", "sp")
+        n = self.let(f"load i64, ptr {self.slot[lid]}_l, align 8", "sl")
+        return p, n
+
+    def _store_slice(self, lid: int, p: str, n: str):
+        self.line(f"store ptr {p}, ptr {self.slot[lid]}_p, align 8")
+        self.line(f"store i64 {n}, ptr {self.slot[lid]}_l, align 8")
+
+    def _load(self, lid: int) -> str:
+        loc = self.locals[lid]
+        if not _is_scalar(loc.typ):
+            raise _PilotUnsupported(f"scalar load of {loc.typ}")
+        ty = self.em.ll_type(loc.typ)
+        return self.let(f"load {ty}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
+
+    def _store(self, lid: int, value: str):
+        loc = self.locals[lid]
+        if not _is_scalar(loc.typ):
+            raise _PilotUnsupported(f"scalar store of {loc.typ}")
+        ty = self.em.ll_type(loc.typ)
+        self.line(f"store {ty} {value}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
+
+    def _copy(self, dest: int, source: int):
+        typ = self.locals[dest].typ
+        if _is_slice(typ):
+            p, n = self._slice_of(source)
+            self._store_slice(dest, p, n)
+        elif _is_scalar(typ):
+            self._store(dest, self._load(source))
+        else:
+            raise _PilotUnsupported(f"copy of {typ}")
+
+    def _literal(self, typ: str, value) -> str:
+        if typ == "bool":
+            return "true" if value else "false"
+        bits = int_bits(typ)
+        v = int(value) % (1 << bits)
+        if v >= 1 << (bits - 1):
+            v -= 1 << bits
+        return str(v)
+
+    def _to_i64(self, value: str, typ: str) -> str:
+        if typ == "i64" or typ == "usize" or typ == "u64":
+            return value
+        bits = int_bits(typ)
+        op = "sext" if not is_unsigned(typ) else "zext"
+        return self.let(f"{op} i{bits} {value} to i64")
+
+    def _bounds(self, site: int) -> tuple[bool, str]:
+        facts = self.evidence[site]
+        if self.em.profile == "debug":
+            return True, "debug_profile"
+        if facts.get("status") == "proven_sema":
+            return False, "sema_bounds_proven"
+        return True, "kept_unproven"
+
+    # ---- emission ----
+    def emit(self) -> list[str]:
+        return _emit_function(self)
+
+
+def _emit_function(p: _MirPilot) -> list[str]:
+    em, fn = p.em, p.fn
+    ret = fn.return_type
+    ret_ll = "void" if ret is None else em.ll_type(ret)
+    ret_attr = "" if ret is None else c_ext(ret)
+    modes = fn.param_modes or ("",) * len(fn.params)
+    params_ll = []
+    for i, pid in enumerate(fn.params):
+        loc = p.locals[pid]
+        if _is_slice(loc.typ):
+            attr = "noalias " if i < len(modes) and modes[i] == "inout" else "readonly nocapture "
+            params_ll.append(f"ptr {attr}%arg_{pid}_ptr")
+            params_ll.append(f"i64 %arg_{pid}_len")
+        else:
+            params_ll.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}%arg_{pid}")
+    sym = em.internal_symbol(em.canonical, False)
+    out = [
+        f"; function {em.canonical} (MIR pilot)",
+        f"define internal {ret_attr}{ret_ll} {sym}({', '.join(params_ll)}) #0 {{",
+    ]
+    allocas = []
+    for loc in fn.locals:
+        if _is_slice(loc.typ):
+            allocas.append(f"{p.slot[loc.id]}_p = alloca ptr, align 8")
+            allocas.append(f"{p.slot[loc.id]}_l = alloca i64, align 8")
+        else:
+            allocas.append(f"{p.slot[loc.id]} = alloca {em.ll_type(loc.typ)}, align {em.align_of(loc.typ)}")
+    p.out = out
+    for bi, block in enumerate(p.blocks):
+        out.append(p.labels[block.label] + ":")
+        if bi == 0:
+            for line in allocas:
+                p.line(line)
+            for i, pid in enumerate(fn.params):
+                loc = p.locals[pid]
+                if _is_slice(loc.typ):
+                    p.line(f"store ptr %arg_{pid}_ptr, ptr {p.slot[pid]}_p, align 8")
+                    p.line(f"store i64 %arg_{pid}_len, ptr {p.slot[pid]}_l, align 8")
+                else:
+                    p.line(f"store {em.ll_type(loc.typ)} %arg_{pid}, ptr {p.slot[pid]}, "
+                           f"align {em.align_of(loc.typ)}")
+        for instr in block.instructions:
+            _emit_instr(p, instr)
+        _emit_term(p, block.terminator)
+    out.append("}")
+    return out
+
+
+def _emit_instr(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Cast as MCast, Compare as MCompare, Const, Copy, Unary as MUnary
+
+    em = p.em
+    if isinstance(instr, Const):
+        p._store(instr.dest, p._literal(instr.typ, instr.value))
+        return
+    if isinstance(instr, (Copy, Alias)):
+        p._copy(instr.dest, instr.source)
+        return
+    if isinstance(instr, MBinary):
+        typ = instr.typ
+        ity, width = em.int_ll(typ), int_bits(typ)
+        signed = not is_unsigned(typ)
+        a, b = p._load(instr.left), p._load(instr.right)
+        op = instr.op
+        node = p.node_for(instr.site)
+        if op in ("+", "-", "*") and em.checked:
+            ov = ("s" if signed else "u") + {"+": "add", "-": "sub", "*": "mul"}[op]
+            pair = p.let(f"call {{ {ity}, i1 }} @llvm.{ov}.with.overflow.{ity}({ity} {a}, {ity} {b})", "ovp")
+            res = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 0", "ovr")
+            flag = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 1", "ovf")
+            p.guard(flag, em.too_large(op, typ, node), node)
+        elif op in ("+", "-", "*", "+%", "-%", "*%"):
+            plain = {"+": "add", "-": "sub", "*": "mul", "+%": "add", "-%": "sub", "*%": "mul"}[op]
+            res = p.let(f"{plain} {ity} {a}, {b}")
+        elif op in ("&", "|", "^"):
+            name = {"&": "and", "|": "or", "^": "xor"}[op]
+            res = p.let(f"{name} {ity} {a}, {b}")
+        elif op in ("/", "%"):
+            bad = p.let(f"icmp eq {ity} {b}, 0", "divz")
+            if signed:
+                least = p.let(f"icmp eq {ity} {a}, {-(1 << (width - 1))}", "divmin")
+                negone = p.let(f"icmp eq {ity} {b}, -1", "divneg")
+                both = p.let(f"and i1 {least}, {negone}", "divov")
+                bad = p.let(f"or i1 {bad}, {both}", "divbad")
+            p.guard(bad, "division by zero, or a result that does not fit", node)
+            mnem = ("s" if signed else "u") + ("div" if op == "/" else "rem")
+            res = p.let(f"{mnem} {ity} {a}, {b}")
+        elif op in ("<<", ">>"):
+            if signed:
+                neg = p.let(f"icmp slt {ity} {b}, 0", "shneg")
+                big = p.let(f"icmp sge {ity} {b}, {width}", "shbig")
+                bad = p.let(f"or i1 {neg}, {big}", "shbad")
+            else:
+                bad = p.let(f"icmp uge {ity} {b}, {width}", "shbad")
+            p.guard(bad, "shift amount out of range", node)
+            if op == "<<":
+                res = p.let(f"shl {ity} {a}, {b}")
+            elif signed:
+                res = p.let(f"ashr {ity} {a}, {b}")
+            else:
+                res = p.let(f"lshr {ity} {a}, {b}")
+        else:
+            raise _PilotUnsupported(f"integer operator {op!r}")
+        p._store(instr.dest, res)
+        return
+    if isinstance(instr, MUnary):
+        typ = instr.typ
+        v = p._load(instr.operand)
+        node = p.node_for(instr.site)
+        if instr.op == "not":
+            res = p.let(f"xor i1 {v}, true")
+        elif instr.op == "~":
+            res = p.let(f"xor {em.int_ll(typ)} {v}, -1")
+        elif instr.op == "-":
+            ity, width = em.int_ll(typ), int_bits(typ)
+            signed = not is_unsigned(typ)
+            if em.checked:
+                ov = "s" if signed else "u"
+                zero = "0"
+                pair = p.let(f"call {{ {ity}, i1 }} @llvm.{ov}sub.with.overflow.{ity}({ity} {zero}, {ity} {v})", "ovp")
+                res = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 0", "ovr")
+                flag = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 1", "ovf")
+                p.guard(flag, em.too_large("-", typ, node), node)
+            else:
+                res = p.let(f"sub {ity} 0, {v}")
+        else:
+            raise _PilotUnsupported(f"unary operator {instr.op!r}")
+        p._store(instr.dest, res)
+        return
+    if isinstance(instr, MCompare):
+        typ = instr.operand_typ
+        a, b = p._load(instr.left), p._load(instr.right)
+        if typ == "bool":
+            pred = {"==": "eq", "!=": "ne"}[instr.op]
+            res = p.let(f"icmp {pred} i1 {a}, {b}")
+        else:
+            signed = not is_unsigned(typ)
+            table = {
+                "==": "eq", "!=": "ne",
+                "<": "slt" if signed else "ult", "<=": "sle" if signed else "ule",
+                ">": "sgt" if signed else "ugt", ">=": "sge" if signed else "uge",
+            }
+            res = p.let(f"icmp {table[instr.op]} {em.int_ll(typ)} {a}, {b}")
+        p._store(instr.dest, res)
+        return
+    if isinstance(instr, MCast):
+        if instr.checked:
+            raise _PilotUnsupported("checked cast")
+        v = p._load(instr.source)
+        sw, dw = int_bits(instr.from_typ), int_bits(instr.to_typ)
+        src_signed = not is_unsigned(instr.from_typ)
+        if sw == dw:
+            res = v
+        elif dw < sw:
+            res = p.let(f"trunc i{sw} {v} to i{dw}")
+        else:
+            res = p.let(f"{'sext' if src_signed else 'zext'} i{sw} {v} to i{dw}")
+        p._store(instr.dest, res)
+        return
+    if isinstance(instr, Builtin):
+        recv = instr.args[0]
+        recv_typ = p.locals[recv].typ
+        ptr, length = p._slice_of(recv)
+        if instr.kind == "lib_len":
+            p._store(instr.dest, length)
+            return
+        idx_t = p.locals[instr.args[1]].typ
+        idx = p._to_i64(p._load(instr.args[1]), idx_t)
+        meta = dict(instr.meta)
+        site = meta["check_site"]
+        node = p.nodes.get(site)
+        if not isinstance(node, Index):
+            raise _PilotUnsupported("bounds check_site is not an Index node")
+        check, reason = p._bounds(site)
+        if check:
+            bad = p.let(f"icmp uge i64 {idx}, {length}", "oob")
+            p.guard(bad, "index out of bounds", node)
+        extra = {"in_clear_plan": 0} if em.profile != "debug" and check else None
+        em.record_bounds_decision(node, "removed" if not check else "kept", reason, extra=extra)
+        elem_typ = slice_elem(recv_typ)
+        ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
+        if instr.kind == "__getitem":
+            loaded = p.let(f"load {em.ll_type(elem_typ)}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
+            p._store(instr.dest, loaded)
+        else:
+            value = p._load(instr.args[2])
+            p.line(f"store {em.ll_type(elem_typ)} {value}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
+            if instr.dest is not None:
+                raise _PilotUnsupported("__setitem result outside pilot")
+        return
+    raise _PilotUnsupported(f"instruction {type(instr).__name__}")
+
+
+def _emit_term(p: _MirPilot, term) -> None:
+    from mir.ir import Branch, Jump, Return, Unreachable
+
+    if isinstance(term, Jump):
+        p.line(f"br label %{p.labels[term.target]}")
+    elif isinstance(term, Branch):
+        cond = p._load(term.condition)
+        p.line(f"br i1 {cond}, label %{p.labels[term.then_target]}, label %{p.labels[term.else_target]}")
+    elif isinstance(term, Return):
+        if p.fn.return_type is None:
+            if term.value is not None:
+                raise _PilotUnsupported("void return with value")
+            p.line("ret void")
+        else:
+            value = p._load(term.value)
+            p.line(f"ret {p.em.ll_type(p.fn.return_type)} {value}")
+    elif isinstance(term, Unreachable):
+        p.line("unreachable")
+    else:
+        raise _PilotUnsupported(f"terminator {type(term).__name__}")
+

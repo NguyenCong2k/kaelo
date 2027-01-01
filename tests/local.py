@@ -63,8 +63,9 @@ AREAS = {
         "tests": ("test_same_everywhere", "test_order", "test_mir_parity"),
     },
     "codegen": {
-        "paths": ("codegen/", "tests/test_decisions.py"),
-        "tests": ("test_same_everywhere", "test_stdlib_parity", "test_mir_parity", "test_decisions"),
+        "paths": ("codegen/", "tests/test_decisions.py", "tests/test_mir_pilot.py"),
+        "tests": ("test_same_everywhere", "test_stdlib_parity", "test_mir_parity", "test_decisions",
+                  "test_mir_pilot"),
         "cases": ("everyday", "fixed_lists"),
     },
     "gpu": {

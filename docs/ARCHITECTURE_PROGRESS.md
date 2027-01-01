@@ -107,7 +107,39 @@ Trạng thái: **đã hoàn tất và nghiệm thu cục bộ**.
 
 ## Giai đoạn 4 — Thí điểm MIR → LLVM
 
-Trạng thái: **chưa bắt đầu**.
+Trạng thái: **đã hoàn tất và nghiệm thu cục bộ** (thí điểm bật bằng `--mir-pilot`; giai đoạn 5 sẽ đặt mặc định và dọn đường cũ).
+
+### Quyết định kỹ thuật
+
+- **Nhóm thí điểm**: hàm top-level thuần, không attribute/contract, kiểu tham số/trả về là số nguyên ≤64 bit hoặc `bool` (tham số `bool`/số nguyên thường, không inout scalar) hoặc `Slice[T]` với `T` số nguyên ≤64 bit (tham số đọc hoặc `mut` slice), không gọi hàm/phương thức/struct/parallel/GPU. MIR của hàm chỉ gồm `Const/Copy/Alias`, số học/so sánh/cast tường minh (unchecked), `lib_len`, `__getitem`/`__setitem` trên slice, `Jump/Branch/Return/Unreachable`. Mọi thứ khác quay lại AST codegen và lý do được ghi trong `CodegenResult.pilot` / `made["mir_pilot"]`.
+- **Emitter mới `codegen/mir_pilot.py`**: dịch trực tiếp MIR đã verify sang LLVM theo từng hàm, dùng alloca cho local (không cần SSA rewrite), giữ nguyên ABI ký hiệu/tham số với AST codegen (`@kaelo_<name>`, `ptr readonly nocapture`/`ptr noalias` cho slice, `c_ext` cho số hẹp), nên hàm AST (`main`) gọi hàm pilot bình thường. Số học checked dùng `@llvm.{s,u}{add,sub,mul}.with.overflow`; chia/lấy dư/chuyển bit kiểm tra giống AST; tràn/div0/shift/out-of-bounds gọi `@stop_at` với cùng lý do và vị trí AST khi `debug_traps` bật, nếu không dùng `llvm.trap`. Cast chỉ nhận cast tường minh unchecked; checked cast/thêm fallback AST.
+- **Quyết định bounds**: pilot ghi vào cùng `DecisionLog`. Release bỏ kiểm tra khi `check_evidence` của `__getitem`/`__setitem` có `status=proven_sema` (lý do `sema_bounds_proven`), debug luôn giữ (`debug_profile`), còn lại giữ (`kept_unproven`). Không dùng `clear.py` để hoãn/hoist trong pilot; test ghi nhận pilot giữ kiểm tra thật cho chỉ số chưa chứng minh.
+- **Kiến trúc**: `test_architecture.py::MAY_USE` cho phép `codegen` dùng `mir`; `mir/__init__.py` chuyển sang nạp lười (`__getattr__`), nên `import mir.ir` không kéo `mir.lower/interpret/builtins/collections/verify/aggregates`; thêm test subprocess xác nhận điều này và test `check` không nạp `mir`. `codegen/mir_pilot.py` chỉ nạp `mir.ir`/`mir.lower` khi thử một hàm.
+- **Đo hiệu năng thô** (một lần, cùng máy Windows x86-64, cùng đầu vào, vòng lặp 4096 phần tử × 2000 lần, clang release): build AST 1.238s, pilot 1.241s; chạy AST 0.193s, pilot 0.163s. Chỉ là một quan sát, chưa đủ kết luận hiệu năng tổng quát.
+
+### Tệp thay đổi chính
+
+- `codegen/mir_pilot.py` (mới), `codegen/module.py`, `core/config.py` (`mir_pilot`), `core/codegen_result.py` (`pilot`), `tools/compile.py`, `tools/build.py`, `tools/cli.py` (`--mir-pilot`).
+- `mir/__init__.py` (nạp lười), `mir/ir.py` (`site` cho Binary/Unary/Cast để giữ vị trí dừng), `mir/lower.py` (truyền `site`).
+- `tests/test_architecture.py` (MAY_USE + `mir.ir` nhẹ + check không nạp mir), `tests/test_mir_pilot.py`, `tests/local.py`, `ARCHITECTURE.md`.
+
+### Bằng chứng kiểm chứng
+
+- `python -B -m unittest tests.test_mir_pilot tests.test_architecture` → toàn bộ qua (test_mir_pilot: `Ran 5 tests in 40.543s ... OK`; sau khi thêm trường hợp kiểm tra kiến trúc, `test_architecture` + `test_decisions` + `test_mir` cùng chạy `Ran 41 tests ... OK`).
+- `tests/test_mir_pilot.py` kiểm:
+  - hàm đủ điều kiện vào `"mir"`; contract/Vec/call/method/array/parallel có lý do fallback rõ; khi tắt cờ mọi hàm `"pilot disabled"`.
+  - chương trình native gồm số học i32/u8/u64/i64, gói tràn, bit, so sánh/bool, if, while/for, break/continue, vòng lặp slice đọc/ghi, ghi qua `mut Slice` — giá trị, stdout, stderr, exit code khớp AST ở cả debug và release.
+  - 6 ca dừng (bounds, bounds trong vòng, chia 0, tràn, shift, tràn trong vòng) có thông báo/loại lỗi/vị trí dừng khớp AST ở cả debug và release.
+  - báo cáo `check_decisions` của pilot khớp AST cho `read_at`/`sum_slice`; kiểm tra bounds được bỏ thật trong IR release khi sema chứng minh và vẫn có `icmp uge i64` ở debug/không chứng minh.
+  - `build --json` có `mir_pilot`; IR có dấu `; function ... (MIR pilot)`.
+- Quét bảng parity 454 hàm (`make_table` trong `tests/test_mir_parity.py`) với `--mir-pilot`: 330 hàm đi MIR pilot, 124 fallback (lý do nhiều nhất: `Call` 38, method/generic 27, `StructLit` 14, attributes/contracts 5, `Implies` 4, tham số `f64` 4, `Match` 4, checked cast 3, method call 3, tuple 3, tham số `Vec` 3...). 318/318 dòng kết quả thành công khớp AST; 95/95 ca trap dừng đúng (mã khác 0).
+- Regression: test_mir, test_decisions, test_architecture, obligations, Notes đều qua; khi cờ tắt IR/codegen cũ không đổi.
+
+### Ghi nhận giới hạn / trường hợp quay lại AST
+
+- Fallback AST: hàm có contract/attribute (`@export_c`, `@gpu`, `@test`...), phương thức/generic, tham số/trả về `Vec`/struct/enum/tuple/float, gọi hàm/phương thức/closure, `Match`, `Implies`, tuple/struct literal, fixed array, checked cast, parallel/GPU, library functions. Chưa hỗ trợ `parallel` hay `@gpu` vì MIR mô phỏng tuần tự; chưa hỗ trợ gọi hàm giữa các hàm pilot (mọi call quay lại AST cho hàm gọi).
+- Hàm pilot chưa phát debug metadata `!dbg` (chạy đúng giá trị/trap nhưng debugger không step từng dòng trong hàm pilot); ghi nhận để làm sau.
+- Emitter dùng alloca + load/store nên chưa tận dụng tối ưu SSA/clear-loop của AST; LLVM tối ưu phần lớn trong release; đo hiệu năng chỉ là quan sát ban đầu.
 
 ## Giai đoạn 5 — Xóa trùng lặp đã kiểm chứng
 

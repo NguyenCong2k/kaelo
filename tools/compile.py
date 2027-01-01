@@ -81,7 +81,7 @@ def races_object() -> str:
 
 def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu: str | None = None, profile="release", quick=False, fast=False,
                     test_runner=False, heap_stats=True, check_entry=True, keep_contracts=False, keep_ensure=False, debug_traps=False, with_bindings=False, sanitize=None,
-                    link=((), (), ())) -> dict:
+                    mir_pilot=False, link=((), (), ())) -> dict:
     """Write `out`; returns what there is to say about it."""
     typed, arm, debug = checked.typed, target.endswith("arm64"), profile == "debug"
     cpu = cpu or ("neon" if arm else "avx2")
@@ -108,6 +108,7 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
         check_entry_contracts=check_entry,
         keep_contracts=keep_contracts,
         gpu=bool(checked.context.metadata.get("gpu_enabled", False)),
+        mir_pilot=mir_pilot,
     )
     plan, doubts, calls = (ContractPlan(), [], []) if debug else plan_contracts(typed, kind, fast, keep_ensure or keep_contracts, config)
     text, wrong, result = generate(typed, config, contract_plan=plan)
@@ -122,6 +123,7 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     made.update(not_proven=doubts, unproven_calls=calls)
     if result.decision_log is not None:
         made["check_decisions"] = result.decision_log.report(config)
+    made["mir_pilot"] = result.pilot
     if kind == "ll":
         out.write_text(text, encoding="utf-8", newline="\n")
         return made

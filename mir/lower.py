@@ -530,7 +530,7 @@ class _Builder:
             if rhs is None or self._local_type(rhs) != typ:
                 raise MirUnsupported("compound assignment operand type mismatch", self.name, s)
             dst = self._temp(typ, "_compound")
-            self._emit(MirBinary(dst, s.op, old, rhs, typ))
+            self._emit(MirBinary(dst, s.op, old, rhs, typ, s.node_id))
             self._write_steps(root, steps, dst, s)
             return
         if isinstance(s, TupleLetStmt):
@@ -972,7 +972,7 @@ class _Builder:
         self._switch(step_label)
         one = self._const(1, "usize", s)
         step = self._temp("usize", "_for_step")
-        self._emit(MirBinary(step, "+", index, one, "usize"))
+        self._emit(MirBinary(step, "+", index, one, "usize", s.node_id))
         self._emit(Copy(index, step))
         self._terminate(Jump(cond_label))
         self._switch(body_label)
@@ -1023,7 +1023,7 @@ class _Builder:
             self._switch(advance_label)
         one = self._const(1, typ, s)
         step = self._temp(typ, "_for_step")
-        self._emit(MirBinary(step, "+", loop_local, one, typ))
+        self._emit(MirBinary(step, "+", loop_local, one, typ, s.node_id))
         self._emit(Copy(loop_local, step))
         self._terminate(Jump(cond_label))
         self._switch(body_label)
@@ -1108,7 +1108,7 @@ class _Builder:
             self._switch(advance)
         one = self._const(1, typ, s)
         step = self._temp(typ, "_par_step")
-        self._emit(MirBinary(step, "+", loop_local, one, typ))
+        self._emit(MirBinary(step, "+", loop_local, one, typ, s.node_id))
         self._emit(Copy(loop_local, step))
         self._terminate(Jump(cond_label))
         self._switch(body_label)
@@ -1167,7 +1167,7 @@ class _Builder:
             self._switch(advance_label)
         one = self._const(1, elem_t, e)
         step = self._temp(elem_t, "_quant_step")
-        self._emit(MirBinary(step, "+", loop_local, one, elem_t))
+        self._emit(MirBinary(step, "+", loop_local, one, elem_t, e.node_id))
         self._emit(Copy(loop_local, step))
         self._terminate(Jump(cond_label))
         self._switch(body_label)
@@ -1222,7 +1222,7 @@ class _Builder:
         self._switch(step_label)
         one = self._const(1, "usize", e)
         step = self._temp("usize", "_quant_step")
-        self._emit(MirBinary(step, "+", index, one, "usize"))
+        self._emit(MirBinary(step, "+", index, one, "usize", e.node_id))
         self._emit(Copy(index, step))
         self._terminate(Jump(cond_label))
         self._switch(body_label)
@@ -1636,7 +1636,7 @@ class _Builder:
             else:
                 raise MirUnsupported(f"unary operator {e.op!r}", self.name, e)
             dst = self._temp(typ, "_unary")
-            self._emit(MirUnary(dst, e.op, operand, typ))
+            self._emit(MirUnary(dst, e.op, operand, typ, e.node_id))
             return dst
 
         if isinstance(e, Binary):
@@ -1650,7 +1650,7 @@ class _Builder:
             if left is None or right is None or self._local_type(left) != typ or self._local_type(right) != typ:
                 raise MirUnsupported("binary operand type mismatch", self.name, e)
             dst = self._temp(typ, "_bin")
-            self._emit(MirBinary(dst, e.op, left, right, typ))
+            self._emit(MirBinary(dst, e.op, left, right, typ, e.node_id))
             return dst
 
         if isinstance(e, Compare):
@@ -1674,7 +1674,7 @@ class _Builder:
             if src is None or self._local_type(src) != from_typ:
                 raise MirUnsupported("cast operand type mismatch", self.name, e)
             dst = self._temp(to_typ, "_cast")
-            self._emit(MirCast(dst, src, from_typ, to_typ, e.checked))
+            self._emit(MirCast(dst, src, from_typ, to_typ, e.checked, e.node_id))
             return dst
 
         if isinstance(e, BoolOp):

@@ -1,0 +1,245 @@
+"""Stage 4: per-function MIR -> LLVM pilot, equivalence with AST codegen, and fallback reporting."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from cases import check
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = [sys.executable, "-B", str(ROOT / "kaelo.py")]
+EXE = ".exe" if os.name == "nt" else ".out"
+
+
+def _generate(source: str, *, pilot: bool, profile: str = "release", target: str | None = None):
+    from codegen import generate
+    from core.config import BuildConfig, ContractPlan
+    from tools.compile import plan_contracts
+
+    typed, errors = check(source)
+    assert not errors, [d.message for d in errors]
+    target = target or ("win64" if os.name == "nt" else "linux64")
+    cfg = BuildConfig(target=target, profile=profile, clang_flags=(), mir_pilot=pilot)
+    if profile == "debug":
+        plan = ContractPlan()
+    else:
+        plan, _doubts, _calls = plan_contracts(typed, "exe", False, False, cfg)
+    text, wrong, result = generate(typed, cfg, contract_plan=plan)
+    assert not wrong, wrong
+    return typed, text, result, result.decision_log.report(cfg)
+
+
+def _build(source: str, name: str, *, pilot: bool, debug: bool) -> tuple[subprocess.CompletedProcess, Path]:
+    folder = Path(tempfile.mkdtemp(prefix="kaelo-pilot-build-"))
+    source_path = folder / "case.klo"
+    source_path.write_text(source, encoding="utf-8", newline="\n")
+    exe = folder / (name + EXE)
+    flags = ["--mir-pilot"] if pilot else []
+    if debug:
+        flags.append("--debug")
+    done = subprocess.run([*CLI, "build", str(source_path), "-o", str(exe), *flags],
+                          capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), timeout=180)
+    return done, exe
+
+
+SUCCESS_SOURCE = """fn add_i64(a: int, b: int) -> int { a + b }
+fn arith_i32(a: i32, b: i32) -> i32 {
+  let sum = a + b
+  (sum * (2 as i32)) - (b / (3 as i32)) + (b % (5 as i32))
+}
+fn wrap8(a: u8, b: u8) -> u8 { (a *% b) +% (a -% b) }
+fn bitmix(x: u64) -> u64 { (x >> 3) ^ (x & 255) | (x << 2) }
+fn cmp_bool(a: int, b: int) -> bool { a < b and b != 0 or not (a == b) }
+fn choose(a: int, b: int) -> int { if a > b { a } else { b } }
+fn fact(n: int) -> int {
+  var s = 1
+  var i = 2
+  while i <= n { s = s * i
+    i += 1 }
+  s
+}
+fn loop_ctrl(n: int) -> int {
+  var s = 0
+  for i in 0..n { if i == 2 { continue }
+    if i == 7 { break }
+    s += i as int }
+  s
+}
+fn sum_slice(v: Slice[int]) -> int {
+  var s = 0
+  for i in 0..v.len { s += v[i] }
+  s
+}
+fn sum_slice_n(v: Slice[int], n: usize) -> int {
+  var s = 0
+  for i in 0..n { s += v[i] }
+  s
+}
+fn read_at(v: Slice[int], i: usize) -> int { v[i] }
+fn fill_slice(mut v: Slice[int], x: int) {
+  for i in 0..v.len { v[i] = x }
+}
+fn set_at(mut v: Slice[int], i: usize, x: int) { v[i] = x }
+fn sum_squares(v: Slice[int], n: usize) -> int {
+  var s = 0
+  for i in 0..n { let x = v[i]
+    if x > 0 { s += x * x } else { s -= x } }
+  s
+}
+fn main() -> int {
+  print(add_i64(40, 2), arith_i32(100 as i32, -7 as i32), wrap8(200 as u8, 13 as u8))
+  print(bitmix(123456789 as u64), cmp_bool(2, 3), cmp_bool(3, 3), choose(-4, 9))
+  print(fact(10), loop_ctrl(12))
+  var a = [3, -2, 5, 4]
+  let view = a.as_slice()
+  print(sum_slice(view), sum_slice_n(view, 3), read_at(view, 2), sum_squares(view, 4))
+  var mut_view = a.as_mut_slice()
+  fill_slice(mut mut_view, 2)
+  set_at(mut mut_view, 1, 8)
+  print(sum_slice(view), a[1], sum_squares(view, 4))
+  0
+}
+"""
+
+
+class MirPilot(unittest.TestCase):
+    def test_pilot_routes_eligible_functions_and_reports_fallbacks(self):
+        source = "\n".join([
+            "fn plain(a: int, b: int) -> int { a + b }",
+            "fn loop(v: Slice[int]) -> int { var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s }",
+            "fn with_contract(n: int) -> int require n > 0 { n }",
+            "fn takes_vec(v: [int]) -> int { v[0] }",
+            "fn calls(a: int) -> int { plain(a, 1) }",
+            "struct Box { x: int",
+            "  fn get() -> int { 1 } }",
+            "fn with_array(n: int) -> int { var a: [int; 3] = [1, 2, 3]",
+            "  a[n as usize] }",
+            "fn par(n: int) -> int { var out = 0",
+            "  parallel for i in 0..n { out += i as int }",
+            "  out }",
+            "",
+        ])
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["plain"])
+        self.assertEqual("mir", result.pilot["loop"])
+        # `Box.get` arrives as a method canonical, everything else gives a clear reason.
+        self.assertIn("attributes or contracts", result.pilot["with_contract"])
+        self.assertIn("parameter v type Vec[i64]", result.pilot["takes_vec"])
+        self.assertIn("source node Call outside pilot", result.pilot["calls"])
+        self.assertIn("with_array", result.pilot)
+        self.assertNotEqual("mir", result.pilot["with_array"])
+        self.assertIn("method or generic function", result.pilot["Box__get"])
+        self.assertNotEqual("mir", result.pilot["with_array"])
+        self.assertNotEqual("mir", result.pilot["par"])
+        # The AST path is untouched when the flag is off.
+        _typed, _text, old, _report = _generate(source, pilot=False)
+        self.assertTrue(all(v == "pilot disabled" for v in old.pilot.values()))
+        self.assertIn("source node Call outside pilot", result.pilot["calls"])
+
+    def test_pilot_native_values_memory_and_traps_match_ast(self):
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(SUCCESS_SOURCE, "ok_" + ("pilot" if pilot else "ast"), pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((done.returncode, ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], "pilot differs from AST codegen")
+            self.assertEqual(0, built[0][1])
+
+        trap_sources = {
+            "bounds": "fn read(v: Slice[int], i: usize) -> int { v[i] }\n"
+                      "fn main() -> int {\n  let a = [1, 2, 3]\n  let s = a.as_slice()\n  read(s, 5)\n}\n",
+            "loop_bounds": "fn sumn(v: Slice[int], n: usize) -> int {\n  var s = 0\n"
+                           "  for i in 0..n { s += v[i] }\n  s\n}\n"
+                           "fn main() -> int {\n  let a = [4, 5, 6]\n  sumn(a.as_slice(), 5)\n}\n",
+            "divide": "fn div(a: int, b: int) -> int { a / b }\n"
+                      "fn main() -> int { div(5, 0) }\n",
+            "overflow": "fn add(a: int, b: int) -> int { a + b }\n"
+                        "fn main() -> int { add(9223372036854775807, 1) }\n",
+            "shift": "fn sh(a: int, b: int) -> int { a << b }\n"
+                     "fn main() -> int { sh(1, 64) }\n",
+            "loop_overflow": "fn burst(v: Slice[int]) -> int {\n  var s = 0\n"
+                             "  for i in 0..v.len { s += v[i] }\n  s\n}\n"
+                             "fn main() -> int {\n  let a = [9223372036854775807, 1]\n"
+                             "  burst(a.as_slice())\n}\n",
+        }
+        for case, source in trap_sources.items():
+            for debug in (False, True):
+                results = []
+                for pilot in (False, True):
+                    done, exe = _build(source, f"{case}_{'pilot' if pilot else 'ast'}", pilot=pilot, debug=debug)
+                    self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+                    ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                    results.append((ran.returncode, ran.stdout, ran.stderr))
+                self.assertEqual(results[0], results[1], f"{case} debug={debug}")
+                self.assertNotEqual(0, results[0][0], f"{case} did not stop")
+
+    def test_pilot_records_bounds_decisions_and_omits_only_proven_checks(self):
+        source = (
+            "fn read_at(v: Slice[int], i: usize) -> int { v[i] }\n"
+            "fn sum_slice(v: Slice[int]) -> int { var s = 0\n"
+            "  for i in 0..v.len { s += v[i] }\n  s }\n"
+            "fn main() -> int { 0 }\n"
+        )
+        _typed, text, result, report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["read_at"])
+        self.assertEqual("mir", result.pilot["sum_slice"])
+        by_fn = {c["function"]: c for c in report["checks"] if c["kind"] == "bounds"}
+        self.assertEqual(("kept", "kept_unproven"),
+                         (by_fn["read_at"]["outcome"], by_fn["read_at"]["reason"]))
+        self.assertEqual(("removed", "sema_bounds_proven"),
+                         (by_fn["sum_slice"]["outcome"], by_fn["sum_slice"]["reason"]))
+        self.assertEqual("loop_range_bounds", by_fn["sum_slice"]["evidence"]["sema_rule"])
+        # Entry-level unproven index has a real check in the pilot IR; proven loop index does not.
+        read_ir = text[text.index("; function read_at (MIR pilot)"):text.index("; function sum_slice")]
+        sum_ir = text[text.index("; function sum_slice (MIR pilot)"):]
+        self.assertIn("icmp uge i64", read_ir)
+        self.assertNotIn("icmp uge i64", sum_ir)
+
+        _typed, debug_text, _result, debug_report = _generate(source, pilot=True, profile="debug")
+        debug_by_fn = {c["function"]: c for c in debug_report["checks"] if c["kind"] == "bounds"}
+        self.assertEqual(("kept", "debug_profile"),
+                         (debug_by_fn["sum_slice"]["outcome"], debug_by_fn["sum_slice"]["reason"]))
+        debug_sum = debug_text[debug_text.index("; function sum_slice (MIR pilot)"):]
+        self.assertIn("icmp uge i64", debug_sum)
+
+    def test_pilot_decision_report_matches_ast_for_covered_checks(self):
+        source = (
+            "fn read_at(v: Slice[int], i: usize) -> int { v[i] }\n"
+            "fn sum_slice(v: Slice[int]) -> int { var s = 0\n"
+            "  for i in 0..v.len { s += v[i] }\n  s }\n"
+            "fn main() -> int { 0 }\n"
+        )
+        for profile in ("release", "debug"):
+            _t, _text, _r, ast_report = _generate(source, pilot=False, profile=profile)
+            _t, _text, _r, pilot_report = _generate(source, pilot=True, profile=profile)
+            ast_checks = [c for c in ast_report["checks"] if c["function"] in ("read_at", "sum_slice")]
+            pilot_checks = [c for c in pilot_report["checks"] if c["function"] in ("read_at", "sum_slice")]
+            self.assertEqual(ast_checks, pilot_checks, profile)
+
+    def test_cli_json_reports_mir_pilot_paths_and_switch(self):
+        with tempfile.TemporaryDirectory(prefix="kaelo-pilot-json-") as tmp:
+            folder = Path(tmp)
+            source_path = folder / "p.klo"
+            source_path.write_text(SUCCESS_SOURCE, encoding="utf-8", newline="\n")
+            out = folder / "p.ll"
+            done = subprocess.run([*CLI, "build", str(source_path), "--mir-pilot", "--json", "-o", str(out)],
+                                  capture_output=True, text=True, encoding="utf-8", cwd=str(ROOT), timeout=180)
+            self.assertEqual(0, done.returncode, done.stderr[-1500:])
+            info = json.loads(done.stdout)
+            self.assertEqual("mir", info["mir_pilot"]["sum_slice"])
+            self.assertEqual("mir", info["mir_pilot"]["fill_slice"])
+            self.assertIn("entry point", info["mir_pilot"]["main"])
+            self.assertIn("MIR pilot", out.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
