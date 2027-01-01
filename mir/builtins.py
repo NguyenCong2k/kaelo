@@ -788,19 +788,29 @@ def _numeric_key(x):
     return (0, z, math.copysign(1.0, z) if z == 0 else 0.0)
 
 
-def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str | None,
-            meta: dict, has_receiver: bool, types: TypeTable, destroy, write, clone, invoke=None):
-    """Execute one `Builtin`; `destroy(value, typ)` and `clone(value, typ)` are supplied by MIR."""
-    recv = args[0] if has_receiver else None
-    rest = args[1:] if has_receiver else args
-    rtypes = arg_types[1:] if has_receiver else arg_types
-    rtype = arg_types[0] if has_receiver and arg_types else None
+class _Exec:
+    """The operands and callbacks one `execute` call works with."""
 
-    def targs(n: int):
-        if len(rest) != n:
-            raise MirValueError(f"{kind} expects {n} arguments, got {len(rest)}")
-        return rest
+    def __init__(self, kind, args, arg_types, result_typ, meta, has_receiver, types, destroy, write, clone, invoke):
+        self.kind, self.args, self.result_typ, self.meta = kind, args, result_typ, meta
+        self.recv = args[0] if has_receiver else None
+        self.rest = args[1:] if has_receiver else args
+        self.rtypes = arg_types[1:] if has_receiver else arg_types
+        self.rtype = arg_types[0] if has_receiver and arg_types else None
+        self.has_receiver, self.types = has_receiver, types
+        self.destroy, self.write, self.clone, self.invoke = destroy, write, clone, invoke
 
+    def targs(self, n: int):
+        if len(self.rest) != n:
+            raise MirValueError(f"{self.kind} expects {n} arguments, got {len(self.rest)}")
+        return self.rest
+
+
+def _execute_core(x: _Exec):
+    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
+        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
+        x.destroy, x.write, x.clone, x.invoke)
+    targs = x.targs
     if kind == "__len":
         targs(0)
         return sequence_len(recv, rtype, types)
@@ -865,7 +875,12 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         elem = types.vec_elem(result_typ) or "?"
         return VecValue(elem, [value], 1)
 
-    # ---- vectors ----
+
+def _execute_vectors(x: _Exec):
+    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
+        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
+        x.destroy, x.write, x.clone, x.invoke)
+    targs = x.targs
     if kind == "vec_new":
         elem = types.vec_elem(result_typ)
         cap = int(rest[0]) if meta.get("has_capacity") and rest else 0
@@ -993,6 +1008,12 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         targs(0)
         return clone(recv, rtype if kind == "vec_clone" else (result_typ or rtype))
 
+
+def _execute_sequences(x: _Exec):
+    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
+        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
+        x.destroy, x.write, x.clone, x.invoke)
+    targs = x.targs
     if kind == "lib_sort_by":
         if invoke is None:
             raise MirValueError("sort_by needs a callback")
@@ -1096,7 +1117,12 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
             sequence_set(recv, rtype, i, item, types)
         return None
 
-    # ---- maps and sets ----
+
+def _execute_maps(x: _Exec):
+    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
+        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
+        x.destroy, x.write, x.clone, x.invoke)
+    targs = x.targs
     if kind == "lib_map_new":
         kt, vt = types.map_parts(result_typ)
         cap = int(rest[0]) if rest else 0
@@ -1203,7 +1229,12 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
             raise MirValueError("set_contains receiver")
         return recv.contains(key)
 
-    # ---- shared cells: Mutex/Atomic ----
+
+def _execute_shared(x: _Exec):
+    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
+        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
+        x.destroy, x.write, x.clone, x.invoke)
+    targs = x.targs
     if kind == "lib_mutex_new":
         if len(rest) != 1 or recv is not None:
             raise MirValueError("Mutex.new arity")
@@ -1274,7 +1305,12 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
             recv.value = max(old, value)
         return old
 
-    # ---- text ----
+
+def _execute_text(x: _Exec):
+    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
+        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
+        x.destroy, x.write, x.clone, x.invoke)
+    targs = x.targs
     if kind in ("lib_new", "lib_from_str"):
         if kind == "lib_new":
             return TextValue()
@@ -1415,4 +1451,24 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         else:
             write(text, False, False)
         return None
-    raise MirValueError(f"unsupported builtin {kind!r}")
+
+
+_EXEC_GROUPS = (
+    (('__len', '__getitem', '__const_seq', 'map_slot', '__setitem', '__iter_item', '__clone', 'lib_box', '__box_share'), _execute_core),
+    (('vec_new', 'vec_push', 'vec_pop', 'vec_try_pop', 'vec_clear', 'vec_reserve', 'vec_capacity', 'vec_resize', 'vec_truncate', 'vec_swap', 'vec_swap_remove', 'vec_reverse', 'vec_sort', 'vec_extend_from_slice', 'vec_clone', 'deep_clone'), _execute_vectors),
+    (('lib_sort_by', 'array_of', 'array_fill', 'slice_view', 'slice_first', 'slice_last', 'slice_fill', 'slice_swap', 'slice_copy_from_slice'), _execute_sequences),
+    (('lib_map_new', 'lib_map_clear', 'lib_insert', 'lib_get', 'lib_look', 'lib_contains', 'lib_remove', 'lib_map_keys', 'lib_set_new', 'lib_set_insert', 'lib_set_remove', 'lib_set_clear', 'lib_set_keys', 'lib_set_contains'), _execute_maps),
+    (('lib_mutex_new', 'mutex_get', 'mutex_set', 'lib_into_inner', 'lib_atomic_new', 'lib_atomic_load', 'lib_atomic_store', 'lib_atomic_swap', 'lib_atomic_cmp', 'lib_atomic_add', 'lib_atomic_sub', 'lib_atomic_min', 'lib_atomic_max'), _execute_shared),
+    (('lib_new', 'lib_from_str', 'lib_str_clone', 'lib_as_str', 'lib_as_bytes', 'lib_push_str', 'lib_push_i64', 'lib_push_u64', 'lib_push_f64', 'lib_push_f32', 'lib_push_byte', 'lib_push_word', 'lib_word_at', 'lib_str_contains', 'lib_str_starts_with', 'lib_str_ends_with', 'lib_str_find', 'lib_str_find_last', 'lib_len', 'lib_cmp', 'lib_eq', 'lib_trim', 'lib_cut', 'lib_split', 'lib_utf8', 'lib_text_fixed', 'lib_text_i64', 'lib_text_u64', 'lib_text_f64', 'lib_text_f32', 'lib_str_parse_i64', 'lib_str_parse_f64', 'lib_print_str', 'lib_println_str', 'lib_eprintln'), _execute_text),
+)
+_EXEC_HANDLERS = {kind: handler for kinds, handler in _EXEC_GROUPS for kind in kinds}
+
+
+def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str | None,
+            meta: dict, has_receiver: bool, types: TypeTable, destroy, write, clone, invoke=None):
+    """Execute one `Builtin`; `destroy(value, typ)` and `clone(value, typ)` are supplied by MIR."""
+    x = _Exec(kind, args, arg_types, result_typ, meta, has_receiver, types, destroy, write, clone, invoke)
+    handler = _EXEC_HANDLERS.get(kind)
+    if handler is None:
+        raise MirValueError(f"unsupported builtin {kind!r}")
+    return handler(x)
