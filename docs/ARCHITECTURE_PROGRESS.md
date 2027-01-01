@@ -1,6 +1,7 @@
 # Tiến độ kiến trúc Kaelo theo RFC 43781a2
 
 Tài liệu nền: [`Kaelo-Architecture-RFC-43781a2.md`](Kaelo-Architecture-RFC-43781a2.md), `ARCHITECTURE.md`.
+RFC nối tiếp giai đoạn 6–11: [`Kaelo-Architecture-RFC-Phase6-11.md`](Kaelo-Architecture-RFC-Phase6-11.md).
 Thời điểm bắt đầu: HEAD `43781a2`. Ghi chú: trong repo không có `AGENTS.md` (đã kiểm tra `git ls-files` và tìm đệ quy); `ARCHITECTURE.md` đã được đọc và dùng làm ràng buộc nền.
 
 ## Nguyên tắc thực hiện
