@@ -1,6 +1,6 @@
-// Lists. `pub fn list_zip(v, w)` is the method `v.zip(w)`; `list_min_number` is `list_min` for a list of numbers.
+# Lists. `pub fn list_zip(v, w)` is the method `v.zip(w)`; `list_min_number` is `list_min` for a list of numbers.
 
-// A value of a type that contains itself: it stands elsewhere, as the only item of a list.
+# A value of a type that contains itself: it stands elsewhere, as the only item of a list.
 struct __Box[T] { __held: [T] }
 
 pub fn list_push_front[T](mut v: [T], item: T) { list_insert(mut v, 0, item) }
@@ -15,7 +15,7 @@ pub fn list_sum_number[T](v: Slice[T]) -> T {
 pub fn list_min_number[T](v: Slice[T]) -> T? {
   if v.is_empty() { return None }
   var best = v[0]
-  for x in v { if x < best or best != best { best = x } }  // NaN is no number: any other is taken instead
+  for x in v { if x < best or best != best { best = x } }  # NaN is no number: any other is taken instead
   best
 }
 
@@ -168,20 +168,20 @@ fn order_of_lists[T](a: Slice[T], b: Slice[T]) -> i32 {
   order(a.len, b.len)
 }
 
-// Each item once, where it stands first.
+# Each item once, where it stands first.
 pub fn list_unique[T: Hash](v: Slice[T]) -> [T] {
   var seen: Set[T] = {}
   var out: [T] = []
   for x in v { if seen.insert(x) { out.push(x.clone()) } }
   out
 }
-// How often each item is there.
+# How often each item is there.
 pub fn list_counts[T: Hash](v: Slice[T]) -> Map[T, int] {
   var out: Map[T, int] = {}
   for x in v { out[x] += 1 }
   out
 }
-// `v.group_by(f)` and `v.partition(f)`, once `f` has been asked about each item.
+# `v.group_by(f)` and `v.partition(f)`, once `f` has been asked about each item.
 fn grouped[K: Hash, T](v: Slice[T], keys: [K]) -> Map[K, [T]] {
   var out: Map[K, [T]] = {}
   for i, key in keys { out[key].push(v[i].clone()) }
@@ -194,7 +194,7 @@ fn parted[T](v: Slice[T], tests: [bool]) -> ([T], [T]) {
   (yes, no)
 }
 
-// The items of all the lists in this one, one after the other.
+# The items of all the lists in this one, one after the other.
 pub fn list_flatten[T](v: Slice[[T]]) -> [T] {
   var out: [T] = []
   for part in v { for x in part { out.push(x.clone()) } }
@@ -208,7 +208,7 @@ pub fn list_average_number[T](v: Slice[T]) -> float? {
   total / v.len as float
 }
 
-// Lists by a key that is computed once for each item: `keys[i]` belongs to `v[i]`. Equal keys leave the items in their order.
+# Lists by a key that is computed once for each item: `keys[i]` belongs to `v[i]`. Equal keys leave the items in their order.
 fn order_of[K](keys: Slice[K]) -> [usize] {
   var order: [usize] = []
   for i in 0..keys.len { order.push(i) }
@@ -237,13 +237,13 @@ fn place_of_least[K](keys: Slice[K]) -> int {
 }
 fn place_of_largest[K](keys: Slice[K]) -> int {
   var best: usize = 0
-  for i in 1..keys.len {  // NaN comes last, and still is not the largest: a key that is not equal to itself
+  for i in 1..keys.len {  # NaN comes last, and still is not the largest: a key that is not equal to itself
     if keys[i].cmp(keys[best]) >= 0 and keys[i] == keys[i] or keys[best] != keys[best] { best = i }
   }
   if keys.is_empty() { -1 } else { best as int }
 }
 
-// Where `item` stands first in a sorted list, found without looking at all of it.
+# Where `item` stands first in a sorted list, found without looking at all of it.
 pub fn list_binary_search[T](v: Slice[T], item: T) -> usize? {
   var from: usize = 0
   var to = v.len

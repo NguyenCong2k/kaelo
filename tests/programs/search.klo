@@ -1,4 +1,4 @@
-// 2
+# 2
 
 fn binary_search(sorted: Slice[int], target: int) -> usize?
   require forall i in 1..sorted.len: sorted[i - 1] <= sorted[i]

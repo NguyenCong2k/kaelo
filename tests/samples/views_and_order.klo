@@ -4,15 +4,15 @@ struct P {
   fn all() -> [str] { self.tags }
 }
 fn make(n: int) -> P { P { name: f"  ab{n} ", tags: ["x", f"yy{n}"] } }
-// = 3
+# = 3
 fn t1() -> int {
   let part = "con.txt"
   let stem = part.split(".")[0].trim().upper()
   stem.len as int
 }
-// = 7
+# = 7
 fn t2() -> int { make(1).first().trim().len as int + make(22).tags[1].trim().upper().len as int }
-// = 32
+# = 32
 fn t3() -> int {
   let x = f"  {7}77 ".trim()
   let n = if x.len > 2 {
@@ -21,7 +21,7 @@ fn t3() -> int {
   } else { "zz" }
   x.len as int * 10 + n.len as int
 }
-// = 7
+# = 7
 fn t4() -> int {
   let b = f"abc{1}".as_bytes()
   var m = {"a": [" x "]}
@@ -32,7 +32,7 @@ enum W { A(str), B }
 fn size(s: str) -> int { s.len as int }
 fn pick(a: str, b: str) -> str { if a.len > b.len { a } else { b } }
 fn opt(a: str) -> str? { if a.len > 1 { a } else { None } }
-// = 12
+# = 12
 fn t5() -> int {
   let x = f"abc{1}"
   let p = pick(x, "zz")
@@ -40,7 +40,7 @@ fn t5() -> int {
   let g = q.f
   g(q.s) + (opt(p) ?? panic("none")).len as int + (match A(p) { A(s) => s.len as int, B => 0 })
 }
-// = 111
+# = 111
 fn t6() -> int {
   let v = [1, 2]
   let s = f"b{1}"
@@ -67,7 +67,7 @@ fn word(own: bool) -> int {
   } else { "a" }
   r.len as int
 }
-// = 1034
+# = 1034
 fn t7() -> int {
   let v = [3]
   head(v, true) * 100 + head(v, false) * 10 + word(true) - word(false)

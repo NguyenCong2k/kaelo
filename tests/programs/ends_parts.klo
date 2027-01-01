@@ -1,47 +1,47 @@
-// close p1
-// true
-// p2
-// close p2
-// close p1
-// close s2
-// close s1
-// close s1
-// 4 0
-// close j
-// close j2
-// close j1
-// 1 4
-// close u1
-// u2
-// close spare
-// f2
-// look k1
-// k 77
-// k2 2
-// close f1
-// close w
-// close w
-// close w
-// close v
-// close v0
-// yes
-// close x1
-// h x2
-// close x2
-// close x3
-// end
-// close yes
-// close v1
-// close r
-// close l
-// close f2
-// pool 2
-// close spare2
-// close k2
-// close k1
-// close f3
-// close f1b
-// close u2
+# close p1
+# true
+# p2
+# close p2
+# close p1
+# close s2
+# close s1
+# close s1
+# 4 0
+# close j
+# close j2
+# close j1
+# 1 4
+# close u1
+# u2
+# close spare
+# f2
+# look k1
+# k 77
+# k2 2
+# close f1
+# close w
+# close w
+# close w
+# close v
+# close v0
+# yes
+# close x1
+# h x2
+# close x2
+# close x3
+# end
+# close yes
+# close v1
+# close r
+# close l
+# close f2
+# pool 2
+# close spare2
+# close k2
+# close k1
+# close f3
+# close f1b
+# close u2
 struct File {
   name: str, fd: int
   mut fn drop() { print("close", self.name) }

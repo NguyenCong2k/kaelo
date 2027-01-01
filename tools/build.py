@@ -16,12 +16,12 @@ def build(ns) -> int:
     if ns.cert and (ns.debug or ns.sanitize):
         refuse("--cert is for what others get, not for a build with --debug or --sanitize", "leave them out: such a file holds the names of folders of this machine, so nobody can build it again")
     front = Front(ns.file, ns.project_path, ns.include_dirs)
-    project, target = front.project if front.is_project else None, ns.target
+    project, target = front.project, ns.target  # --project applies to a single file as well as to a project entry
     profile = "debug" if ns.debug else "release"
     ext_enable, ext_disable, ext_options = front.registry.prepare_build(ns, profile, project)
     if ns.with_test is not None and (ns.with_test or project and project.test_before_release and profile == "release"):  # None: nothing of the project may run
         from tools import tests
-        answer = tests.run(front, None if project else front.path, auto=False)
+        answer = tests.run(front, None if front.is_project else front.path, auto=False)
         if not answer["ok"]:
             if not ns.json_mode:
                 tests.show(answer)

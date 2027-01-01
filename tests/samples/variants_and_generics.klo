@@ -15,7 +15,7 @@ fn t0() -> int {
   for (w, n) in WORDS_ { s += w.len as int * n }
   s + DIRS[1].0
 }
-// = 113
+# = 113
 fn t1() -> int {
   var v: [Token] = []
   v.push(Num(5))
@@ -27,13 +27,13 @@ fn t1() -> int {
   for t in v { s += val(t) }
   s + val(Num(1)) + (match b { Box(n) => n, Dot => 0 })
 }
-// = 5
+# = 5
 fn t2() -> int {
   let x: Tree[int] = Item(5)
   match x { Item(n) => n, Leaf => 0 }
 }
 struct P { n: str }
-// = 2
+# = 2
 fn t3() -> int {
   let n = "ab"
   let p = P { n }

@@ -1,5 +1,5 @@
 fn far(p: (float, str)) -> int { p.0 as int * 10 + p.1.len as int }
-// = 1114
+# = 1114
 fn t1() -> int {
   let v = [1, 2]
   let p = (4, "a")
@@ -12,7 +12,7 @@ fn t1() -> int {
   if w[0] == (1, "x1") { n += 1000 }
   n + p.1.len as int + q.1.len as int
 }
-// = 4376
+# = 4376
 fn t2() -> int {
   let p = (4, f"ab{1}")
   let x = if p.0 > 9 { p } else { (v2().len, "zz") }

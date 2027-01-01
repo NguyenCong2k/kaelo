@@ -1,15 +1,15 @@
-// Everything there is in Kaelo, in one program: a coffee shop.
-// python -B kaelo.py run docs/SYNTAX.klo
+# Everything there is in Kaelo, in one program: a coffee shop.
+# python -B kaelo.py run docs/SYNTAX.klo
 
 const TAX = 0.08
 
-// ---- who holds the data ----
-// name: str, items: [T]    only looks at it, no copy
-// mut items: [T]           may change it, and the call has to say mut too
-// return x, or x in a struct: moves if this is the last use, and is copied otherwise
-//                          (kaelo check --copies shows each copy)
+# ---- who holds the data ----
+# name: str, items: [T]    only looks at it, no copy
+# mut items: [T]           may change it, and the call has to say mut too
+# return x, or x in a struct: moves if this is the last use, and is copied otherwise
+#                          (kaelo check --copies shows each copy)
 
-// ---- types ----
+# ---- types ----
 enum Size { Small, Medium, Large }
 
 enum OrderError {
@@ -34,15 +34,15 @@ struct Shop {
   drinks: [Drink]
   sold: Map[str, int]
 
-  // It may not be there: Drink?
+  # It may not be there: Drink?
   fn find(name: str) -> Drink? {
     for d in self.drinks {
-      if d.name == name { return d }  // a copy: the shop keeps its own
+      if d.name == name { return d }  # a copy: the shop keeps its own
     }
     None
   }
 
-  // It may fail: int or OrderError. It changes the shop: mut fn
+  # It may fail: int or OrderError. It changes the shop: mut fn
   mut fn sell(name: str, count: int) -> int or OrderError
     require count > 0
   {
@@ -57,14 +57,14 @@ struct Shop {
   }
 }
 
-// Something that must be given back: drop runs by itself, exactly once, when the value is no longer needed
+# Something that must be given back: drop runs by itself, exactly once, when the value is no longer needed
 struct Table {
   number: int
 
   mut fn drop() { print(f"clear table {self.number}") }
 }
 
-// ---- one way or another ----
+# ---- one way or another ----
 fn rank(total: int) -> str {
   if total >= 100 {
     "a very good guest"
@@ -83,7 +83,7 @@ fn extra(size: Size) -> int {
   }
 }
 
-// ---- loops ----
+# ---- loops ----
 fn count_digits(n: int) -> int {
   var left = n
   var count = 1
@@ -98,7 +98,7 @@ fn add_tax(mut prices: [float]) {
   for mut p in prices { p *= 1.0 + TAX }
 }
 
-// ---- a function that calls itself: first the case where it stops ----
+# ---- a function that calls itself: first the case where it stops ----
 fn factorial(n: int) -> int
   require n >= 0
   ensure result >= 1
@@ -114,7 +114,7 @@ struct Folder {
   fn total() -> int { self.size + self.children.map(|c| c.total()).sum() }
 }
 
-// ---- for every type ----
+# ---- for every type ----
 fn largest[T: Ord](items: [T]) -> T? {
   var best = items.first()?
   for x in items {

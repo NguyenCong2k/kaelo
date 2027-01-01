@@ -1,4 +1,4 @@
-// The multi-core kernels of parallel.cpp and parallel.rs in Kaelo.
+# The multi-core kernels of parallel.cpp and parallel.rs in Kaelo.
 
 fn multiply(a: Slice[float], b: Slice[float], mut c: Slice[float], n: usize) {
   parallel for i in 0..n {

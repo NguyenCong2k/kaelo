@@ -34,7 +34,7 @@ from sema.facts.effects import calls, reached, what_runs, _ended, _touches, _use
 
 WORD, LINE = re.compile(r"[^\W\d]\w*"), re.compile("\n")
 BEFORE = re.compile(r"(?:@\w+(?:\([^()]*\))?\s*)*(?:\bpub\s*)?$")  # what belongs to the function that comes next
-COMMENT = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|//[^\n]*')
+COMMENT = re.compile(r'''"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|#[^\n]*''')
 
 
 class Acts(NamedTuple):
@@ -53,7 +53,7 @@ class Acts(NamedTuple):
 def _code(text: str) -> list:
     """The words of each line without the comments."""
     if 'f"' not in text:  # inside of such a text there may be other texts
-        text = COMMENT.sub(lambda m: "" if m[0].startswith("//") else m[0], text)
+        text = COMMENT.sub(lambda m: "" if m[0].startswith("#") else m[0], text)
     return [line.split() for line in text.split("\n") if line and not line.isspace()]
 
 

@@ -1,9 +1,9 @@
-// 150000 11249925000 150000
-// 600000 true
-// 50000 49999 0
-// 5 [0, 1, 2]
+# 150000 11249925000 150000
+# 600000 true
+# 50000 49999 0
+# 5 [0, 1, 2]
 
-// Lists and texts that grow far past a megabyte, side by side.
+# Lists and texts that grow far past a megabyte, side by side.
 struct Row { id: int, half: float }
 
 fn main() {

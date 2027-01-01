@@ -1,5 +1,5 @@
-// The cheapest way to reach a weight with items that may repeat: best-first search on many threads.
-// Exported with a handle, so that a program in C, Python or C# can keep a solver and ask it again.
+# The cheapest way to reach a weight with items that may repeat: best-first search on many threads.
+# Exported with a handle, so that a program in C, Python or C# can keep a solver and ask it again.
 
 struct Item { weight: int, cost: int }
 struct Node { weight: int, cost: int }
@@ -9,7 +9,7 @@ struct Solver {
   answers: Map[int, int]
   asked: int = 0
 
-  /// No answer can cost less than this for what is still missing.
+  # No answer can cost less than this for what is still missing.
   fn bound(missing: int) -> int {
     var least = 1.0e18
     for item in self.items { least = least.min(item.cost as float / item.weight) }

@@ -1,7 +1,7 @@
-// still 70
-// low 300 70
-// no zed
-// {"an": 70, "binh": 30}
+# still 70
+# low 300 70
+# no zed
+# {"an": 70, "binh": 30}
 
 enum BankError { NotFound(str), Low(float, float) }
 struct Bank {

@@ -11,10 +11,10 @@ fn m(a: int?, b: int) -> int {
     (None, 0..=5) => 7, (None, y) => y, _ => -1
   }
 }
-// = 97100040
+# = 97100040
 fn t0() -> int { m(1, 5) + 10 * m(4, 0) + 1000 * m(6, 6) + m(None, 3) * 1000000 + m(None, 9) * 10000000 + m(3, 4) }
 fn n(x: (int or str)?) -> int { match x { r => match r { n => n, fail e => size(e) }, None => 0 } }
-// = 530
+# = 530
 fn t1() -> int {
   let good = a_number(5)
   n(good) * 100 + n(a_text("abc")) * 10 + n(None)
@@ -22,15 +22,15 @@ fn t1() -> int {
 fn a_number(x: int) -> int or str { x }
 fn a_text(s: str) -> int or str { fail s }
 fn c(e: E) -> int { match e { A => 1, B(0) => 2, B(k) => k, C(k, t) => k + size(t), C(None, t) => size(t) } }
-// = 34521
+# = 34521
 fn t2() -> int { c(E.A) + c(E.B(0)) * 10 + c(E.B(5)) * 100 + c(E.C(2, "ab")) * 1000 + c(E.C(None, "abc")) * 10000 }
-// = 41
+# = 41
 fn t3() -> int {
   let a = V { x: 1.0, y: 2.0 }
   let s = a + a * 2.0 + V { x: 0.5, y: 0.5 }
   (s.x * 10.0 + s.y) as int
 }
-// = 604
+# = 604
 fn t4() -> int {
   let pairs = [("ab", 1), ("c", 2)]
   var s = 0
@@ -38,20 +38,20 @@ fn t4() -> int {
   for (i, x) in [5, 6].enumerate() { s += i * x * 100 }
   s
 }
-// = 173
+# = 173
 fn t5() -> int {
   var q = [1, 2, 3]
   let a = q.pop_front() ?? panic("none")
   q.push_front(7)
   a * 100 + q[0] * 10 + q.len
 }
-// = 1
+# = 1
 fn t6() -> int {
   var out = ""
   for c in "a1 B2" { if c.is_alpha() { out += c.upper() } else if c.is_digit() { out += f"{c:c}" } }
   if out == "A1B2" { 1 } else { 0 }
 }
-// = 6
+# = 6
 fn t7() -> int {
   let v = [1, None, 3]
   var s = 0
@@ -59,9 +59,9 @@ fn t7() -> int {
   s + size("  xy ".to_string().trim())
 }
 fn f(v: Slice[int]) -> int { v.sum() }
-// = 52
+# = 52
 fn t8() -> int { f([1, 2, 3][1..]) * 10 + size("hello".upper()[1..3]) }
-// = 326
+# = 326
 fn t9() -> int {
   let (a, b) = (3, 4)
   let k = a * b
@@ -69,9 +69,9 @@ fn t9() -> int {
   k + (math.PI * 100.0) as int
 }
 fn own(o: str?, d: str) -> str { match (o, d) { (s, "x") => s, (s, t) => s + t, (None, t) => t } }
-// = 241
+# = 241
 fn t10() -> int { size(own("ab", "x")) * 100 + size(own("ab", "yy")) * 10 + size(own(None, "z")) }
-// = 309042
+# = 309042
 fn t11() -> int {
   let ps = [("ab", [1, 2]), ("c", [3])]
   var s = 0

@@ -1,4 +1,4 @@
-// Bytes as text: hex and base64.
+# Bytes as text: hex and base64.
 
 pub fn list_to_hex(bytes: Slice[u8]) -> str {
   var out = ""
@@ -32,7 +32,7 @@ pub fn list_to_base64(bytes: Slice[u8]) -> str {
   }
   out
 }
-// None unless this is what `to_base64` gives for some bytes; '-' and '_', and no '=' at the end, are taken too.
+# None unless this is what `to_base64` gives for some bytes; '-' and '_', and no '=' at the end, are taken too.
 pub fn text_from_base64(text: str) -> [u8]? {
   var end = text.len
   if end % 4 == 0 { while end + 2 > text.len and end > 0 and text[end - 1] == '=' { end -= 1 } }

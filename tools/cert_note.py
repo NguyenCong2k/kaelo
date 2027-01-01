@@ -76,6 +76,8 @@ def certificate(checked, ns, out: Path, made: dict) -> dict:
     how = {name: value for name in says_how(checked.front.registry) if (value := getattr(ns, name, None)) not in (None, False, [])}
     how |= checked.front.registry.cert_how(ns, checked.context, made, checked.active)
     how |= {name: [place(x) for x in getattr(ns, name)] for name in FILES + FOLDERS if getattr(ns, name)}
+    if getattr(ns, "project_path", None):  # an explicit project manifest is part of how this build was made
+        how["project_path"] = place(ns.project_path)
     return {
         "format": 2, "file": out.name, "sha256": sha256(out.read_bytes()).hexdigest(),
         "uses": sorted(set().union(*(f["uses"] for f in functions))),

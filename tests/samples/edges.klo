@@ -26,35 +26,35 @@ fn chunks(mut a: Slice[int]) {
     for mut x in s { x += 1 }
   }
 }
-// = 2
+# = 2
 fn t_enum_guard() -> int {
   let o: int? = 5
   return match o { v if v > 10 => 1, w => 2, None => 3 }
 }
-// = 5
+# = 5
 fn t_guard_owned_payload() -> int {
   let o: str? = "hello"
   return match o { s if s.len > 9 => 1, s => s.len as int, None => 3 }
 }
-// = 3
+# = 3
 fn t_guard_on_wildcard() -> int {
   let o: int? = 5
   return match o { None => 1, _ if false => 2, _ => 3 }
 }
-// = 2
+# = 2
 fn t_count_if_and() -> int {
   var v: [int] = []
   for i in 0..5 { v.push(i) }
   return v.count(|x| x > 1 and x < 4) as int
 }
-// = 7
+# = 7
 fn t_defer_loop_two_exits() -> int {
   var n = 0
   defer { for i in 0..3 { n += i } }
   if n == 0 { return 7 }
   return 8
 }
-// = 1
+# = 1
 fn t_if_assign_owned_true() -> int {
   var a: [int] = []
   a.push(4)
@@ -64,7 +64,7 @@ fn t_if_assign_owned_true() -> int {
   if a.len == (2 as usize) { a = b }
   return a.len as int
 }
-// = 2
+# = 2
 fn t_if_assign_owned_false() -> int {
   var a: [int] = []
   a.push(4)
@@ -74,21 +74,21 @@ fn t_if_assign_owned_false() -> int {
   if a.len == (3 as usize) { a = b }
   return a.len as int
 }
-// = 3
+# = 3
 fn t_push_reads_self() -> int {
   var v: [int] = []
   v.push(1)
   v.push(v[0] + (v.len as int))
   return v[0] + v[1]
 }
-// = 4
+# = 4
 fn t_element_push_str() -> int {
   var v: [str] = []
   v.push("a")
   v[0].push_str("bcd")
   return v[0].len as int
 }
-// = 6
+# = 6
 fn t_loop_var_handles() -> int {
   var v: [str] = []
   v.push("ab")
@@ -106,7 +106,7 @@ fn t_loop_var_handles() -> int {
   }
   return n
 }
-// = 111
+# = 111
 fn t_arms_that_leave() -> int {
   var n = 0
   for i in 0..5 {
@@ -123,18 +123,18 @@ fn t_arms_that_leave() -> int {
   }
   return n
 }
-// = 7
+# = 7
 fn t_if_branch_returns() -> int {
   let o: int? = None
   let x = if o.is_some() { 1 } else { return 7 }
   return x
 }
-// = 3
+# = 3
 fn t_temporary_before_return() -> int {
   for i in 0..4 { let t = ([1], match i { 3 => return i, _ => i }) }
   return 0
 }
-// = 2
+# = 2
 fn t_closure_updates_capture() -> int {
   var v: [int] = []
   v.push(1)
@@ -143,25 +143,25 @@ fn t_closure_updates_capture() -> int {
   let k = v.count(|x| add1(mut w) > 0)
   return w.len as int
 }
-// = 1
+# = 1
 fn t_arm_calls_and_blocks() -> int {
   var v: [int] = []
   match 3 { 3 => { add1(mut v) }, _ => { v.clear() } }
   return v.len as int
 }
-// = -128
+# = -128
 fn t_min_literals() -> int {
   let a: i32 = -2147483648
   let b: int = -9223372036854775808
   if a < 0 and b < 0 { return ((-128 as i8)) as int }
   return 0
 }
-// = 1
+# = 1
 fn t_const_not() -> int {
   if CMAX == (18446744073709551615 as u64) and CMIN < 0 { return 1 }
   return 0
 }
-// = 31
+# = 31
 fn t_wide_floats() -> int {
   var r = 0
   let big: u128 = 340282366920938463463374607431768211455
@@ -173,17 +173,17 @@ fn t_wide_floats() -> int {
   if (1.5e30 as u128) as float == 1.5e30 { r += 16 }
   return r
 }
-// = 7
+# = 7
 fn t_f32_to_u128() -> int {
   let x = 7.0 as f32
   return (x as u128) as int
 }
-// = 2
+# = 2
 fn t_nested_tuple() -> int {
   let t = ((1, 2), 3)
   return t.0.1
 }
-// = 6
+# = 6
 fn t_slice_in_tuple() -> int {
   var v: [int] = []
   v.push(5)
@@ -191,7 +191,7 @@ fn t_slice_in_tuple() -> int {
   let (s, k) = t
   return s[0] + t.1
 }
-// = 9
+# = 9
 fn t_slice_from_match() -> int {
   var v: [int] = []
   v.push(9)
@@ -200,7 +200,7 @@ fn t_slice_from_match() -> int {
   let s = match v.len { 1 => v.as_slice(), _ => w.as_slice() }
   return s[0]
 }
-// = 8
+# = 8
 fn t_extend_capacity() -> int {
   var v: [int] = []
   for i in 0..4 { v.push(i) }
@@ -209,7 +209,7 @@ fn t_extend_capacity() -> int {
   v.extend_from_slice(w.as_slice())
   return v.capacity() as int
 }
-// = 15
+# = 15
 fn t_math_edges() -> int {
   var r = 0
   if ((-1.0).sqrt()).is_nan() { r += 1 }
@@ -218,11 +218,11 @@ fn t_math_edges() -> int {
   if 1.0 / (-0.5).ceil() < 0.0 { r += 8 }
   return r
 }
-// = 0
+# = 0
 fn t_clamp_nan() -> int { return (0.0 / 0.0).clamp(0.0, 1.0) as int }
-// = 1
+# = 1
 fn t_clamp_inverted() -> int { return 5.clamp(10, 1) }
-// = 3
+# = 3
 fn t_parse_grammar() -> int {
   var n = 0
   for i in 0..5 {
@@ -231,21 +231,21 @@ fn t_parse_grammar() -> int {
   }
   return n
 }
-// = 0
+# = 0
 fn t_finite_after_write() -> int {
   var v: [float] = []
   v.push(1.0)
   return below(mut v.as_mut_slice())
 }
-// = 4
+# = 4
 fn t_arena_f32() -> int {
   var a = Arena.new()
   let s = a.alloc[f32](4)
   return s.len as int
 }
-// = 1
+# = 1
 fn t_signed_zero_max() -> int { return smax() }
-// = 32
+# = 32
 fn t_parallel_chunks() -> int {
   var v: [int] = []
   for i in 0..32 { v.push(0) }

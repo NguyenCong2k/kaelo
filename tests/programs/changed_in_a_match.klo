@@ -1,13 +1,13 @@
-// hello_1234567890_1
-// abc_heap_text_long_1234567 changed_heap_text_long_1234567
-// heap_allocated_long_string_1234567890_more
-// old_heap_value_1234567 old_heap_value_1234567_new
-// 6
-// 4 9
-// zz zz
-// zzqr
-// 1 [3, 4]
-// [[1, 2, 3, 4]]
+# hello_1234567890_1
+# abc_heap_text_long_1234567 changed_heap_text_long_1234567
+# heap_allocated_long_string_1234567890_more
+# old_heap_value_1234567 old_heap_value_1234567_new
+# 6
+# 4 9
+# zz zz
+# zzqr
+# 1 [3, 4]
+# [[1, 2, 3, 4]]
 
 fn kill(mut o: str?) -> bool {
   o = None

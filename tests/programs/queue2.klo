@@ -1,7 +1,7 @@
-// a
-// b
-// c
-// None
+# a
+# b
+# c
+# None
 
 struct Queue[T] {
   inbox: [T], outbox: [T]

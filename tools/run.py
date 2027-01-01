@@ -5,7 +5,7 @@ import json
 import math
 import random
 import tempfile
-from core.layout import INT_TYPES
+from core.layout import INT_TYPES, float_fits
 from pathlib import Path
 
 from core import child
@@ -57,7 +57,7 @@ def arguments(checked, ns, vm):
     kinds = [tf.param_types.get(p.node_id, p.type) for p in tf.ast.params]
     try:
         given = json.loads(f"[{ns.args}]", parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
-    except ValueError:
+    except (ValueError, RecursionError):
         given = None
     if given is None or len(given) != len(kinds):
         refuse(f"'{ns.fn}' takes ({', '.join(f'{p.name}: {readable(k)}' for p, k in zip(tf.ast.params, kinds))})",
@@ -90,9 +90,20 @@ def value(x, kind, typed):
         return [value(y, elem, typed) for y in x]
     if kind in INT_TYPES and isinstance(x, int) and not isinstance(x, bool) and int_range(kind)[0] <= x <= int_range(kind)[1]:
         return x
-    if kind in ("f64", "f32") and number and math.isfinite(float(x)):
-        return float(x)
-    if kind == "bool" and isinstance(x, bool) or kind in ("Str", "String") and isinstance(x, str):
+    if kind in ("f64", "f32") and number:
+        try:
+            converted = float(x)
+        except OverflowError:
+            refuse(f"this number is too large for '{readable(kind)}'", code=ErrorCode.E204_TYPE_MISMATCH)
+        if math.isfinite(converted) and float_fits(converted, kind):
+            return converted
+    if kind == "bool" and isinstance(x, bool):
+        return x
+    if kind in ("Str", "String") and isinstance(x, str):
+        try:
+            x.encode("utf-8")
+        except UnicodeEncodeError:
+            refuse("this text is not valid UTF-8", code=ErrorCode.E204_TYPE_MISMATCH)
         return x
     if kind in typed.structs and isinstance(x, dict) and [n for n, _ in typed.structs[kind]] == list(x):
         return autotest.Struct(kind, tuple(value(x[n], t, typed) for n, t in typed.structs[kind]))

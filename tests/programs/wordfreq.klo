@@ -1,6 +1,6 @@
-// the      3
-// brown    1
-// dog      1
+# the      3
+# brown    1
+# dog      1
 
 fn main() {
   let text = "the quick brown fox jumps over the lazy dog the end"

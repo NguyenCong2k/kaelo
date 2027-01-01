@@ -1,23 +1,23 @@
-// false true
-// một
-// two
-//
-// ["b.txt", "tầng hai"] true false true
-// 'd1' cannot be removed: the folder is not empty
-// 'd1' cannot be read: it is a folder
-// 'd1/none' cannot be read: there is no such file or folder
-// 'd2/x' cannot be written: there is no such file or folder
-// 'd1/none' cannot be listed: there is no such file or folder
-// '' cannot be written: this is no name for it
-// 'd1/c.bin' cannot be read: it is no text in UTF-8
-// 'd1/c.bin' cannot be moved: something is there already
-// ["ba", "c"] [200, 65]
-// ["d1/b.txt", "d1/tầng hai/c"] fail 'd2' cannot be listed: there is no such file or folder
-// false
-// 3 ['a b', 'c"d\\', '\\\\" x\\\\', '', 'chữ'] err
-// 'no such program' cannot be run: there is no such file or folder
-// 300000
-// a���
+# false true
+# một
+# two
+#
+# ["b.txt", "tầng hai"] true false true
+# 'd1' cannot be removed: the folder is not empty
+# 'd1' cannot be read: it is a folder
+# 'd1/none' cannot be read: there is no such file or folder
+# 'd2/x' cannot be written: there is no such file or folder
+# 'd1/none' cannot be listed: there is no such file or folder
+# '' cannot be written: this is no name for it
+# 'd1/c.bin' cannot be read: it is no text in UTF-8
+# 'd1/c.bin' cannot be moved: something is there already
+# ["ba", "c"] [200, 65]
+# ["d1/b.txt", "d1/tầng hai/c"] fail 'd2' cannot be listed: there is no such file or folder
+# false
+# 3 ['a b', 'c"d\\', '\\\\" x\\\\', '', 'chữ'] err
+# 'no such program' cannot be run: there is no such file or folder
+# 300000
+# a���
 fn all_files(folder: str) -> [str] or str uses fs {
   var out: [str] = []
   for name in fs.list(folder)? {

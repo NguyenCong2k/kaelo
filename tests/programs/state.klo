@@ -1,8 +1,8 @@
-// 0: Running(1)
-// 1: Running(2)
-// 2: Running(3)
-// 3: Done("after 3")
-// 4: Done("after 3")
+# 0: Running(1)
+# 1: Running(2)
+# 2: Running(3)
+# 3: Done("after 3")
+# 4: Done("after 3")
 
 enum State { Idle, Running(int), Done(str) }
 fn step (s: State) -> State {

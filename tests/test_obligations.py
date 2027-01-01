@@ -101,7 +101,7 @@ class Obligations(unittest.TestCase):
         self.assertEqual(len({c["obligation_group"] for c in calls}), 1)
         self.assertTrue(all(c["obligation_slot"] for c in calls))
         # Same program with extra blank lines, comments and different formatting: same identities.
-        moved = src.replace("  let a = need(1)", "\n  // shifted line\n  let a = need(1)").replace("need(2)", "need( 2 )")
+        moved = src.replace("  let a = need(1)", "\n  # shifted line\n  let a = need(1)").replace("need(2)", "need( 2 )")
         path2 = self.write("moved.klo", moved)
         rc, data2 = self.check(path2)
         work2 = next(f for f in data2["functions"] if f["name"] == "work")
@@ -152,7 +152,7 @@ class Obligations(unittest.TestCase):
         self.assertIn("lost proof", json.dumps(data))
         self.assertEqual(path.read_bytes(), before)
         # A legitimate change of an argument that stays proven must be accepted, even with whitespace/line moves.
-        good = "fn work(n: int) -> int {\n\n  let x = need( 1 )\n  // comment\n  x + need(3)\n}\n"
+        good = "fn work(n: int) -> int {\n\n  let x = need( 1 )\n  # comment\n  x + need(3)\n}\n"
         rc, data = self.replace(path, "work", good, "--strict")
         self.assertEqual(rc, 0, data)
         self.assertIn("need(3)", path.read_text(encoding="utf-8"))

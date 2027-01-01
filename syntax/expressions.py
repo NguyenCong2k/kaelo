@@ -261,9 +261,17 @@ class ExpressionParser:
 
     def number(self, tok):
         raw = tok.text.replace("_", "").lower()
-        if raw.startswith(("0x", "0b")):
-            return int(raw, 0)
-        return float(raw) if "." in raw or "e" in raw else int(raw)
+        try:
+            if raw.startswith(("0x", "0b")):
+                return int(raw, 0)
+            if "." in raw or "e" in raw:
+                value = float(raw)
+                if not math.isfinite(value):
+                    self.fail(f"literal out of range for float", tok, code=ErrorCode.E103_INVALID_LITERAL)
+                return value
+            return int(raw)
+        except ValueError:
+            self.fail(f"'{tok.text}' is not a valid number", tok, code=ErrorCode.E103_INVALID_LITERAL)
 
     def truth(self, tok):
         self.i += 1

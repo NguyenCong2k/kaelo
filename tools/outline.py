@@ -64,7 +64,7 @@ def format_outline_human(payload: dict) -> str:
             lines.append(indent + f["signature"])
             lines.extend(f"{indent}  {word} {clause}" for word in ("require", "ensure") for clause in f[word])
     for m in payload["modules"]:
-        lines.append(f"// {m['file']}")
+        lines.append(f"# {m['file']}")
         lines += [f"import \"{i['path']}\"" + f" as {i['name']}" * (i["name"] != Path(i["path"]).stem) for i in m["imports"]]
         lines += ["pub " * c["pub"] + f"const {c['name']} = {c['value']}" for c in m["constants"]]
         for s in m["structs"]:

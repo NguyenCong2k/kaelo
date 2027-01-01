@@ -1,42 +1,42 @@
-// 4
-// 9
-// bbb aa
-// close bbb
-// close r3
-// close r2
-// close pos
-// body
-// defer 8
-// close deferred
-// close i0
-// close i1
-// close i2
-// close i3
-// -7
-// 2
-// has 3
-// close n2
-// close n1
-// ["n1", "n2"]
-// close eq
-// close eq
-// true
-// got 3
-// end
-// close res
-// close opt
-// close w
-// close q
-// close neg
-// close aa
-// close r1
-// sq 3
-// sq 2
-// node 1
-// node 2
-// node 3
-// guard s ["a", "b"]
-// guard 5 [1, 2]
+# 4
+# 9
+# bbb aa
+# close bbb
+# close r3
+# close r2
+# close pos
+# body
+# defer 8
+# close deferred
+# close i0
+# close i1
+# close i2
+# close i3
+# -7
+# 2
+# has 3
+# close n2
+# close n1
+# ["n1", "n2"]
+# close eq
+# close eq
+# true
+# got 3
+# end
+# close res
+# close opt
+# close w
+# close q
+# close neg
+# close aa
+# close r1
+# sq 3
+# sq 2
+# node 1
+# node 2
+# node 3
+# guard s ["a", "b"]
+# guard 5 [1, 2]
 struct File {
   name: str, fd: int
   mut fn drop() { print("close", self.name) }

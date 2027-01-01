@@ -11,6 +11,21 @@ INT_TYPES = {"u8", "i32", "i64", "u64", "usize"}
 FLOAT_TYPES = {"f32", "f64"}
 SIGNED_INTS = {"i32", "i64"}
 NUM_TYPES = INT_TYPES | FLOAT_TYPES
+FLOAT_MAX = {"f32": 3.4028234663852886e+38, "f64": 1.7976931348623157e+308}
+
+
+def float_fits(value: float, typ: str) -> bool:
+    """Whether a finite float value fits in `typ` after IEEE rounding without becoming infinity."""
+    import math
+    import struct
+    if not math.isfinite(value):
+        return False
+    if typ == "f32":
+        try:
+            struct.pack("<f", value)
+        except OverflowError:
+            return False
+    return True
 
 PRIM_SIZES: dict[str, int] = {
     "u8": 1, "bool": 1, "i32": 4, "f32": 4, "f64": 8, "i64": 8, "u64": 8, "usize": 8,

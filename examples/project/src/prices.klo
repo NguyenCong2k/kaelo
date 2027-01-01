@@ -8,7 +8,7 @@ pub fn total[T: Priced](items: Slice[T], count: int) -> int {
   sum
 }
 
-/// Both ends of a list, if it is not empty.
+# Both ends of a list, if it is not empty.
 pub fn ends[T](list: Slice[T]) -> Pair[T]? {
   Pair { low: list.first()?, high: list.last()? }
 }

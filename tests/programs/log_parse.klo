@@ -1,4 +1,4 @@
-// 2 ["disk full", "net down"]
+# 2 ["disk full", "net down"]
 
 fn main() {
   let log = """

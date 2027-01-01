@@ -280,18 +280,18 @@ fn grow(mut v: [int]) -> int { for i in 0..100 { v.push(7) }
 #bit_ops_all_widths fine
         @export_c pub fn t0() -> int {
             let a8: u8 = (0 as u8)
-            let b8: u8 = (12 as u8)       // 0000_1100 -> pop=2, ctz=2, clz=4
-            let s8: i8 = (-1 as i8)       // 1111_1111 -> pop=8, ctz=0, clz=0
+            let b8: u8 = (12 as u8)       # 0000_1100 -> pop=2, ctz=2, clz=4
+            let s8: i8 = (-1 as i8)       # 1111_1111 -> pop=8, ctz=0, clz=0
             let a16: u16 = (0 as u16)
-            let b16: u16 = (24 as u16)    // 0000_0000_0001_1000 -> pop=2, ctz=3, clz=11
+            let b16: u16 = (24 as u16)    # 0000_0000_0001_1000 -> pop=2, ctz=3, clz=11
             let a32: u32 = (0 as u32)
-            let b32: u32 = (1 as u32) << 31 // pop=1, ctz=31, clz=0
+            let b32: u32 = (1 as u32) << 31 # pop=1, ctz=31, clz=0
             let a64: u64 = (0 as u64)
-            let b64: u64 = (1 as u64) << 60 // pop=1, ctz=60, clz=3
+            let b64: u64 = (1 as u64) << 60 # pop=1, ctz=60, clz=3
             let z128: u128 = (0 as u128)
-            let lo128: u128 = (6 as u128)   // pop=2, ctz=1, clz=125
-            let hi128: u128 = (1 as u128) << 64 // pop=1, ctz=64, clz=63
-            let neg128: i128 = (-1 as i128) // pop=128, ctz=0, clz=0
+            let lo128: u128 = (6 as u128)   # pop=2, ctz=1, clz=125
+            let hi128: u128 = (1 as u128) << 64 # pop=1, ctz=64, clz=63
+            let neg128: i128 = (-1 as i128) # pop=128, ctz=0, clz=0
             let s16: i16 = (-2 as i16)
             let s32: i32 = (-2 as i32)
             let s64: int = -2
@@ -382,7 +382,7 @@ fn t0() -> int {
         }
         None => { sum = -1 }
     }
-    // Second get must also succeed without use-after-free / double-free
+    # Second get must also succeed without use-after-free / double-free
     let g2 = m.get("nums")
     match g2 {
         b => {
@@ -523,29 +523,29 @@ fn try_opt_add(a: Slice[int], b: Slice[int]) -> int? {
 
 fn t0() -> int {
     var score: int = 0
-    // Vec: resize, swap, reverse, extend_from_slice, clone
+    # Vec: resize, swap, reverse, extend_from_slice, clone
     var v: [int] = []
     v.push(1)
     v.push(2)
     v.push(3)
-    v.reverse()          // [3, 2, 1]
-    v.swap(0, 2)         // [1, 2, 3]
-    v.resize(5, 9)       // [1, 2, 3, 9, 9]
+    v.reverse()          # [3, 2, 1]
+    v.swap(0, 2)         # [1, 2, 3]
+    v.resize(5, 9)       # [1, 2, 3, 9, 9]
     var v2 = v.clone()
-    v2.resize(2, 0)      // [1, 2]
+    v2.resize(2, 0)      # [1, 2]
     let s2 = v2.as_slice()
-    v.extend_from_slice(s2) // [1, 2, 3, 9, 9, 1, 2] -> len 7
+    v.extend_from_slice(s2) # [1, 2, 3, 9, 9, 1, 2] -> len 7
     score += v.len as int
-    score += v[3] + v[6] // 7 + 9 + 2 = 18
+    score += v[3] + v[6] # 7 + 9 + 2 = 18
 
-    // Slice: is_empty, first, last, swap, fill, copy_from_slice
+    # Slice: is_empty, first, last, swap, fill, copy_from_slice
     var buf: [int] = []
     buf.resize(4, 0)
     var sl = buf.as_mut_slice()
     sl.fill(5)
     sl[0] = 10
     sl[3] = 20
-    sl.swap(0, 3)        // [20, 5, 5, 10]
+    sl.swap(0, 3)        # [20, 5, 5, 10]
     var dst_v: [int] = []
     dst_v.resize(4, 0)
     var dsl = dst_v.as_mut_slice()
@@ -553,60 +553,60 @@ fn t0() -> int {
     if not dsl.is_empty() {
         let opt = try_opt_add(dsl, dsl)
         if opt.is_some() {
-            score += opt ?? 0 // 20 + 10 = 30 -> score = 48
+            score += opt ?? 0 # 20 + 10 = 30 -> score = 48
         }
     }
     var empty_v: [int] = []
     let esl = empty_v.as_slice()
     let none_opt = try_opt_add(esl, dsl)
     if none_opt.is_none() {
-        score += none_opt ?? 2 // +2 -> 50
+        score += none_opt ?? 2 # +2 -> 50
     }
 
-    // String/Str: is_empty, clone, push_byte, as_bytes, contains, starts_with, ends_with, find, parse_i64, parse_f64, from_i64
+    # String/Str: is_empty, clone, push_byte, as_bytes, contains, starts_with, ends_with, find, parse_i64, parse_f64, from_i64
     var st = ""
-    if st.is_empty() { score += 1 } // 51
+    if st.is_empty() { score += 1 } # 51
     st.push_str("kaelo")
-    st.push_byte(45) // '-'
+    st.push_byte(45) # '-'
     st.push_str("v08")
     let stc = st.clone()
     let bytes = stc.as_bytes()
-    score += bytes.len as int // +9 -> 60
+    score += bytes.len as int # +9 -> 60
     if stc.contains("elo-") and stc.starts_with("kae") and stc.ends_with("v08") {
-        score += 5 // case 65
+        score += 5 # case 65
     }
     let fidx = stc.find("v08")
-    score += (fidx ?? 99) as int // +6 -> 71
+    score += (fidx ?? 99) as int # +6 -> 71
     let pi = "-1234".to_int()
     if pi.is_some() {
-        score += (pi ?? 0).abs() // +1234 -> 1305
+        score += (pi ?? 0).abs() # +1234 -> 1305
     }
     let pf = "2.5".to_float()
     if pf.is_some() {
-        score += (pf ?? 0.0).round() as int // +3 -> 1308
+        score += (pf ?? 0.0).round() as int # +3 -> 1308
     }
     let back = f"{-42}"
     if back.starts_with("-42") {
-        score += 2 // case 1310
+        score += 2 # case 1310
     }
 
-    // HashMap: is_empty, clear, keys
+    # HashMap: is_empty, clear, keys
     var hm: Map[int, int] = {}
-    if hm.is_empty() { score += 1 } // 1311
+    if hm.is_empty() { score += 1 } # 1311
     hm.insert(10, 100)
     hm.insert(20, 200)
     let ks = hm.keys()
-    score += ks.len as int // +2 -> 1313
+    score += ks.len as int # +2 -> 1313
     hm.clear()
-    if hm.is_empty() { score += 1 } // 1314
+    if hm.is_empty() { score += 1 } # 1314
 
-    // Math: int + f32 + f64
-    score += 50.clamp(0, 10) as int // +10 -> 1324
-    score += (-6).abs() as int          // +6 -> 1330
-    score += 4.min(9)               // +4 -> 1334
-    score += 4.max(9)               // +9 -> 1343
+    # Math: int + f32 + f64
+    score += 50.clamp(0, 10) as int # +10 -> 1324
+    score += (-6).abs() as int          # +6 -> 1330
+    score += 4.min(9)               # +4 -> 1334
+    score += 4.max(9)               # +9 -> 1343
     if not 1.0.is_nan() and not 1.0.is_inf() and not (1.0 as f32).is_nan() and not (1.0 as f32).is_inf() {
-        score += 7 // case 1350
+        score += 7 # case 1350
     }
     return score
 }

@@ -1,5 +1,5 @@
-// 23
-// line 1: bad number
+# 23
+# line 1: bad number
 
 fn parse(text: str) -> Map[str, int] or str {
   var out: Map[str, int] = {}

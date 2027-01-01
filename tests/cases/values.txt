@@ -2731,3 +2731,12 @@ fn keep(o: [int], v: Slice[int]) -> [int] { var k = o
 fn t0() -> int { let b = [1, 2]
  let k = keep(b, b)
  k[2] + b[1] + k.len + 4 }
+#wrapping_if_literal_operands = 6
+fn t0() -> u8 {
+  let a: u8 = 5
+  (if a < 2 { 0 } else { 1 }) +% a
+}
+#wrapping_two_literal_ifs = 2
+fn t0() -> u8 {
+  (if true { 1 } else { 2 }) +% (if false { 3 } else { 1 })
+}

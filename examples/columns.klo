@@ -1,4 +1,4 @@
-// The same loop over a list of structs, and over a struct of lists: the second one reads only what it needs.
+# The same loop over a list of structs, and over a struct of lists: the second one reads only what it needs.
 @repr_c struct Row { w: float, h: float, weight: float, volume: float, cost: float, tag: i32 }
 
 struct Columns {

@@ -1,15 +1,15 @@
-// 3
-// end 1 g
-// end 0 last
-// end 2 x
-// end 1 next 1
-// end 0 last
-// done
-// end 0 h
-// end 3 first {1}
-// end 2 next 2
-// end 1 next 1
-// end 0 last
+# 3
+# end 1 g
+# end 0 last
+# end 2 x
+# end 1 next 1
+# end 0 last
+# done
+# end 0 h
+# end 3 first {1}
+# end 2 next 2
+# end 1 next 1
+# end 0 last
 struct F {
   n: int
   name: str

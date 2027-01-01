@@ -1,4 +1,4 @@
-// 100
+# 100
 
 struct Node {
   key: int

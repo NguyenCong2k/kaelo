@@ -4,10 +4,10 @@
   "repository": {
     "code": {
       "patterns": [
-        { "name": "comment.line.double-slash.kaelo", "match": "//.*$" },
+        { "name": "comment.line.number-sign.kaelo", "match": "#.*$" },
         { "include": "#text" },
         { "name": "constant.character.kaelo", "match": "'(?:\\\\.|[^'\\\\\\n])'" },
-        { "name": "constant.numeric.kaelo", "match": "\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d[\\d_]*(?:\\.(?!\\.)\\d[\\d_]*)?(?:[eE][+-]?\\d[\\d_]*)?)" },
+        { "name": "constant.numeric.kaelo", "match": "\\b(?:0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*|0[bB][01](?:_?[01])*|\\d(?:_?\\d)*(?:\\.(?!\\.)\\d(?:_?\\d)*)?(?:[eE][+-]?\\d(?:_?\\d)*)?)" },
         { "name": "invalid.deprecated.unwritten.kaelo", "match": "\\?\\?\\?" },
         { "match": "\\b(fn)\\s+(\\w+)", "captures": { "1": { "name": "storage.type.function.kaelo" }, "2": { "name": "entity.name.function.kaelo" } } },
         { "match": "\\b(struct|enum|interface)\\s+(\\w+)", "captures": { "1": { "name": "storage.type.kaelo" }, "2": { "name": "entity.name.type.kaelo" } } },

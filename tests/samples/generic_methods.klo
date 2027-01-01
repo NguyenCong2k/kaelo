@@ -14,7 +14,7 @@ fn make_list[T](n: usize, x: T) -> [T] {
 }
 fn apply[T, U](x: T, f: fn(T) -> U) -> U { f(x) }
 fn size[T](v: [T]) -> usize { v.len }
-// = 193
+# = 193
 fn t0() -> int {
   let k: i32 = 7
   let big = bigger(k, 3)
@@ -28,7 +28,7 @@ fn t0() -> int {
   let i = find_at([4, 5, 6], 6) ?? 9
   big as int + s.len as int + (f * 2.0) as int + n as int * 10 + q + i as int + if g { 100 } else { 0 }
 }
-// = 8
+# = 8
 fn t1() -> int {
   let p = swap(Pair { a: 3, b: "hello" })
   p.b + p.a.len as int

@@ -24,7 +24,7 @@ cat: 2
 dog: 1
 ```
 
-No `;`, and no parentheses around a condition. A comment begins with `//`.
+No `;`, and no parentheses around a condition. A comment begins with `#`.
 
 ## Variables and types
 
@@ -32,8 +32,8 @@ No `;`, and no parentheses around a condition. A comment begins with `//`.
 const TAX = 0.08
 
 fn main() {
-  let name = "Ann"  // cannot change
-  var total = 0     // can change
+  let name = "Ann"  # cannot change
+  var total = 0     # can change
   total += 5
   let price: float = 12
   let id: u8 = 200
@@ -105,8 +105,8 @@ Within a line, what stands on the left is read first: `n == add(mut n)` compares
 
 ```kaelo
 fn main() {
-  for i in 0..3 { write(f"{i} ") }   // 0 1 2
-  for i in 1..=3 { write(f"{i} ") }  // 1 2 3
+  for i in 0..3 { write(f"{i} ") }   # 0 1 2
+  for i in 1..=3 { write(f"{i} ") }  # 1 2 3
   for i in (0..10).step_by(4) { write(f"{i} ") }
   print("")
   for i, name in ["Ann", "Ben"] { print(i, name) }
@@ -163,14 +163,14 @@ fn main() {
   v.sort()
   print(v, v.len, v[0], v[1..3])
   print(v.sum(), v.max() ?? 0, v.contains(9), v.index_of(5) ?? 99)
-  let big = v.filter(|x| x > 1).map(|x| x * 10)  // one loop, without a list in between
+  let big = v.filter(|x| x > 1).map(|x| x * 10)  # one loop, without a list in between
   print(big)
 
   var people = [("Ann", 30), ("Ben", 25)]
   people.sort_by_key(|p| p.1)
   print(people[0].0)
 
-  var grid = [[0; 3]; 2]  // 2 rows, 3 columns
+  var grid = [[0; 3]; 2]  # 2 rows, 3 columns
   grid[1][2] = 7
   print(grid)
 }
@@ -243,7 +243,7 @@ fn main() {
   print(age.keys(), age.len)
 
   var groups: Map[str, [str]] = {}
-  groups["a"].push("apple")  // what is not there yet is made
+  groups["a"].push("apple")  # what is not there yet is made
   print(groups)
 
   var seen: Set[int] = {}
@@ -304,7 +304,7 @@ struct Account {
 fn main() {
   var a = Account { owner: "Ann" }
   a.add(50)
-  var b = a  // one of its own: changing b leaves a alone
+  var b = a  # one of its own: changing b leaves a alone
   b.owner = "Ben"
   print(a.text(), "|", b.text(), "|", a.note ?? "no note")
 }
@@ -330,7 +330,7 @@ fn open(name: str) -> Door { Door { name } }
 
 fn check(n: int) -> int or str {
   let d = open("front door")
-  if n < 0 { fail "negative" }  // leaving early closes it too
+  if n < 0 { fail "negative" }  # leaving early closes it too
   n * 2
 }
 

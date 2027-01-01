@@ -1,4 +1,4 @@
-// 3
+# 3
 
 fn lev(a: str, b: str) -> int {
   var prev = (0..b.len + 1).to_list()

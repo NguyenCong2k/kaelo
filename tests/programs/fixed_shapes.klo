@@ -1,27 +1,27 @@
-// Names { all: ["one", "new", "three"], n: 4 } Names { all: ["one", "two", "three"], n: 3 } three
-// ["one!", "new", "three"] 3 false
-// ["x", "xyz", "x", "x"] x-xyz-x-x
-// x
-// xyz
-// x
-// x
-// ["x.", "xyz.", "x.", "x."]
-// [Point { x: 2, y: 2 }, Point { x: 2, y: 9 }, Point { x: 2, y: 2 }] Point { x: 2, y: 9 }
-// 4 12 0
-// ["a", "b"]
-// none
-// ["a", "b"]
-// [[1, 7], [3, 4]] 2
-// 8
-// 7
-// [1, 2, 30] [4, 4, 4] {"a": [1, 2, 30], "b": [4, 4, 4]}
-// ([1, 2], [Point { x: 100, y: 2 }, Point { x: 2, y: 9 }, Point { x: 2, y: 2 }])
-// [5, 6] t
-// [[3, 4], [1, 7]]
-// hello
-// 2 xyz.
-// true 1
-// [4, 3, 5] ["one!", "three"]
+# Names { all: ["one", "new", "three"], n: 4 } Names { all: ["one", "two", "three"], n: 3 } three
+# ["one!", "new", "three"] 3 false
+# ["x", "xyz", "x", "x"] x-xyz-x-x
+# x
+# xyz
+# x
+# x
+# ["x.", "xyz.", "x.", "x."]
+# [Point { x: 2, y: 2 }, Point { x: 2, y: 9 }, Point { x: 2, y: 2 }] Point { x: 2, y: 9 }
+# 4 12 0
+# ["a", "b"]
+# none
+# ["a", "b"]
+# [[1, 7], [3, 4]] 2
+# 8
+# 7
+# [1, 2, 30] [4, 4, 4] {"a": [1, 2, 30], "b": [4, 4, 4]}
+# ([1, 2], [Point { x: 100, y: 2 }, Point { x: 2, y: 9 }, Point { x: 2, y: 2 }])
+# [5, 6] t
+# [[3, 4], [1, 7]]
+# hello
+# 2 xyz.
+# true 1
+# [4, 3, 5] ["one!", "three"]
 struct Point { x: int, y: int }
 struct Names { all: [str; 3], n: int }
 enum Shape { Dot, Poly([Point; 3]), Named(str, [int; 2]) }

@@ -1,5 +1,5 @@
-// 1
-// None 3 ["a", "c"]
+# 1
+# None 3 ["a", "c"]
 
 struct Cache {
   cap: usize, data: Map[str, int], order: [str]

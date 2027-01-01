@@ -1,5 +1,5 @@
-// Rex barks; Tom makes a sound
-// Animal of 2: ["Rex", "Tom"]
+# Rex barks; Tom makes a sound
+# Animal of 2: ["Rex", "Tom"]
 
 interface Animal {
   fn name() -> str

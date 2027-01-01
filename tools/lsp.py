@@ -47,6 +47,7 @@ def path_of(uri: str) -> Path:
 class Text:
     """An open file. An editor counts letters in halves of UTF-16, and lines and letters from 0."""
     def __init__(self, uri, text):
+        text = text.removeprefix("\ufeff")  # the compiler reads no BOM either
         self.uri, self.path, self.text = uri, path_of(uri), text
         self.lines = text.split("\n")
 

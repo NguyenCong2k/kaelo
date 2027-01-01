@@ -16,9 +16,9 @@ struct Node {
 struct L[T] { v: T, next: L[T]? }
 fn add(a: int, b: int) -> int { a + b }
 fn mul(a: int, b: int) -> int { a * b }
-// = -3
+# = -3
 fn t1() -> int { eval(Add(Num(2), Neg(Many([Num(3), Add(Num(1), Num(1))])))) }
-// = 121021
+# = 121021
 fn t2() -> int {
   var t = Node { key: 5, left: None, right: None }
   for k in [3, 8, 1, 4] { t.insert(k) }
@@ -26,20 +26,20 @@ fn t2() -> int {
   t.insert(100)
   t.total() * 1000 + u.total()
 }
-// = 2
+# = 2
 fn t3() -> int {
   let l = L { v: 1, next: L { v: 2 } }
   (l.next ?? panic("none")).v
 }
-// = 520
+# = 520
 fn t4() -> int {
   let ops = {"+": add, "*": mul}
   let f = ops["*"]
   ops["+"](2, 3) * 100 + f(4, 5)
 }
-// = 13
+# = 13
 fn t5() -> int { (1..=4).sum() + (0..3).to_list().len as int }
-// = 34
+# = 34
 fn t6() -> int {
   let k = 3
   let s = match k { 1 => "a", 2 => "bb", _ => f"{k}{k}{k}" }

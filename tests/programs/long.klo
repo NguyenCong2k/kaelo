@@ -1,9 +1,9 @@
-// one
-//   two "quoted"
-// three	x
-// Dear An,
-//   sum =    3
-// plain 3
+# one
+#   two "quoted"
+# three	x
+# Dear An,
+#   sum =    3
+# plain 3
 
 fn main() {
   let who = "An"

@@ -6,7 +6,7 @@ name calls that once, as late as every use allows. The constant of another modul
 """
 import operator
 from core.constants import constant_type, shared_type
-from core.layout import FLOAT_TYPES, INT_TYPES, NUM_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES, NUM_TYPES, float_fits
 from core.tree import (
     AssignStmt, Binary, BoolOp, Call, Cast, Compare, EnumInit, ExprStmt, Function, IfExpr, IfStmt, LetStmt, Lit, Match, Quantifier, ReturnStmt, StructLit,
     TupleLit, Unary, Var, children, mentions, walk, replace,
@@ -172,7 +172,11 @@ class Constants:
             return v
         if t in INT_TYPES and type(v) is int and int_range(t)[0] <= v <= int_range(t)[1]:
             return v
-        if (_points(t) and type(v) is int or t in FLOAT_TYPES and type(v) is float or t == "Str" and type(v) is str
+        if t in FLOAT_TYPES and type(v) is float:
+            if not float_fits(v, t):
+                raise self._bad(f"this value does not fit in {t}", e)
+            return v
+        if (_points(t) and type(v) is int or t == "Str" and type(v) is str
                 or t == "bool" and type(v) is bool):
             return v
         raise self._bad(f"this is no value of type {t}" if t else "the two sides have different types", e)

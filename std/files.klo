@@ -1,4 +1,4 @@
-// Files, folders and other programs: what runtime/system.c does, with words for what goes wrong.
+# Files, folders and other programs: what runtime/system.c does, with words for what goes wrong.
 
 fn file_result[T](done: (T or i32), path: str, what: str) -> T or str {
   match done {
@@ -6,7 +6,7 @@ fn file_result[T](done: (T or i32), path: str, what: str) -> T or str {
     x => x
   }
 }
-// The numbers that runtime/system.c gives.
+# The numbers that runtime/system.c gives.
 fn why_not(code: i32) -> str {
   match code {
     1 => "there is no such file or folder"
@@ -22,28 +22,28 @@ fn why_not(code: i32) -> str {
     _ => "the system refuses"
   }
 }
-// In the same order on every system.
+# In the same order on every system.
 fn list_result(done: ([str] or i32), path: str, what: str) -> [str] or str {
   var names = file_result(done, path, what)?
   names.sort()
   names
 }
 
-// What a program has said, and the number it ended with: 0 means that all went well.
+# What a program has said, and the number it ended with: 0 means that all went well.
 pub struct Output { code: int, text: str, errors: str }
 fn run_result(done: ((i32, str, str) or i32), program: str, what: str) -> Output or str {
   let (code, text, errors) = file_result(done, program, what)?
   Output { code: code as int, text, errors }
 }
-// ---- the names of files ----
+# ---- the names of files ----
 fn is_slash(c: u8) -> bool { c == '/' or c == '\\' }
-// A path without the slashes at its end.
+# A path without the slashes at its end.
 fn without_end(path: str) -> str {
   var end = path.len
   while end > 0 and is_slash(path[end - 1]) { end -= 1 }
   path[..end].to_string()
 }
-// Where the last name in a path begins.
+# Where the last name in a path begins.
 fn name_at(path: str) -> usize {
   var at = path.len
   while at > 0 and not is_slash(path[at - 1]) and path[at - 1] != ':' { at -= 1 }
@@ -63,22 +63,22 @@ fn path_stem(path: str) -> str {
   let dot = name.find_last(".") ?? 0
   if dot == 0 { name } else { name[..dot].to_string() }
 }
-// What follows the last point of the name, or "".
+# What follows the last point of the name, or "".
 fn path_extension(path: str) -> str {
   let name = path_name(path)
   let dot = name.find_last(".") ?? 0
   if dot == 0 { "" } else { name[dot + 1..].to_string() }
 }
-// The folder that something is in: "" for a name alone.
+# The folder that something is in: "" for a name alone.
 fn path_parent(path: str) -> str {
   let whole = without_end(path)
   let above = whole[..name_at(whole)].to_string()
   let short = without_end(above)
-  // The first slash of "/a" and of "C:/a" belongs to the folder.
+  # The first slash of "/a" and of "C:/a" belongs to the folder.
   if short.is_empty() or short.ends_with(":") { above } else { short }
 }
 
-// Every file in a folder and in the folders below it. What only leads to another folder is not followed: it may lead back.
+# Every file in a folder and in the folders below it. What only leads to another folder is not followed: it may lead back.
 fn walked(folder: str) -> [str] or str {
   var found: [str] = []
   walk_into(mut found, folder)?
@@ -93,7 +93,7 @@ fn walk_into(mut found: [str], folder: str) or str {
 }
 fn modified_result(done: (int or i32), path: str, what: str) -> DateTime or str { date_time_of(file_result(done, path, what)?) }
 
-// `name`, which may come from anyone, as a path that stays inside `folder`: no "..", no drive, no device such as CON.
+# `name`, which may come from anyone, as a path that stays inside `folder`: no "..", no drive, no device such as CON.
 fn path_inside(folder: str, name: str) -> str or str {
   let bad = f"'{name}' does not stay inside '{folder}'"
   if name.len == 0 or name.contains(":") or name.contains("\0") { fail bad }

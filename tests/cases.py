@@ -8,7 +8,7 @@ tests/cases/*.txt, by topic:
     #name fine             it is accepted and can be built; nothing is run
     #name refused E204     the compiler says no, with this code
 
-tests/samples/*.klo: `// = 42` above a function is what the function gives, checked in the same way.
+tests/samples/*.klo: `# = 42` above a function is what the function gives, checked in the same way.
 tests/programs/*.klo: whole programs; the comment lines at the top are what they print.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ REGISTRY = build_default_registry()
 ATTRIBUTE_POLICY = REGISTRY.attribute_policy()
 FOLDER = Path(__file__).parent / "cases"
 HEAD = re.compile(r"(?ms)^#(\S+) (=|refused|stops|fine) ?([^\n]*)\n(.*?)(?=^#\S+ (?:=|refused|stops|fine)|\Z)")
-VALUE = re.compile(r"(?m)^// = (-?\d+)\n(?:pub )?fn (\w+)\(\)")
+VALUE = re.compile(r"(?m)^# = (-?\d+)\n(?:pub )?fn (\w+)\(\)")
 BUILDS = {"debug": "-O0", "release": "-O3"}
 CALL = """import ctypes, sys
 run = getattr(ctypes.CDLL(sys.argv[1]), sys.argv[2])
@@ -219,7 +219,7 @@ def kaelo(*args, **options):
 
 def run_program(file: Path, *flags) -> list[str]:
     """Run a whole program in the interpreter and as an .exe, in a folder that holds copies of the files beside it."""
-    want = re.sub(r"(?m)^// ?", "", re.match(r"(?://.*\n)*", file.read_text(encoding="utf-8"))[0]).strip()
+    want = re.sub(r"(?m)^# ?", "", re.match(r"(?:#.*\n)*", file.read_text(encoding="utf-8"))[0]).strip()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         for other in file.parent.glob(file.stem + ".*"):
             shutil.copy(other, tmp)

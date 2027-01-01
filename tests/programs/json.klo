@@ -1,26 +1,26 @@
-// {"name":"Lea \"q\" \n é\\","age":30,"tags":["a","b"],"home":{"street":"x","zip":null},"kind":{"Pair":[3,"p"]},"scores":{"m":1.5},"next":{"name":"B","age":4,"tags":[],"home":{"street":"","zip":7},"kind":"Admin","scores":{},"next":null}}
-// true
-// true
-// {
-//   "street": "x",
-//   "zip": null
-// } [
-//   1,
-//   2
-// ] {
-//   "a": [
-//     true
-//   ]
-// }
-// fail line 1, column 10: a text in "..." belongs here, and there is '3'
-// User { name: "x", age: 30, tags: [], home: Address { street: "s", zip: None }, kind: Guest(5), scores: {"q": 100}, next: None }
-// fail line 1, column 26: 'home' is missing in this object
-// List([Int(1), Float(2.5), Text("é😀"), Null, Object({"k": List([Bool(false)])}), Float(1.2345678901234567e+19)])
-// [1,2.5,"é😀",null,{"k":[false]},1.2345678901234567e+19]
-// [(1, "a"), (2, "b")]
-// fail line 1, column 5: this number does not fit in u8
-// {5: true} {"5":true}
-// 6869 aGVsbG8= [104, 101, 108, 108, 111] [104, 105] None
+# {"name":"Lea \"q\" \n é\\","age":30,"tags":["a","b"],"home":{"street":"x","zip":null},"kind":{"Pair":[3,"p"]},"scores":{"m":1.5},"next":{"name":"B","age":4,"tags":[],"home":{"street":"","zip":7},"kind":"Admin","scores":{},"next":null}}
+# true
+# true
+# {
+#   "street": "x",
+#   "zip": null
+# } [
+#   1,
+#   2
+# ] {
+#   "a": [
+#     true
+#   ]
+# }
+# fail line 1, column 10: a text in "..." belongs here, and there is '3'
+# User { name: "x", age: 30, tags: [], home: Address { street: "s", zip: None }, kind: Guest(5), scores: {"q": 100}, next: None }
+# fail line 1, column 26: 'home' is missing in this object
+# List([Int(1), Float(2.5), Text("é😀"), Null, Object({"k": List([Bool(false)])}), Float(1.2345678901234567e+19)])
+# [1,2.5,"é😀",null,{"k":[false]},1.2345678901234567e+19]
+# [(1, "a"), (2, "b")]
+# fail line 1, column 5: this number does not fit in u8
+# {5: true} {"5":true}
+# 6869 aGVsbG8= [104, 101, 108, 108, 111] [104, 105] None
 enum Kind { Admin, Guest(int), Pair(int, str) }
 struct Address { street: str, zip: int? }
 struct User { name: str, age: int = 30, tags: [str], home: Address, kind: Kind, scores: Map[str, float], next: User? }

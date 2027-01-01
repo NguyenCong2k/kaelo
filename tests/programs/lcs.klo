@@ -1,4 +1,4 @@
-// 4
+# 4
 
 fn lcs(a: str, b: str) -> int {
   var dp = [[0; b.len + 1]; a.len + 1]

@@ -1,4 +1,4 @@
-// [7, 10, 15, 22]
+# [7, 10, 15, 22]
 
 struct Matrix {
   rows: usize, cols: usize, data: [float]

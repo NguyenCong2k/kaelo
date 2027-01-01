@@ -1,4 +1,4 @@
-// pear fig P { a: 3, n: "y" } (1, "a")
+# pear fig P { a: 3, n: "y" } (1, "a")
 
 struct P { a: int, n: str }
 fn main() { print(max("pear", "fig"), ["pear", "fig"].min(), [P { a: 1, n: "x" }, P { a: 3, n: "y" }].max(), [(1, "b"), (1, "a")].min()) }

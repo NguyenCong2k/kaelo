@@ -1,10 +1,10 @@
-// total 17.50
-// cheapest pen 5
-// add pen x3
-// add book x1
-// add pen x2
-// PEN, BOOK
-// mean=2.50 sd=1.000
+# total 17.50
+# cheapest pen 5
+# add pen x3
+# add book x1
+# add pen x2
+# PEN, BOOK
+# mean=2.50 sd=1.000
 
 struct Item { name: str, qty: int, price: float }
 struct Store {

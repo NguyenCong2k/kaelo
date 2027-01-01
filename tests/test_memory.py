@@ -14,6 +14,7 @@ from pathlib import Path
 from core import kept, start
 from sema.names import prelude
 from sema.facts.effects import effects
+from sema.facts.memory import _code
 from tools import check, front
 from tools.report import Refused
 
@@ -194,7 +195,7 @@ EDITS = [
     ("a mistake", "main", "return deeper(n) +% 1", "return deeper(n) +% q"),
     ("nothing comes back", "main", "return deeper(n) +% 1", ""),
     ("a test", "main", "fn main()", "@test fn tried() { assert(deep(1) == 4) }\nfn main()"),
-    ("a comment", "main", "struct Held", "// about it\nstruct Held"),
+    ("a comment", "main", "struct Held", "# about it\nstruct Held"),
     ("a line more", "main", "fn sum(", "\n\nfn sum("),
 ]
 
@@ -226,6 +227,11 @@ class Folder:
         finally:
             front.Checked.__init__ = real
         return out.getvalue(), effects(seen[-1]), sum(bool(tf.before) for tf in seen[0].functions.values())
+
+
+class CommentsInCode(unittest.TestCase):
+    def test_a_hash_in_a_character_is_not_a_comment(self):
+        self.assertEqual(_code("fn f() { let h = '#' # note\n  h }\n"), [["fn", "f()", "{", "let", "h", "=", "'#'"], ["h", "}"]])
 
 
 class MemoryTest(unittest.TestCase):
@@ -265,7 +271,7 @@ class MemoryTest(unittest.TestCase):
         self.folder.says(True)
         every = self.folder.says(True)[2]
         self.assertGreater(every, 25)
-        for more, name, old, new in ((1, "main", "return n *% 3 }", "return n *% 4 }"), (0, "main", "struct Held", "// about it\nstruct Held"),
+        for more, name, old, new in ((1, "main", "return n *% 3 }", "return n *% 4 }"), (0, "main", "struct Held", "# about it\nstruct Held"),
                                      (1, "shop", "return WORDS.len", "return WORDS.len +% 1"), (0, "main", "fn main()", "@test fn tried() { }\nfn main()")):
             self.folder.write(name, self.folder.texts[name].replace(old, new))
             self.assertEqual(every - more, self.folder.says(True)[2], new)

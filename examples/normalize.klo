@@ -1,6 +1,6 @@
-// Strong v0.3 contract: names the return value `out`, separates the spec block,
-// and states an explicit witness `exists i ... old(data)[i].abs() == out`.
-// Contract state: runtime-verified in verify mode; release = runtime-verified + assumed-erased.
+# Strong v0.3 contract: names the return value `out`, separates the spec block,
+# and states an explicit witness `exists i ... old(data)[i].abs() == out`.
+# Contract state: runtime-verified in verify mode; release = runtime-verified + assumed-erased.
 @export_c
 fn normalize(mut data: Slice[float]) -> float
   require data.len > 0

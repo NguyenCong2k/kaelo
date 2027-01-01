@@ -1,8 +1,8 @@
-// done
-// there is no task 'sleep'
-// 1. wash up    Done nobody yet
-// 2. learn      Todo Ann
-// 1 left
+# done
+# there is no task 'sleep'
+# 1. wash up    Done nobody yet
+# 2. learn      Todo Ann
+# 1 left
 
 enum Status { Todo, Doing, Done }
 

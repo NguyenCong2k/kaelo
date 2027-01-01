@@ -51,7 +51,7 @@ fn t1() -> int {
   for k in [5, 2, 8, 1] { insert(mut root, k) }
   total(root) * 100 + height(root) * 10 + (low(root) ?? panic("none")).key
 }
-// = 2112
+# = 2112
 fn t2() -> int {
   var root: Node? = Node { key: 5, left: None, right: None }
   insert(mut root, 7)
@@ -59,14 +59,14 @@ fn t2() -> int {
   insert(mut root, 9)
   total(root) * 100 + total(copy)
 }
-// = 643
+# = 643
 fn t3() -> int {
   var l = List { head: None, len: 0 }
   for i in 1..=4 { l.push(i) }
   let last = l.pop() ?? panic("none")
   l.sum() * 100 + last * 10 + l.len
 }
-// = 10
+# = 10
 fn t4() -> int {
   let nodes = [Node { key: 5, left: None, right: None }]
   let top = nodes.last()

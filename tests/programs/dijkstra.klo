@@ -1,7 +1,7 @@
-// 1 -> 0
-// 2 -> 5
-// 3 -> 2
-// 4 -> 6
+# 1 -> 0
+# 2 -> 5
+# 3 -> 2
+# 4 -> 6
 
 fn dijkstra(graph: Map[int, [(int, int)]], start: int) -> Map[int, int] {
   var dist = {start: 0}

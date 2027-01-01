@@ -1,6 +1,6 @@
-// skip: bob,x,Rome
-// {"Oslo": ["cat", "ann"]}
-// 30
+# skip: bob,x,Rome
+# {"Oslo": ["cat", "ann"]}
+# 30
 
 struct Row { name: str, age: int, city: str }
 fn parse(line: str) -> Row? {

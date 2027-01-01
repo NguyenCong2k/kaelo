@@ -1,4 +1,4 @@
-// 35
+# 35
 
 fn best(w: [int], v: [int], cap: int) -> int {
   var dp = [0; cap + 1]

@@ -97,11 +97,11 @@ fn main() {
   parallel {
     spawn {
       for i in 0..1000 { jobs.send(i) }
-      jobs.close()  // there will be no more
+      jobs.close()  # there will be no more
     }
     spawn {
       parallel for worker in 0..4 threads 4 {
-        for job in jobs { done.send(f"job {job}") }  // until it is closed and empty
+        for job in jobs { done.send(f"job {job}") }  # until it is closed and empty
       }
       done.close()
     }
@@ -147,7 +147,7 @@ A loop that reads a few fields of very many items is faster if each field is a l
 ```kaelo
 import "stdio.h" as c
 
-/// Closes itself when it is no longer needed.
+# Closes itself when it is no longer needed.
 struct File {
   p: CMutPtr[c.FILE]
   mut fn drop() { unsafe { c.fclose(self.p) } }

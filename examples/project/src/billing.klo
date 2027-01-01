@@ -7,7 +7,7 @@ pub struct Product: prices.Priced {
   pub fn price(count: int) -> int { self.unit * count + self.fee }
 }
 
-/// "3" gives 3; anything else says which text was wrong.
+# "3" gives 3; anything else says which text was wrong.
 pub fn read_count(text: str) -> int or str {
   let count = text.trim().to_int() ?? fail f"'{text}' is not a number"
   if count < 0 { fail f"{count} is below zero" }

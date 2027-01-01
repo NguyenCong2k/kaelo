@@ -14,34 +14,34 @@ enum Shape {
 }
 enum Tree { Leaf, Named(str, int) }
 fn size(s: str) -> int { s.len }
-// = 60
+# = 60
 fn t0() -> int {
   var a = Acc { owner: "an" }
   a.add(5)
   let b = Acc { owner: "bo", money: 7 }
   size(a.text()) * 10 + size(b.text()) + a.money
 }
-// = 9
+# = 9
 fn t1() -> int {
   let v = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0)]
   var s = 0.0
   for x in v { s += x.area() }
   s as int
 }
-// = 21
+# = 21
 fn t2() -> int {
   let t = Tree.Named("abc", 4)
   var s = 0
   for i in 0..3 { match t { Named(n, k) => { s += size(n) + k }, Leaf => {} } }
   s
 }
-// = 3
+# = 3
 fn t3() -> int {
   let t = Tree.Named("abc", 4)
   let n = match t { Named(n, k) => n, Leaf => "" }
   size(n)
 }
-// = 22
+# = 22
 fn t4() -> int {
   var m: Map[str, [int]] = {}
   for w in ["a", "bb", "a"] {
@@ -50,7 +50,7 @@ fn t4() -> int {
   }
   m["a"].len * 10 + m.len
 }
-// = 23
+# = 23
 fn t5() -> int {
   var seen: Set[int] = {}
   var d = 0
@@ -63,20 +63,20 @@ fn both(a: str, b: str) -> int or str {
   let y = parse(b)?
   x + y
 }
-// = 24
+# = 24
 fn t6() -> int {
   let a = match both("1", "2") { n => n, fail e => -size(e) }
   let b = match both("1", "zz") { n => n, fail e => -size(e) }
   a * 10 + b
 }
-// = 13
+# = 13
 fn t7() -> int {
   let grid = [[1, 2], [3, 4]]
   var s = 0
   for y, row in grid { for x, c in row { s += c * (x + y) } }
   s
 }
-// = 32
+# = 32
 fn t8() -> int {
   let words = "the cat the dog".split(" ")
   var best = ""
@@ -91,7 +91,7 @@ fn t8() -> int {
   }
   size(best) * 10 + n
 }
-// = 41
+# = 41
 fn t9() -> int {
   var ps = [Acc { owner: "z", money: 1 }, Acc { owner: "a", money: 3 }]
   ps.sort_by_key(|p| p.owner)
@@ -104,20 +104,20 @@ fn swap[T](mut a: T, mut b: T) {
   a = b.clone()
   b = t
 }
-// = 21
+# = 21
 fn t10() -> int {
   var a = "x".to_string()
   var b = "yy".to_string()
   swap(mut a, mut b)
   size(a) * 10 + size(b)
 }
-// = 31
+# = 31
 fn t11() -> int {
   let s = "a,b;c"
   let i = s.find(";") ?? panic("none")
   size(s[i + 1..]) + size(s[..i]) * 10
 }
-// = 921
+# = 921
 fn t12() -> int {
   let v = [5, 3, 9]
   let m = v.max() ?? panic("none")
@@ -126,81 +126,81 @@ fn t12() -> int {
   let i = v.index_of(9) ?? panic("none")
   m * 100 + i * 10 + a as int + b as int
 }
-// = 5
+# = 5
 fn t13() -> int {
   let x = 7
   let kind = match x { 0 => "zero", 1..=9 => "small", _ => "big" }
   size(kind)
 }
-// = 321
+# = 321
 fn t14() -> int {
   var it = [1, 2, 3]
   var s = 0
   while let x = it.pop() { s = s * 10 + x }
   s
 }
-// = 3
+# = 3
 fn t15() -> int {
   let p = (1, "ab")
   let (a, b) = p
   a + size(b)
 }
-// = 322
+# = 322
 fn t16() -> int {
   var total = 0
   for i in (0..10).step_by(3) { total += i }
   for i in (0..4).rev() { total = total * 2 + i }
   total
 }
-// = 200
+# = 200
 fn t17() -> int {
   let v: [float] = [1, 2, 3]
   let n = v.len
   let mean = v.sum() / n
   (mean * 100) as int
 }
-// = 18
+# = 18
 fn t18() -> int {
   let xs = [1, 2, 3]
   let ys = xs + [4]
   let same = ys == [1, 2, 3, 4]
   if same { size(f"{ys} {xs == ys}") } else { 0 }
 }
-// = 15
+# = 15
 fn t19() -> int {
   let names = ["b", "a", "c"]
   var sorted = names.clone()
   sorted.sort()
   size(sorted.join("-")) + (if sorted[0] == "a" { 10 } else { 0 })
 }
-// = 2
+# = 2
 fn t20() -> int {
   var s: Stack[int] = Stack {}
   s.push(4)
   s.push(5)
   s.size()
 }
-// = 45
+# = 45
 fn t21() -> int {
   let s = "chào"
   var n = 0
   for c in s.chars() { n += 1 }
   n * 10 + s.len
 }
-// = 5
+# = 5
 fn t22() -> int {
   let o = find_name(true)
   let n = o else { return -1 }
   size(n)
 }
 fn find_name(ok: bool) -> str? { if ok { "found" } else { None } }
-// = 7
+# = 7
 fn t23() -> int {
   var a = [0; 3]
   for i in 0..3 { a[i] = i * i }
   a[a.len - 1] + a.len
 }
-// = 624
+# = 624
 fn t24() -> int {
   let ps = [Acc { owner: "abc", money: 1 }, Acc { owner: "d", money: 2 }]
   let p = Acc { owner: "zz", money: 3 }
@@ -221,5 +221,5 @@ fn best(names: [str]) -> str {
   for n in names { if n.len > b.len { b = n } }
   b
 }
-// = 3
+# = 3
 fn t25() -> int { size(best(["a", "ccc", "bb"])) }

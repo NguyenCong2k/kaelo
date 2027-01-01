@@ -1,7 +1,7 @@
-// Ann -> Ben: 30
-// error: 300 needed, only 70 there
-// error: there is no account of Cleo
-// {"Ann": 70, "Ben": 50}
+# Ann -> Ben: 30
+# error: 300 needed, only 70 there
+# error: there is no account of Cleo
+# {"Ann": 70, "Ben": 50}
 
 enum BankError {
   NotFound(str)

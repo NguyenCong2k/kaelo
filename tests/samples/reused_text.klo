@@ -1,7 +1,7 @@
 struct P { n: str }
 fn keep(s: str) -> P { P { n: s } }
 fn mk(i: int) -> str { f"<{i}>" }
-// = 15
+# = 15
 fn t0() -> int {
   var v: [str] = []
   let s = mk(1)
@@ -11,14 +11,14 @@ fn t0() -> int {
   let q = P { n: s }
   (v[0].len + v[1].len + p.n.len + q.n.len + s.len) as int
 }
-// = 3
+# = 3
 fn t1() -> int {
   var v: [str] = []
   let s = mk(2)
   for i in 0..3 { v.push(s) }
   v.len
 }
-// = 5
+# = 5
 fn t2() -> int {
   var v: [str] = []
   for i in 0..4 {
@@ -31,7 +31,7 @@ fn t2() -> int {
   }
   v.len
 }
-// = 41
+# = 41
 fn t3() -> int {
   let o: str? = "abc"
   var v: [str] = []
@@ -46,7 +46,7 @@ fn t3() -> int {
   v.push(a)
   v.len * 10 + b
 }
-// = 33
+# = 33
 fn t4() -> int {
   let s = mk(7)
   let f = if true { s } else { mk(1) }
@@ -58,7 +58,7 @@ fn both(a: str, b: str) -> int {
   let y = b
   x.len + y.len
 }
-// = 9
+# = 9
 fn t5() -> int {
   let s = mk(7)
   both(s, s) + s.len
@@ -67,9 +67,9 @@ fn back(s: str) -> str {
   let k = s
   return s + k
 }
-// = 6
+# = 6
 fn t6() -> int { back(mk(1)).len }
-// = 344
+# = 344
 fn t7() -> int {
   var s = mk(1)
   let old = s

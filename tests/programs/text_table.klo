@@ -1,5 +1,5 @@
-// apple |   1.50
-// fig   |  10.25
+# apple |   1.50
+# fig   |  10.25
 
 fn main() {
   let rows = [("apple", 1.5), ("fig", 10.25)]

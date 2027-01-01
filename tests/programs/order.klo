@@ -1,5 +1,5 @@
-// ["z", "c", "a", "b"] true true
-// b
+# ["z", "c", "a", "b"] true true
+# b
 
 enum Rank { Low, High(int) }
 struct P { r: Rank, name: str, ok: bool }

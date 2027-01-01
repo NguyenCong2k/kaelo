@@ -16,13 +16,13 @@ struct Bank {
 enum BankErr { NoAcc(int), Poor }
 enum Op { Num(float), Add, Mul }
 fn size(s: str) -> int { s.len }
-// = 86
+# = 86
 fn t0() -> int {
   let c = Cfg { title: "x" }
   let d = Cfg { w: 5, ..c }
   c.w + d.w + size(d.title) + d.tags.len
 }
-// = 701643
+# = 701643
 fn t1() -> int {
   var b = Bank {}
   b.open(1, money: 100)
@@ -38,7 +38,7 @@ fn each(v: [int], f: fn(int) -> int) -> int {
   for x in v { s += f(x) }
   s
 }
-// = 6123
+# = 6123
 fn t2() -> int {
   let k = 10
   var calls = 0
@@ -51,19 +51,19 @@ fn t2() -> int {
   a * 100 + b * 10 + calls
 }
 fn go(n: int, f: fn(int) -> int) -> int { if n == 0 { 0 } else { f(n) + go(n - 1, f) } }
-// = 20
+# = 20
 fn t3() -> int {
   let k = 2
   go(4, |x| x * k)
 }
 fn pick[T](v: [T], ok: fn(T) -> bool) -> [T] { v.filter(|x| ok(x)) }
-// = 72
+# = 72
 fn t4() -> int {
   let lim = 2
   let w = pick([1, 2, 3, 4], |x| x > lim)
   w.sum() * 10 + w.len
 }
-// = 14
+# = 14
 fn t5() -> int {
   let toks = "3 4 + 2 *".split(" ")
   var st: [float] = []
@@ -83,7 +83,7 @@ fn t5() -> int {
   }
   st[0] as int
 }
-// = 13122
+# = 13122
 fn t6() -> int {
   var ps = [Acc { id: 1, money: 5 }, Acc { id: 2, money: 6 }]
   for mut p in ps { p.money *= 2 }
@@ -91,7 +91,7 @@ fn t6() -> int {
   for k, mut v in m { v += size(k) * 10 }
   ps[0].money + ps[1].money + m["a"] * 100 + m["b"] * 1000
 }
-// = 33
+# = 33
 fn t7() -> int {
   let text = "the quick brown the lazy the end"
   var count = {}
@@ -101,14 +101,14 @@ fn t7() -> int {
   let (n, w) = (top[0].0, top[0].1)
   n * 10 + size(w)
 }
-// = 3
+# = 3
 fn t8() -> int {
   let x = 5
   let x = x * 2
   let x = f"{x}!"
   size(x)
 }
-// = 1539
+# = 1539
 fn t9() -> int {
   var s = 0
   for i in 0..10 {
@@ -121,7 +121,7 @@ fn t9() -> int {
 }
 fn odd(n: int) -> int or str { half(n) ?? fail "odd" }
 fn half(n: int) -> int? { if n % 2 == 0 { n / 2 } else { None } }
-// = 56
+# = 56
 fn t10() -> int {
   let a = half(8).and_then(|x| half(x)).map(|x| x + 1) ?? 0
   let b = half(6).and_then(|x| half(x)) ?? 50
@@ -129,7 +129,7 @@ fn t10() -> int {
   let d = match c { _ => 0, fail e => size(e) }
   a + b + d
 }
-// = 50
+# = 50
 fn t11() -> int {
   if let n = half(10) { return n + "abc".len + ("40".to_int() ?? 0) + f"{12}".len }
   0
@@ -144,20 +144,20 @@ fn bs(v: [int], x: int) -> int? {
   }
   None
 }
-// = 29
+# = 29
 fn t12() -> int { (bs([1, 3, 5, 7, 9], 7) ?? panic("none")) * 10 + (bs([1, 3], 2) ?? -1) }
-// = 1
+# = 1
 fn t13() -> int {
   let s = "racecar"
   if s == s.reversed() and s.starts_with("race") { 1 } else { 0 }
 }
-// = 7
+# = 7
 fn t14() -> int {
   var grid = [["."; 3]; 2]
   grid[1][2] = "#"
   size(grid.map(|row| row.join("")).join("\n"))
 }
-// = 22
+# = 22
 fn t15() -> int {
   var g = {}
   for w in ["aa", "b", "cc"] {
@@ -167,7 +167,7 @@ fn t15() -> int {
   }
   g[2].len * 10 + g.len
 }
-// = 304
+# = 304
 fn t16() -> int {
   let xs = [4, 2, 9]
   let s = xs.sorted()
@@ -179,11 +179,11 @@ fn ret(v: [int]) -> int {
   for x in v { w.push(if x < 0 { return -9 } else { x }) }
   w.sum()
 }
-// = 291
+# = 291
 fn t17() -> int { ret([1, 2]) * 100 + ret([1, -1]) }
 fn cl(s: str) -> int {
   match f"{s}!" { "a!" => { return 5 }, _ => {} }
   0
 }
-// = 50
+# = 50
 fn t18() -> int { cl("a") * 10 + cl("b") }

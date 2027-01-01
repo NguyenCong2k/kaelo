@@ -1,6 +1,6 @@
-// close 1
-// 5 5
-// Big { n: 2, i: In { a: [1, 1], b: "bx", at: (3, "s") }, l: [2, 4, 6], opt: o } [2, 3]
+# close 1
+# 5 5
+# Big { n: 2, i: In { a: [1, 1], b: "bx", at: (3, "s") }, l: [2, 4, 6], opt: o } [2, 3]
 struct In { a: [int], b: str, at: (int, str) }
 struct Big { n: int, i: In, l: [int; 3], opt: str? }
 struct File {

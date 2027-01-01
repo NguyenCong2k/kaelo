@@ -1,5 +1,5 @@
-// Khoor, Zruog
-// Hello, World
+# Khoor, Zruog
+# Hello, World
 
 fn shift(text: str, k: int) -> str {
   var out = ""

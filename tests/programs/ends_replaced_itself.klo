@@ -1,8 +1,8 @@
-// made first_y
-// end first_y
-// in first_y
-// end second_x
-// in second_x
+# made first_y
+# end first_y
+# in first_y
+# end second_x
+# in second_x
 
 struct In {
   n: str

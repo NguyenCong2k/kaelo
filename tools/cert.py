@@ -31,8 +31,12 @@ def options(how: dict) -> list[str]:
 
 def again(says: dict, note: Path) -> dict:
     """Builds it once more, and says what there is to say about that."""
-    here, how = note.resolve().parent, {name: value for name, value in says["built"]["how"].items() if name in says_how() + FILES + FOLDERS}
+    here, how = note.resolve().parent, {name: value for name, value in says["built"]["how"].items() if name in says_how() + FILES + FOLDERS + ("project_path",)}
     how |= {name: [str(here / x) for x in how[name]] for name in FILES + FOLDERS if name in how}
+    if "project_path" in how:
+        if not isinstance(how["project_path"], str):
+            refuse(f"the note says project_path = {how['project_path']!r}, and there is no such way to build")
+        how["project_path"] = str(here / how["project_path"])
     source = here / says["built"]["from"]
     with tempfile.TemporaryDirectory(prefix="kaelo-cert-", dir=here) as tmp:  # beside the note, so that the source lies where it says
         ns = parser().parse_args(["build", str(source), "-o", str(Path(tmp) / says["file"]), "--cert", *options(how)])

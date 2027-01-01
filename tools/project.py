@@ -90,7 +90,7 @@ def load_project_config(path: Path | str) -> tuple[ProjectConfig | None, list[Di
     import tomllib
     try:
         raw_bytes = p.read_bytes()
-        data = tomllib.loads(raw_bytes.decode("utf-8"))
+        data = tomllib.loads(raw_bytes.decode("utf-8-sig"))  # Notepad puts a BOM in front sometimes
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return None, [_cfg_err(p, f"invalid TOML syntax: {exc}", "fix TOML syntax in kaelo.toml")]
 
@@ -121,6 +121,9 @@ def load_project_config(path: Path | str) -> tuple[ProjectConfig | None, list[Di
     tests_dir = proj.get("tests_dir", "tests")
     if not isinstance(src_dir, str) or not isinstance(tests_dir, str):
         diags.append(_cfg_err(p, "[project].src_dir and tests_dir must be strings"))
+    for what, folder in (("[project].entry", entry), ("[project].src_dir", src_dir), ("[project].tests_dir", tests_dir)):
+        if isinstance(folder, str) and folder.strip():
+            inside(what, folder)
 
     bg = data.get("bindgen", {})
     if not isinstance(bg, dict):
@@ -186,6 +189,11 @@ def load_project_config(path: Path | str) -> tuple[ProjectConfig | None, list[Di
         values = link.get(key, [])
         if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
             return None, [_cfg_err(p, f"[link].{key} must be an array of nonempty strings")]
+    for key in ("include_dirs", "search_dirs", "files"):
+        for folder in link.get(key, ()):
+            inside(f"[link].{key}", folder)
+    if diags:
+        return None, diags
     return ProjectConfig(
         search_dirs=tuple(str((p.parent / v).resolve()) for v in link.get("search_dirs", ())),
         include_dirs=tuple(str((p.parent / v).resolve()) for v in link.get("include_dirs", ())),

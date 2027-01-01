@@ -1,34 +1,34 @@
-// m 3
-// took 4
-// close cond
-// after 1
-// after 2
-// close cond
-// close give
-// close outer
-// -1
-// close give
-// close outer
-// 9
-// close ma
-// close mb
-// handle 1
-// handle 2
-// 2 2
-// end
-// close t2
-// close t1
-// handle 9
-// handle 8
-// handle 7
-// handle 3
-// close mc
-// close ma2
-// log ends 1
-// close log
-// close run
-// close pb
-// close pa
+# m 3
+# took 4
+# close cond
+# after 1
+# after 2
+# close cond
+# close give
+# close outer
+# -1
+# close give
+# close outer
+# 9
+# close ma
+# close mb
+# handle 1
+# handle 2
+# 2 2
+# end
+# close t2
+# close t1
+# handle 9
+# handle 8
+# handle 7
+# handle 3
+# close mc
+# close ma2
+# log ends 1
+# close log
+# close run
+# close pb
+# close pa
 struct File {
   name: str, fd: int
   mut fn drop() { print("close", self.name) }

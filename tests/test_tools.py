@@ -140,8 +140,8 @@ fn main() {
 
     def test_one_layout(self):
         """What comes out is laid out already; the whole project is."""
-        source = self.write("a.klo", """fn f( a:int,b : [ int ] )->int{ let x=-a+ -1   // one
- var yy = {"k":1}  // two
+        source = self.write("a.klo", """fn f( a:int,b : [ int ] )->int{ let x=-a+ -1   # one
+ var yy = {"k":1}  # two
 
 
  for i in 0 .. 3 { if i>1 and
@@ -158,8 +158,8 @@ struct S { n : int
         self.assertEqual(kaelo("fmt", "--check", source).returncode, 1)
         self.assertEqual(kaelo("fmt", source).returncode, 0)
         self.assertEqual(source.read_text(encoding="utf-8"), """fn f(a: int, b: [int]) -> int {
-  let x = -a + -1    // one
-  var yy = {"k": 1}  // two
+  let x = -a + -1    # one
+  var yy = {"k": 1}  # two
 
   for i in 0..3 {
     if i > 1 and
@@ -196,11 +196,11 @@ struct S {
             self.assertEqual(source.read_bytes(), before)
 
     def test_replace_a_function_with_attributes(self):
-        source = self.write("a.klo", "// one\n@test\n@test(stops = \"no\")\nfn f() { panic(\"no\") }\n@export_c\npub fn g(a: int) -> int { a }\n".replace("@test\n", "", 1))
+        source = self.write("a.klo", "# one\n@test\n@test(stops = \"no\")\nfn f() { panic(\"no\") }\n@export_c\npub fn g(a: int) -> int { a }\n".replace("@test\n", "", 1))
         self.json("replace-fn", source, "f", "--with", self.write("new.txt", 'fn f() { panic("no!") }'))
-        self.assertIn('// one\n@test(stops = "no")\nfn f() { panic("no!") }\n@export_c', source.read_text())
+        self.assertIn('# one\n@test(stops = "no")\nfn f() { panic("no!") }\n@export_c', source.read_text())
         self.json("replace-fn", source, "f", "--with", self.write("new.txt", '@test\nfn f() { print(1) }'))
-        self.assertIn('// one\n@test\nfn f() { print(1) }\n@export_c\npub fn g', source.read_text())
+        self.assertIn('# one\n@test\nfn f() { print(1) }\n@export_c\npub fn g', source.read_text())
         self.assertEqual([p.name for p in self.tmp.iterdir() if p.name[0] == "."], [])
 
     def test_a_change_far_below(self):
@@ -635,7 +635,7 @@ fn main() { var v = [1]
         self.write("bad.klo", "fn f() -> int { x }\n")
         found = self.json("check", self.tmp / "bad.klo", ok=False)["diagnostics"][0]
         self.assertEqual((found["code"], found["span"]["line"]), ("E205_UNDEFINED_NAME", 1))
-        (self.tmp / "text.klo").write_bytes(b"// ok\nfn f() { } // \xff\n")
+        (self.tmp / "text.klo").write_bytes(b"# ok\nfn f() { } # \xff\n")
         self.assertIn("UTF-8", kaelo("check", self.tmp / "text.klo").stdout)
         self.assertIn("does not exist", kaelo("test", self.tmp / "missing.klo").stdout)
 
@@ -2475,6 +2475,78 @@ EXTENSION = KaeloExtension(
         after = run_core("build", str(tagged), "--json", "-o", str(core / "c.ll"))
         self.assertEqual((after.returncode != 0, json.loads(after.stdout)["diagnostics"][0]["code"]), (True, "E105_UNKNOWN_ATTRIBUTE"))
 
+
+
+class Regressions(ToolTest):
+    def test_bad_numeric_literals_are_diagnostics_not_crashes(self):
+        huge = "9" * 400
+        bad = (("fn f() -> int { 0x_ }", "E103_INVALID_LITERAL"), ("fn f() -> int { 0b_ }", "E103_INVALID_LITERAL"),
+               ("fn f() -> float { 1e999 }", "E103_INVALID_LITERAL"), ("fn f() -> f32 { 3.5e38 }", "E103_INVALID_LITERAL"),
+               (f"fn f() -> float {{ {huge} }}", "E103_INVALID_LITERAL"), (f"fn f() -> float {{ 1.0 + {huge} }}", "E103_INVALID_LITERAL"),
+               (f"const C: float = {huge}\nfn f() -> float {{ C }}", "E224_INVALID_CONST"))
+        for i, (source, code) in enumerate(bad):
+            path = self.write(f"bad{i}.klo", source + "\n")
+            done = kaelo("check", path, "--json")
+            self.assertNotEqual(done.returncode, 0, source)
+            self.assertNotIn("Traceback", done.stdout + done.stderr, source)
+            found = json.loads(done.stdout)
+            self.assertEqual(found["diagnostics"][0]["code"], code, (source, found))
+
+    def test_comments_use_hash_and_double_slash_is_refused(self):
+        path = self.write("ok.klo", "# header\nfn f() -> int { 7 # inline\n}\n")
+        self.assertTrue(self.json("check", path)["ok"])
+        self.assertEqual(self.json("run", path, "--fn", "f")["result"], 7)
+        bad = self.write("bad.klo", "fn f(n: int) -> int { let half = n // 2 + 1\n half }\n")
+        done = kaelo("check", bad, "--json")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(json.loads(done.stdout)["diagnostics"][0]["code"], "E103_INVALID_LITERAL")
+        self.assertIn("'#'", json.loads(done.stdout)["diagnostics"][0].get("suggested_fix", ""))
+
+    def test_bom_is_stripped_for_sources_replacements_and_manifest(self):
+        path = self.tmp / "bom.klo"
+        path.write_bytes(b"\xef\xbb\xbffn f() -> int { 1 }\nfn g() -> int { 2 }\n")
+        self.assertTrue(self.json("check", path)["ok"])
+        new = self.tmp / "new.klo"
+        new.write_bytes(b"\xef\xbb\xbffn g() -> int { 3 }\n")
+        self.json("replace-fn", path, "g", "--with", new)
+        self.assertIn("fn g() -> int { 3 }", path.read_text(encoding="utf-8"))
+        replaced = kaelo("replace-fn", path, "f", input="\ufefffn f() -> int { 4 }\n")
+        self.assertEqual(replaced.returncode, 0, replaced.stdout + replaced.stderr)
+        self.assertIn("fn f() -> int { 4 }", path.read_text(encoding="utf-8"))
+        (self.tmp / "proj").mkdir()
+        (self.tmp / "proj" / "a.klo").write_text("fn main() { print(1) }\n", encoding="utf-8")
+        manifest = self.tmp / "proj" / "kaelo.toml"
+        manifest.write_bytes(b"\xef\xbb\xbf[project]\nname = \"p\"\nentry = \"a.klo\"\n")
+        self.assertTrue(self.json("check", manifest)["ok"])
+
+    def test_run_args_extremes_obey_the_json_error_contract(self):
+        path = self.write("args.klo", "fn f(x: float) -> float { x }\nfn h(x: f32) -> f32 { x }\nfn g(s: str) -> int { s.len as int }\n")
+        for fn, arg in (("f", "9" * 400), ("h", "3.5e38"), ("g", '"\\ud800"'), ("g", "[" * 2000 + "]" * 2000)):
+            done = kaelo("run", path, "--fn", fn, "--args", arg, "--json")
+            self.assertNotEqual(done.returncode, 0, (fn, done.stdout, done.stderr))
+            self.assertNotIn("Traceback", done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["diagnostics"][0]["code"], "E204_TYPE_MISMATCH")
+
+    def test_cert_with_an_explicit_project(self):
+        (self.tmp / "proj").mkdir()
+        manifest = self.write("proj/kaelo.toml", '[project]\nname = "p"\nentry = "missing.klo"\nemit = "exe"\n[build]\ncpu = "generic"\n')
+        source = self.write("hello.klo", "fn main() { print(1 + 2) }\n")
+        out = self.tmp / "hello.exe"
+        made = self.json("build", source, "--project", manifest, "-o", out, "--cert")
+        self.assertEqual(made["cpu"], "generic")  # settings of an explicit project are used for a file too
+        self.assertTrue(self.json("cert", out)["ok"])
+
+    def test_project_paths_cannot_escape_the_project(self):
+        (self.tmp / "proj").mkdir()
+        self.write("outside.klo", "fn f() -> int { 1 }\n")
+        extra = (("", 'entry = "../outside.klo"'), ("", 'src_dir = "../src"'), ("", 'tests_dir = "../tests"'),
+                 ("[link]\n", 'include_dirs = [".."]'), ("[link]\n", 'files = ["../outside.c"]'))
+        for i, (section, part) in enumerate(extra):
+            head = '[project]\nname = "p"\n' + ('' if part.startswith("entry") else 'entry = "a.klo"\n')
+            manifest = self.write(f"proj{i}/kaelo.toml", head + section + part + "\n")
+            done = kaelo("build", manifest, "--json")
+            self.assertNotEqual(done.returncode, 0, part)
+            self.assertIn("outside of the project", json.loads(done.stdout)["diagnostics"][0]["message"], part)
 
 if __name__ == "__main__":
     unittest.main()

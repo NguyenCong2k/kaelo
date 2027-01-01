@@ -1,6 +1,6 @@
-// 1229
-// 4 threads, at most 4.5
-// 19900
+# 1229
+# 4 threads, at most 4.5
+# 19900
 
 struct Stats { count: int = 0, best: float = 0.0 }
 

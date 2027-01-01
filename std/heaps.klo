@@ -1,8 +1,8 @@
-// A queue where the smallest, or the greatest, key comes first.
+# A queue where the smallest, or the greatest, key comes first.
 
 pub struct MinHeap[K: Ord, V] {
   len: usize = 0
-  items: [(K, V)]  // a tree: the children of number i start at 4i + 1, and none of the four comes before it
+  items: [(K, V)]  # a tree: the children of number i start at 4i + 1, and none of the four comes before it
 
   pub mut fn push(key: K, value: V) {
     self.items.push((key, value))
@@ -44,7 +44,7 @@ pub struct MaxHeap[K: Ord, V] {
   }
 }
 
-// Which of two items comes first.
+# Which of two items comes first.
 fn heap_first[K: Ord, V](items: [(K, V)], a: usize, b: usize, down: bool) -> usize {
   let found = items[a].0.cmp(items[b].0)
   if if down { found > 0 } else { found < 0 } { a } else { b }
@@ -63,7 +63,7 @@ fn heap_up[K: Ord, V](mut items: [(K, V)], from: usize, down: bool) {
 fn heap_take[K: Ord, V](mut items: [(K, V)], down: bool) -> (K, V)? {
   if items.is_empty() { return None }
   let taken = items.swap_remove(0)
-  // The item from the end mostly belongs near the end: it goes all the way there, and then up.
+  # The item from the end mostly belongs near the end: it goes all the way there, and then up.
   var i: usize = 0
   while 4 * i + 1 < items.len {
     let a = 4 * i + 1

@@ -1,6 +1,6 @@
-// The items that are placed, and the secret rule that gives them points.
+# The items that are placed, and the secret rule that gives them points.
 
-@repr_c  // the same layout as in C, so that other languages can hand over a list of them
+@repr_c  # the same layout as in C, so that other languages can hand over a list of them
 pub struct Item {
   w: float
   h: float
@@ -32,7 +32,7 @@ pub fn points(base: float, spread: float, salt: int) -> float {
   total
 }
 
-/// The points of all items when they stand shifted by (dx, dy), and the best of them.
+# The points of all items when they stand shifted by (dx, dy), and the best of them.
 pub fn score(items: Slice[Item], dx: float, dy: float, salt: int) -> (float, int) {
   var total = 0.0
   var best = 0

@@ -1,5 +1,5 @@
-// 1 bad lines, INFO=2, WARN=1
-// true
+# 1 bad lines, INFO=2, WARN=1
+# true
 
 struct Entry {
   level: str

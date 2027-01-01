@@ -1,12 +1,12 @@
-// Tôm hùm    x2     1,300,000đ
-// Cà phê sữa x3        87,000đ
-// PHỞ BÒ ĐẶC BIỆT | phở bò đặc biệt | Phở bò đặc biệt | 15 23
-// {"món": "Tôm hùm", "số": 2} {"Đắt": 1, "Rẻ": 1}
-// lỗi: không có món 'Bún chả'
-// ["Huế", "Đà Lạt", "Ổ bánh mì"] true
+# Tôm hùm    x2     1,300,000đ
+# Cà phê sữa x3        87,000đ
+# PHỞ BÒ ĐẶC BIỆT | phở bò đặc biệt | Phở bò đặc biệt | 15 23
+# {"món": "Tôm hùm", "số": 2} {"Đắt": 1, "Rẻ": 1}
+# lỗi: không có món 'Bún chả'
+# ["Huế", "Đà Lạt", "Ổ bánh mì"] true
 
-// A program in another language than English: its text, its names of files and its comments may say anything.
-// Chú thích cũng viết tiếng Việt được: ăn ắc ẳng ẵm ậm ừ.
+# A program in another language than English: its text, its names of files and its comments may say anything.
+# Chú thích cũng viết tiếng Việt được: ăn ắc ẳng ẵm ậm ừ.
 struct Item {
   name: str
   price: int

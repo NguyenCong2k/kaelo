@@ -1,5 +1,5 @@
-// Oslo         |         12 VND
-// Rome         |          3 VND
+# Oslo         |         12 VND
+# Rome         |          3 VND
 
 struct Order {
   city: str

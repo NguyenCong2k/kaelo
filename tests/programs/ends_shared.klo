@@ -1,8 +1,8 @@
-// 6
-// close locked
-// 4950 19900 4
-// 5
-// close other
+# 6
+# close locked
+# 4950 19900 4
+# 5
+# close other
 struct File {
   name: str, fd: int
   mut fn drop() { print("close", self.name) }

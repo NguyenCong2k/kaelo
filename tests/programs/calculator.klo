@@ -1,7 +1,7 @@
-// 1 + 2 * 3 = 7
-// -(2 + 3) * 4 = -20
-// 2 * (3: there is no ')' at 4
-// 1 + x: a number belongs at 2
+# 1 + 2 * 3 = 7
+# -(2 + 3) * 4 = -20
+# 2 * (3: there is no ')' at 4
+# 1 + x: a number belongs at 2
 
 enum Expr {
   Num(float)

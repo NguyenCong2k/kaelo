@@ -1,11 +1,11 @@
-// JSON: what the functions that sema/forms/json.py writes for each type call.
+# JSON: what the functions that sema/forms/json.py writes for each type call.
 
-// What a text in JSON can hold, for a program that does not know it before.
+# What a text in JSON can hold, for a program that does not know it before.
 pub enum Json { Null, Bool(bool), Int(int), Float(float), Text(str), List([Json]), Object(Map[str, Json]) }
 
 const JSON_DEEPEST = 200
 
-// The functions that sema/forms/json.py writes for each type call these. `at` is where they are in the text.
+# The functions that sema/forms/json.py writes for each type call these. `at` is where they are in the text.
 fn json_bad(text: str, at: usize, what: str) -> str {
   let before = text.as_bytes()[..min(at, text.len)]
   let line = before.count(|c| c == '\n') + 1
@@ -33,7 +33,7 @@ fn json_open(text: str, mut at: usize, deep: int, sign: u8, what: str) or str {
   if deep > JSON_DEEPEST { fail json_bad(text, at, "this is nested too deeply") }
   at += 1
 }
-// Whether another item follows, or the list or the object ends here.
+# Whether another item follows, or the list or the object ends here.
 fn json_more(text: str, mut at: usize, mut first: bool, end: u8) -> bool or str {
   let c = json_next(text, mut at)
   if c == end {
@@ -66,7 +66,7 @@ fn json_bool(text: str, mut at: usize) -> bool or str {
   if json_word(text, mut at, "false") { return false }
   fail json_wants(text, mut at, "true or false")
 }
-// Where the number ends that begins at `at`, and whether it is a whole one.
+# Where the number ends that begins at `at`, and whether it is a whole one.
 fn json_number_end(text: str, from: usize) -> (usize, bool)? {
   let digits = |at: usize| {
     var end = at
@@ -216,7 +216,7 @@ fn json_quote(text: str, mut out: str) {
   out.push_str(text[from..])
   out += '"'
 }
-// The same with every item on a line of its own.
+# The same with every item on a line of its own.
 fn json_pretty(text: str) -> str {
   var out = ""
   var deep = 0

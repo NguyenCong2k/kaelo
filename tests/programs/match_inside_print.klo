@@ -1,14 +1,14 @@
-// a b
-// none
-// q
-// cc
-// oo
-// abc
-// abc
-// oo
-// mm!
-// oo
-// 5
+# a b
+# none
+# q
+# cc
+# oo
+# abc
+# abc
+# oo
+# mm!
+# oo
+# 5
 enum E { A(str, int), B(str?), C(E2) }
 enum E2 { X(str), Y }
 fn a() -> E { E.A("a " + "b", 1) }

@@ -1,4 +1,4 @@
-// [1, 2, 3, 5, 8, 9]
+# [1, 2, 3, 5, 8, 9]
 
 struct Node { key: int, left: int = -1, right: int = -1 }
 struct Tree {

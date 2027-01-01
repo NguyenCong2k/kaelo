@@ -1,13 +1,13 @@
 struct P { name: str, tags: [str] }
 enum Item { Empty, Many([int]) }
 fn keep(v: [int]) -> [int] { v }
-// = 33
+# = 33
 fn t1() -> int {
   let a = [1, 2, 3]
   let b = a
   a.len as int * 10 + b[2]
 }
-// = 223
+# = 223
 fn t2() -> int {
   let p = P { name: "x", tags: ["a", "bc"] }
   let all = [p, p]
@@ -15,7 +15,7 @@ fn t2() -> int {
   q.tags.push("new")
   all.len as int * 100 + p.tags.len as int * 10 + q.tags.len as int
 }
-// = 322
+# = 322
 fn t3() -> int {
   let a = [1, 2]
   var w: [[int]] = []
@@ -23,14 +23,14 @@ fn t3() -> int {
   w[0].push(9)
   w[0].len as int * 100 + w[1].len as int * 10 + a.len as int
 }
-// = 21
+# = 21
 fn t4() -> int {
   var m = {"a": 1}
   let n = m
   m["b"] = 2
   m.len as int * 10 + n.len as int
 }
-// = 8
+# = 8
 fn t5() -> int {
   let p = P { name: "x", tags: ["a", "bc"] }
   let t = p.tags
@@ -43,13 +43,13 @@ fn grow(mut v: [int]) -> [int] {
   v.push(1)
   old
 }
-// = 21
+# = 21
 fn t6() -> int {
   var v = [4]
   let o = grow(mut v)
   v.len as int * 10 + o.len as int
 }
-// = 31
+# = 31
 fn t7() -> int {
   let i = Item.Many([1, 2, 3])
   let j = i
@@ -57,7 +57,7 @@ fn t7() -> int {
   let b = match j { Item.Many(v) => keep(v)[0], Item.Empty => 0 }
   a * 10 + b
 }
-// = 28
+# = 28
 fn t8() -> int {
   let o: [int]? = [7, 8]
   let p = o
@@ -65,13 +65,13 @@ fn t8() -> int {
   a * 10 + (p ?? panic("none"))[1]
 }
 fn pick(v: [P], i: usize) -> P { v[i] }
-// = 21
+# = 21
 fn t9() -> int {
   let v = [P { name: "a", tags: ["q"] }, P { name: "bb", tags: [] }]
   let x = pick(v, 1)
   x.name.len as int * 10 + v[0].tags.len as int
 }
-// = 55
+# = 55
 fn t10() -> int {
   var best = [0]
   var cur = [1]

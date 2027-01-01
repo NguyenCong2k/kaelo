@@ -1,24 +1,24 @@
 struct St { name: str, k: int }
 fn make() -> St { St { name: "Ann", k: 5 } }
 fn pair() -> (str, int) { ("abc", 4) }
-// = 35
+# = 35
 fn t1() -> int { make().name.len as int * 10 + make().k }
-// = 34
+# = 34
 fn t2() -> int { pair().0.len as int * 10 + pair().1 }
-// = 3
+# = 3
 fn t3() -> int {
   let b = make()
   let n = b.name
   n.len as int
 }
-// = 74
+# = 74
 fn t4() -> int {
   let v = [make(), make()]
   let s = v.map(|x| x.name).join("-")
   let w = (v.last() ?? panic("none")).name + "!"
   s.len as int * 10 + w.len as int
 }
-// = 8
+# = 8
 fn t5() -> int {
   let m = {"a": make()}
   m["a"].name.len as int + (m.get("a") ?? panic("none")).k
@@ -63,7 +63,7 @@ fn grow(mut s: Shape) -> int {
     _ => 0
   }
 }
-// = 75366
+# = 75366
 fn t7() -> int {
   var a = Shape.Circle(1.5)
   var b = Shape.Poly([1, 2, 3], "p")
@@ -74,7 +74,7 @@ fn t7() -> int {
   let z = match c { Poly(v, n) => (v.len + n.len) as int, _ => 0 }
   r * 1000 + x * 100 + y * 10 + z
 }
-// = 20
+# = 20
 fn t8() -> int {
   var v: [[int]?] = [[1], None, []]
   for i in 0..3 { match mut v[i] { x => x.push(i as int), None => {} } }
@@ -88,7 +88,7 @@ fn t8() -> int {
 }
 enum Expr { Num(int), Add(Expr, Expr), Mul(Expr, Expr) }
 fn eval(e: Expr) -> int { match e { Num(n) => n, Add(a, b) => eval(a) + eval(b), Mul(a, b) => eval(a) * eval(b) } }
-// = 14
+# = 14
 fn t9() -> int {
   let e = Expr.Add(Num(2), Expr.Mul(Expr.Num(3), Expr.Num(4)))
   eval(e)
@@ -96,7 +96,7 @@ fn t9() -> int {
 fn inc(x: int) -> int { x + 1 }
 fn dbl(x: int) -> int { x * 2 }
 struct Button { label: str, action: fn(int) -> int }
-// = 420
+# = 420
 fn t10() -> int {
   let b = Button { label: "ok", action: |x| x + 1 }
   let fs = [inc, dbl]
@@ -105,7 +105,7 @@ fn t10() -> int {
   let g = dbl
   s * 10 + g(1) + fs[1](4)
 }
-// = 3
+# = 3
 fn t11() -> int {
   var h = [1, 2, 3]
   h[0] += h[-1]

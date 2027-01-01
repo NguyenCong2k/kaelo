@@ -1,4 +1,4 @@
-// {"a":1,"b":[null,true,"x"]}
+# {"a":1,"b":[null,true,"x"]}
 
 enum Json { Null, Bool(bool), Num(float), Str(str), Arr([Json]), Obj([(str, Json)]) }
 fn dump(j: Json) -> str {

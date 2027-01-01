@@ -194,3 +194,19 @@ enum K { A, B }
 fn f() -> int { let x = Self.A
  1 }
 fn main() { f() }
+#bad_hex_literal refused E103
+fn f() -> int { 0x_ }
+#bad_binary_literal refused E103
+fn f() -> int { 0b_ }
+#float_literal_too_large refused E103
+fn f() -> float { 1e999 }
+#f32_literal_too_large refused E103
+fn f() -> f32 { 3.5e38 }
+#int_literal_too_large_for_float refused E103
+fn f() -> float { 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 }
+#hash_comment_is_no_division refused E103
+fn f(n: int) -> int { let half = n // 2
+ half }
+#hash_comment = 7
+fn t0() -> int { # a comment
+ 7 }

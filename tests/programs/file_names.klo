@@ -1,19 +1,19 @@
-// a/b/c.tar.gz  | c.tar.gz | c.tar | gz | a/b | a/b/c.tar.gz/n.txt
-// a/b/          | b | b |  | a | a/b/n.txt
-// x             | x | x |  |  | x/n.txt
-// /x            | x | x |  | / | /x/n.txt
-// /             |  |  |  |  | /n.txt
-// C:/x          | x | x |  | C:/ | C:/x/n.txt
-// C:\a\b.txt    | b.txt | b | txt | C:\a | C:\a\b.txt/n.txt
-// .gitignore    | .gitignore | .gitignore |  |  | .gitignore/n.txt
-// a.            | a. | a |  |  | a./n.txt
-//               |  |  |  |  | /n.txt
-// C:x.y         | x.y | x | y | C: | C:x.y/n.txt
-// //s/a         | a | a |  | //s | //s/a/n.txt
-// ["/b.txt", "/in/c.txt", "/in/deep/a.txt"] 9 xin chào
-// true true
-// true
-// true ["-"]
+# a/b/c.tar.gz  | c.tar.gz | c.tar | gz | a/b | a/b/c.tar.gz/n.txt
+# a/b/          | b | b |  | a | a/b/n.txt
+# x             | x | x |  |  | x/n.txt
+# /x            | x | x |  | / | /x/n.txt
+# /             |  |  |  |  | /n.txt
+# C:/x          | x | x |  | C:/ | C:/x/n.txt
+# C:\a\b.txt    | b.txt | b | txt | C:\a | C:\a\b.txt/n.txt
+# .gitignore    | .gitignore | .gitignore |  |  | .gitignore/n.txt
+# a.            | a. | a |  |  | a./n.txt
+#               |  |  |  |  | /n.txt
+# C:x.y         | x.y | x | y | C: | C:x.y/n.txt
+# //s/a         | a | a |  | //s | //s/a/n.txt
+# ["/b.txt", "/in/c.txt", "/in/deep/a.txt"] 9 xin chào
+# true true
+# true
+# true ["-"]
 
 fn main() {
   for p in ["a/b/c.tar.gz", "a/b/", "x", "/x", "/", "C:/x", "C:\\a\\b.txt", ".gitignore", "a.", "", "C:x.y", "//s/a"] {

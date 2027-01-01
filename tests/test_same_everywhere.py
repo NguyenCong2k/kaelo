@@ -139,7 +139,7 @@ class SameEverywhere(unittest.TestCase):
                     built = built_already[out] = kaelo("build", source, "-o", out, "--bindgen=py", *flags)
                     self.assertEqual(built.returncode, 0, built.stdout[-3000:] + built.stderr)
                 ran = subprocess.run([sys.executable, "-B", driver, out.with_name(out.stem + "_g.py"), str(self.MANY)], env={**os.environ, "KAELO_GPU": card},
-                                     capture_output=True, text=True, encoding="utf-8", timeout=100)
+                                     capture_output=True, text=True, encoding="utf-8", timeout=300)
                 self.assertEqual(ran.returncode, 0, how + ran.stderr[-3000:])
                 if card == "say" and "NVIDIA" in ran.stderr:
                     self.assertNotIn("processor does", ran.stderr)

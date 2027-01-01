@@ -1,6 +1,6 @@
 """Expression and match type checking (Sema Pass 2c)."""
 from __future__ import annotations
-from core.layout import FLOAT_TYPES, INT_TYPES, NUM_TYPES, SIGNED_INTS
+from core.layout import FLOAT_MAX, FLOAT_TYPES, INT_TYPES, NUM_TYPES, SIGNED_INTS, float_fits
 
 
 from syntax import hints
@@ -37,6 +37,8 @@ EMPTY = {f"{type_node(typ).head}::{op}": typ for typ in UNKNOWN for op in ("new"
 
 def _only_written(e) -> bool:
     """Whether `e` is made of plain numbers alone, so that its use says which whole number it is."""
+    if isinstance(e, IfExpr) and not e.unsafe and not e.then_stmts and not e.else_stmts and e.then_expr is not None and e.else_expr is not None:
+        return _only_written(e.then_expr) and _only_written(e.else_expr)
     return isinstance(e, Lit) and not e.suffix or isinstance(e, (Unary, Binary)) and all(map(_only_written, operands(e)))
 
 
@@ -80,8 +82,11 @@ class ExpressionsMixin:
     def _is_numeric_lit(self, node) -> bool:
         if self._is_int_lit(node) or self._is_float_lit(node):
             return True
-        return isinstance(node, Unary) and node.op == "-" and (
-            self._is_int_lit(node.operand) or self._is_float_lit(node.operand))
+        if isinstance(node, Unary) and node.op == "-":
+            return self._is_int_lit(node.operand) or self._is_float_lit(node.operand)
+        if isinstance(node, IfExpr) and not node.unsafe and not node.then_stmts and not node.else_stmts and node.then_expr is not None and node.else_expr is not None:
+            return self._is_numeric_lit(node.then_expr) and self._is_numeric_lit(node.else_expr)
+        return False
 
     def _store(self, e, typ: str) -> str:
         if is_a(typ, "Option", "Result"):
@@ -568,14 +573,25 @@ class ExpressionsMixin:
                 self.error(ErrorCode.E204_TYPE_MISMATCH, f"bool literal cannot be used as {expected}", e)
             return self._store(e, "bool")
         if isinstance(e.value, float):
-            return self._store(e, e.suffix or ("f32" if expected == "f32" else "f64"))
+            typ = e.suffix or ("f32" if expected == "f32" else "f64")
+            if not float_fits(e.value, typ):
+                self.error(ErrorCode.E103_INVALID_LITERAL, f"literal out of range for {typ}", e,
+                           suggested_fix=f"the largest {typ} is {FLOAT_MAX.get(typ, FLOAT_MAX['f64'])}")
+            return self._store(e, typ)
         if isinstance(e.value, int):
             if e.suffix:
                 typ = e.suffix
             elif expected in FLOAT_TYPES:
-                if int(float(e.value)) != e.value:
+                try:
+                    value = float(e.value)
+                except OverflowError:
+                    self.error(ErrorCode.E103_INVALID_LITERAL, f"literal out of range for {expected}", e)
+                    return self._store(e, expected)
+                if int(value) != e.value:
                     self.error(ErrorCode.E103_INVALID_LITERAL, f"{e.value} has no exact {expected} value", e)
-                return self._record(e, self._new(e, Lit, value=float(e.value)), expected)
+                elif not float_fits(value, expected):
+                    self.error(ErrorCode.E103_INVALID_LITERAL, f"literal out of range for {expected}", e)
+                return self._record(e, self._new(e, Lit, value=value), expected)
             else:
                 typ = expected if expected in INT_TYPES else "i64"
             lo, hi = int_range(typ)

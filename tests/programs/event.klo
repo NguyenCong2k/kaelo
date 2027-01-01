@@ -1,5 +1,5 @@
-// true false
-// [Counter { n: 2 }, Logger { lines: ["hi", "quit"] }]
+# true false
+# [Counter { n: 2 }, Logger { lines: ["hi", "quit"] }]
 
 interface Handler { mut fn on(e: str) -> bool }
 struct Counter: Handler {

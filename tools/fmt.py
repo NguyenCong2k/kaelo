@@ -51,7 +51,7 @@ class Piece:
 
     @property
     def is_comment(self):
-        return self.text.startswith("//")
+        return self.text.startswith("#")
 
     @property
     def ends_value(self):
@@ -133,7 +133,7 @@ def cut(rows) -> list[Row]:
                 out.append(Row([]))
     joined = []
     for row in out:
-        first, above = row.pieces[0].text, joined[-1].pieces if joined else [Piece("//", 0, 0)]
+        first, above = row.pieces[0].text, joined[-1].pieces if joined else [Piece("#", 0, 0)]
         if not above[-1].is_comment and (first in ("else", "elif") and above[0].text == "}" or first == "{" and len(row.pieces) == 1
                                          and above[0].text not in CLAUSES and above[-1].text not in SIGNS | {",", "(", "[", "{", "}"}
                                          and above[0].text in HEADS):
@@ -257,7 +257,7 @@ def files_of(target: str) -> list[Path]:
 
 def place_of(source: str, name: str) -> tuple[int, int] | None:
     """Where the function `name`, or `Type.name`, begins, with its attributes, and where it ends."""
-    found = [Piece(source[a:b], a, b) for a, b in pieces(source) if not source.startswith("//", a)]
+    found = [Piece(source[a:b], a, b) for a, b in pieces(source) if not source.startswith("#", a)]
     owner, depth, begin = None, 0, None
     for i, p in enumerate(found):
         if begin is None:
@@ -326,7 +326,19 @@ def replace_fn(ns) -> int:
     """Nothing is written unless the program is right with the new function and contracts stay intact."""
     path = Path(ns.file)
     resolved = path.resolve()
-    source, new = read_source(path), (read_source(Path(ns.new)) if ns.new else sys.stdin.read()).strip()
+    source = read_source(path)
+    if ns.new:
+        new = read_source(Path(ns.new))
+    else:
+        binary = getattr(sys.stdin, "buffer", None)
+        if binary is not None:  # stdin is bytes from a pipe: read it as UTF-8, BOM and all, on every Windows language
+            try:
+                new = binary.read().decode("utf-8-sig")
+            except UnicodeDecodeError as wrong:
+                refuse(f"the new function is not valid UTF-8 (byte {wrong.start})", "save it as UTF-8")
+        else:
+            new = sys.stdin.read().removeprefix("\ufeff")
+    new = new.strip()
     parse_source(source, str(path))
     place = place_of(source, ns.name)
     if place is None:

@@ -1,4 +1,4 @@
-// Maps and sets. `pub fn map_values(m)` is the method `m.values()`.
+# Maps and sets. `pub fn map_values(m)` is the method `m.values()`.
 
 fn key_text(mut out: str, part: str) {
   out.__push_word(part.len as int)
@@ -13,7 +13,7 @@ fn key_text_at(text: str, mut at: usize) -> str {
   let from = at
   at += size
   var out = ""
-  for b in text.as_bytes()[from..at] { out.push_byte(b) }  // the bytes of a number stand behind it: `text[a..b]` would take them for half a letter
+  for b in text.as_bytes()[from..at] { out.push_byte(b) }  # the bytes of a number stand behind it: `text[a..b]` would take them for half a letter
   out
 }
 
@@ -58,7 +58,7 @@ fn equal_sets[T](a: HashSet[T], b: HashSet[T]) -> bool {
   true
 }
 
-// What stands in both maps gets the value of `other`.
+# What stands in both maps gets the value of `other`.
 pub fn map_extend[K, V](mut m: Map[K, V], other: Map[K, V]) {
   for (k, v) in other { m[k] = v.clone() }
 }
@@ -78,7 +78,7 @@ pub fn set_difference[T: Hash](a: Set[T], b: Set[T]) -> Set[T] {
   for x in a { if not b.contains(x) { out.insert(x) } }
   out
 }
-// Whether everything in `a` is in `b` too.
+# Whether everything in `a` is in `b` too.
 pub fn set_is_subset[T: Hash](a: Set[T], b: Set[T]) -> bool {
   for x in a { if not b.contains(x) { return false } }
   true

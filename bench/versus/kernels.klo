@@ -1,4 +1,4 @@
-// The kernels of kernels.cpp and kernels.rs in Kaelo.
+# The kernels of kernels.cpp and kernels.rs in Kaelo.
 
 struct Body { x: float, y: float, z: float, vx: float, vy: float, vz: float, m: float }
 

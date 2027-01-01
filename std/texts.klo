@@ -1,4 +1,4 @@
-// Texts, and bytes as the characters of ASCII. `pub fn text_lines(text)` is the method `text.lines()`, `byte_is_digit(c)` is `c.is_digit()`.
+# Texts, and bytes as the characters of ASCII. `pub fn text_lines(text)` is the method `text.lines()`, `byte_is_digit(c)` is `c.is_digit()`.
 
 fn pad(text: str, width: usize, side: u8) -> str {
   let shown = width_of(text)
@@ -14,9 +14,9 @@ fn pad(text: str, width: usize, side: u8) -> str {
   out
 }
 
-// The same letter as a capital, or as a small one: Latin with the accents of Europe and Vietnam, Greek, Cyrillic.
+# The same letter as a capital, or as a small one: Latin with the accents of Europe and Vietnam, Greek, Cyrillic.
 fn letter_as(code: int, capital: bool) -> int {
-  // Two letters side by side, of which the capital comes first and is even or odd.
+  # Two letters side by side, of which the capital comes first and is even or odd.
   let first_even = code >= 256 and code <= 303 or code >= 306 and code <= 311 or code >= 330 and code <= 375
     or code == 416 or code == 417 or code >= 7840 and code <= 7935
   let first_odd = code >= 313 and code <= 328 or code >= 377 and code <= 382 or code == 431 or code == 432
@@ -24,7 +24,7 @@ fn letter_as(code: int, capital: bool) -> int {
     let is_capital = (code % 2 == 0) == first_even
     return if is_capital == capital { code } else if capital { code - 1 } else { code + 1 }
   }
-  // The accents of Greek, and the one letter of Latin whose capital lies far away.
+  # The accents of Greek, and the one letter of Latin whose capital lies far away.
   for (small, big) in [(255, 376), (940, 902), (941, 904), (942, 905), (943, 906), (970, 938), (971, 939), (972, 908), (973, 910), (974, 911)] {
     if code == if capital { small } else { big } { return if capital { big } else { small } }
   }
@@ -54,7 +54,7 @@ fn in_case(text: str, capital: bool) -> str {
       while end < bytes.len and bytes[end] & 192 == 128 { end += 1 }
       let code = code_at(bytes[i..end])
       let other = letter_as(code, capital)
-      // What is no letter stays as it is, also bytes that only look like the beginning of one.
+      # What is no letter stays as it is, also bytes that only look like the beginning of one.
       if other != code and text_of_code(code).len == end - i { push_code(mut out, other) }
       else { for k in i..end { out.push_byte(bytes[k]) } }
       i = end
@@ -65,7 +65,7 @@ fn in_case(text: str, capital: bool) -> str {
 pub fn text_upper(text: str) -> str { in_case(text, true) }
 pub fn text_lower(text: str) -> str { in_case(text, false) }
 
-// How many characters, where `len` is how many bytes.
+# How many characters, where `len` is how many bytes.
 fn width_of(text: str) -> usize { text.as_bytes().count(|c| (c & 192) != 128) }
 pub fn text_char_count(text: str) -> usize { width_of(text) }
 
@@ -95,7 +95,7 @@ pub fn text_lines(text: str) -> [str] {
   out
 }
 
-// The characters, each as a text of its own.
+# The characters, each as a text of its own.
 pub fn text_chars(text: str) -> [str] {
   let bytes = text.as_bytes()
   var out: [str] = []
@@ -136,7 +136,7 @@ fn text_of_byte(c: u8) -> str {
   out
 }
 
-// The character with this number, as UTF-8.
+# The character with this number, as UTF-8.
 fn text_of_code(code: int) -> str {
   var out = ""
   push_code(mut out, code)
@@ -161,7 +161,7 @@ fn push_code(mut out: str, code: int) {
   }
 }
 
-// The number of the first character.
+# The number of the first character.
 fn code_of(text: str) -> int {
   if text.is_empty() { panic("ord() of an empty text") }
   code_at(text.as_bytes())
@@ -215,9 +215,9 @@ pub fn text_is_space(text: str) -> bool { text.len > 0 and text.as_bytes().all(|
 pub fn text_is_upper(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| not byte_is_lower(c)) and text.as_bytes().any(|c| byte_is_upper(c)) }
 pub fn text_is_lower(text: str) -> bool { text.len > 0 and text.as_bytes().all(|c| not byte_is_upper(c)) and text.as_bytes().any(|c| byte_is_lower(c)) }
 
-// Takes as long for a wrong password that begins right as for any other of its length.
+# Takes as long for a wrong password that begins right as for any other of its length.
 fn same_secret(a: str, b: str) -> bool { secret.__differ(a, b) == 0 }
-// The bytes are gone from memory too, not only from the variable.
+# The bytes are gone from memory too, not only from the variable.
 fn wipe(mut text: str) {
   secret.__wipe(text)
   text = ""
@@ -246,7 +246,7 @@ pub fn text_to_float(text: str) -> float? {
   match text.__parse_f64() { x => x, fail _ => None }
 }
 
-// A text as it is written in a program, so that where it ends can be seen.
+# A text as it is written in a program, so that where it ends can be seen.
 fn quoted(text: str) -> str {
   var out = "\""
   for c in text {
@@ -260,7 +260,7 @@ fn quoted(text: str) -> str {
   out + "\""
 }
 
-// The first letter as a capital, the rest as it is.
+# The first letter as a capital, the rest as it is.
 pub fn text_capitalize(text: str) -> str {
   let letters = text.chars()
   if letters.is_empty() { return "" }

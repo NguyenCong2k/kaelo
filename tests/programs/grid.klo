@@ -1,4 +1,4 @@
-// steps: 7
+# steps: 7
 
 const DIRS = [(0, 1), (1, 0), (0, -1), (-1, 0)]
 fn bfs(grid: [str], start: (int, int), goal: (int, int)) -> int? {

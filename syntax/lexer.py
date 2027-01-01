@@ -13,8 +13,7 @@ SYMBOLS = (  # longest first
     *"+-*/%(){},.:=<>[]&|^~@?!;",
 )
 ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "'": "'", '"': '"', "\\": "\\"}
-DIVISOR = re.compile(r"//\s*(\w+)\s*([)\]]*)\s*")  # what stands behind 'n' in 'n // 2', which is no division here
-CHAR_HINTS = {"#": "comments start with '//'", "$": "write f\"...{value}...\" to put a value into text",
+CHAR_HINTS = {"$": "write f\"...{value}...\" to put a value into text",
               "`": "text goes in double quotes", "'": "text goes in double quotes; single quotes hold one character"}
 # What turns the direction of text around, what has no width, and four letters that look like nothing. The joiners U+200C and
 # U+200D stay: Persian and emoji are written with them, and no name can hold one.
@@ -22,7 +21,11 @@ HIDDEN = re.compile("[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\
 SYMBOL = re.compile("|".join(map(re.escape, SYMBOLS)))
 SPACE = re.compile(r"[ \t\r\n]+")
 WORD = re.compile(r"[^\W\d]\w*")
-NUMBER = re.compile(r"0[xX][0-9a-fA-F_]+|0[bB][01_]+|(?:\d[\d_]*)(?:\.(?!\.)\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?")
+HEX_LITERAL = re.compile(r"0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*")
+BIN_LITERAL = re.compile(r"0[bB][01](?:_?[01])*")
+DECIMAL_LITERAL = re.compile(r"\d(?:_?\d)*(?:\.(?!\.)\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?")
+RADIX_CANDIDATE = re.compile(r"0[xX][0-9A-Za-z_]*|0[bB][0-9A-Za-z_]*")
+TUPLE_INDEX = re.compile(r"\d+")
 
 
 @dataclass(slots=True, eq=False)
@@ -63,7 +66,8 @@ def pieces(source: str) -> list[tuple[int, int]]:
 
 class _Lexer:
     def __init__(self, source: str, filename: str):
-        self.source, self.filename, self.i = source, filename, 0
+        self.source, self.filename = source, filename
+        self.i = 1 if source.startswith("\ufeff") else 0
         self.pieces = []
         self.stop, self.brace = len(source), None  # inside {...} of an f-string: where it ends at the latest, and where it began
         self.lines = [0, *(m.end() for m in re.finditer("\n", source))]
@@ -85,16 +89,14 @@ class _Lexer:
             start, ch = self.i, src[self.i]
             if ch in " \t\r\n":
                 self.i = min(SPACE.match(src, start).end(), self.stop)
-            elif src.startswith("//", start):
+            elif ch == "#":
                 end = src.find("\n", start)
                 self.i = self.stop if end < 0 else min(end, self.stop)
-                if divisor := DIVISOR.fullmatch(src, start, self.i):
-                    line = src[src.rfind("\n", 0, start) + 1:start]
-                    if re.search(r"[\w)\]]\s*$", line) and (divisor[2] or divisor[1].isdigit() and re.search(r"=|\breturn\b", line)):
-                        self.fail(f"a comment begins here, so nothing is divided by {divisor[1]}", start,
-                                  fix="'/' between two whole numbers gives a whole number; a comment needs words")
+            elif src.startswith("//", start):
+                self.fail("a comment starts with '#', not '//'", start,
+                          fix="write '#' for a comment; '/' between two whole numbers already gives a whole number")
             elif src.startswith("/*", start):
-                self.fail("a comment starts with '//' and ends with the line", fix="write '//' in front of every line of it")
+                self.fail("a comment starts with '#' and ends with the line", fix="write '#' in front of every line of it")
             elif src.startswith(('"""', 'f"""'), start):
                 self.several_lines(out, start, ch == "f")
             elif src.startswith('f"', start):
@@ -118,8 +120,34 @@ class _Lexer:
             elif ch.isdigit():
                 # After '.', digits are the place in a tuple: t.0.1 is not the number 0.1.
                 after_dot = out and out[-1].text == "." and out[-1].kind == "SYM"
-                self.i = (re.compile(r"\d+") if after_dot else NUMBER).match(src, start).end()
-                add("NUMBER", src[start:self.i], start)
+                if after_dot:
+                    self.i = TUPLE_INDEX.match(src, start).end()
+                    add("NUMBER", src[start:self.i], start)
+                else:
+                    radix = RADIX_CANDIDATE.match(src, start)
+                    if radix is not None:
+                        text = radix.group(0)
+                        self.i = radix.end()
+                        good = HEX_LITERAL if text[1] in "xX" else BIN_LITERAL
+                        if len(text) == 2:
+                            # ``0x``/``0b`` are also format specs (`{n:0x}`); read the zero here and let the format parser see the letter.
+                            self.i = start + 1
+                            add("NUMBER", "0", start)
+                        else:
+                            if not good.fullmatch(text):
+                                kind = "hexadecimal" if text[1] in "xX" else "binary"
+                                self.i = start
+                                self.fail(f"'{text}' is not a valid {kind} literal", start,
+                                          fix=("write digits after 0x, with at most one '_' between two digits" if kind == "hexadecimal"
+                                               else "write 0 or 1 after 0b, with at most one '_' between two digits"))
+                            add("NUMBER", text, start)
+                    else:
+                        found = DECIMAL_LITERAL.match(src, start)
+                        if found is None:
+                            self.i = start
+                            self.fail(f"unexpected character {ch!r}", code=ErrorCode.E103_INVALID_LITERAL)
+                        self.i = found.end()
+                        add("NUMBER", src[start:self.i], start)
             else:
                 symbol = (found := SYMBOL.match(src, start)) and found[0]
                 if symbol is None:

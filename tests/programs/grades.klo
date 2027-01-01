@@ -1,7 +1,7 @@
-// Ann       9.17 excellent
-// Zoë       6.75 good
-// Cleo      no marks yet
-// ANN, ZOË, CLEO: 5 marks
+# Ann       9.17 excellent
+# Zoë       6.75 good
+# Cleo      no marks yet
+# ANN, ZOË, CLEO: 5 marks
 
 struct Student {
   name: str

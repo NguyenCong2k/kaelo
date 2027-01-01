@@ -1,6 +1,6 @@
-// balance 100
-// need 400 more
-// 1: Ann 100 [100]
+# balance 100
+# need 400 more
+# 1: Ann 100 [100]
 
 enum TxError { Insufficient(int), NotFound(str) }
 struct Account { id: int, owner: str, balance: int, history: [int] }

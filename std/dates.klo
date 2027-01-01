@@ -1,17 +1,17 @@
-// Days and times as a calendar and a clock on the wall show them. They know no time zone.
+# Days and times as a calendar and a clock on the wall show them. They know no time zone.
 
 pub struct Date: Ord {
   year: int
   month: int
   day: int
 
-  // 2026-12-30
+  # 2026-12-30
   pub fn text() -> str { f"{self.year:04}-{self.month:02}-{self.day:02}" }
-  // 1 is Monday, 7 is Sunday.
+  # 1 is Monday, 7 is Sunday.
   pub fn weekday() -> int { (day_number(self) + 719162) % 7 + 1 }
   pub fn days_in_month() -> int { month_days(self.year, self.month) }
   pub fn add_days(count: int) -> Date { date_of(day_number(self) + count) }
-  // The same day of another month, or the last one of a month that is shorter.
+  # The same day of another month, or the last one of a month that is shorter.
   pub fn add_months(count: int) -> Date {
     day_number(self)
     let months = self.year * 12 + self.month - 1 + count
@@ -29,7 +29,7 @@ pub struct DateTime: Ord {
   minute: int = 0
   second: int = 0
 
-  // 2026-12-30 14:05:09
+  # 2026-12-30 14:05:09
   pub fn text() -> str { f"{self.date.text()} {self.hour:02}:{self.minute:02}:{self.second:02}" }
   pub fn add_seconds(count: int) -> DateTime { date_time_of(second_number(self) + count) }
   pub fn seconds_until(other: DateTime) -> int { second_number(other) - second_number(self) }
@@ -47,7 +47,7 @@ fn is_time(hour: int, minute: int, second: int) -> bool {
   hour >= 0 and hour < 24 and minute >= 0 and minute < 60 and second >= 0 and second < 60
 }
 
-// How many days after 1970-01-01. Years are counted from March on, so that a day more in February comes last.
+# How many days after 1970-01-01. Years are counted from March on, so that a day more in February comes last.
 fn day_number(d: Date) -> int {
   if not is_day(d.year, d.month, d.day) { panic(f"there is no day {d.text()}") }
   let year = if d.month <= 2 { d.year - 1 } else { d.year }
@@ -78,7 +78,7 @@ fn date_time_of(number: int) -> DateTime {
 fn date_time() -> DateTime { date_time_of(clock.__local()) }
 fn today() -> Date { date_time().date }
 
-// The number that `text` has from `at` up to `end`, if there are digits only.
+# The number that `text` has from `at` up to `end`, if there are digits only.
 fn digits_at(text: str, at: usize, end: usize) -> int? {
   if end > text.len { return None }
   var number = 0
@@ -88,13 +88,13 @@ fn digits_at(text: str, at: usize, end: usize) -> int? {
   }
   number
 }
-// 2026-12-30, and nothing else: whether 1/2/2026 is in January or February depends on who reads it.
+# 2026-12-30, and nothing else: whether 1/2/2026 is in January or February depends on who reads it.
 pub fn text_to_date(text: str) -> Date? {
   if text.len != 10 or text[4] != '-' or text[7] != '-' { return None }
   let (year, month, day) = (digits_at(text, 0, 4)?, digits_at(text, 5, 7)?, digits_at(text, 8, 10)?)
   if is_day(year, month, day) { Date { year, month, day } } else { None }
 }
-// 2026-12-30 14:05:09, or 2026-12-30T14:05.
+# 2026-12-30 14:05:09, or 2026-12-30T14:05.
 pub fn text_to_date_time(text: str) -> DateTime? {
   let bytes = text.as_bytes()
   if bytes.len != 16 and bytes.len != 19 or bytes[10] != ' ' and bytes[10] != 'T' or bytes[13] != ':' { return None }

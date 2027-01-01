@@ -1,4 +1,4 @@
-// true false
+# true false
 
 fn balanced(s: str) -> bool {
   let close = {")": "(", "]": "[", "}": "{"}

@@ -42,7 +42,8 @@ def read_source(path: Path) -> str:
         return ParseError(Diagnostic(ErrorCode.E104_INVALID_SYNTAX, message, span=Span(str(path), line, 1, 0), suggested_fix=fix))
     try:
         full = path.resolve()
-        return instead[full] if full in instead else path.read_text(encoding="utf-8")
+        text = instead[full] if full in instead else path.read_text(encoding="utf-8")
+        return text.removeprefix("\ufeff")
     except UnicodeDecodeError as exc:
         raise failed(f"source file is not valid UTF-8 (byte {exc.start})", exc.object.count(b"\n", 0, exc.start) + 1, "save the file as UTF-8")
     except OSError as exc:
@@ -74,7 +75,7 @@ def load_program(path: str | Path, target: str | None = None, folders=()) -> Pro
     def visit(file: Path, is_root: bool) -> ModuleUnit:
         if file in units:
             return units[file]
-        text = read_source(file).removeprefix("\ufeff")
+        text = read_source(file)
         program = _tree(text, str(file))
         unit_id = new_id(file.stem)
         open_.append(file)
