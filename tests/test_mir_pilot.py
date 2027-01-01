@@ -124,6 +124,7 @@ class MirPilot(unittest.TestCase):
             "  s }",
             "fn with_contract(n: int) -> int require n > 0 { n }",
             "fn takes_vec(v: [int]) -> int { v[0] }",
+            "fn mut_vec(mut v: [int]) -> int { v.len as int }",
             "fn calls(a: int) -> int { plain(a, 1) }",
             "struct Box { x: int",
             "  fn get() -> int { 1 } }",
@@ -140,8 +141,10 @@ class MirPilot(unittest.TestCase):
         # Contracts are lowered to MIR (Trap + obligation_id) and use the same pilot path.
         self.assertEqual("mir", result.pilot["with_contract"])
         self.assertEqual("mir", result.pilot["calls"])   # simple scalar internal call
+        # Read-only Vec values cross as the by-value %vec struct; mutating Vec still falls back.
+        self.assertEqual("mir", result.pilot["takes_vec"])
+        self.assertIn("parameter v mode 'inout'", result.pilot["mut_vec"])
         # `Box.get` arrives as a method canonical, everything else gives a clear reason.
-        self.assertIn("parameter v type Vec[i64]", result.pilot["takes_vec"])
         self.assertEqual("mir", result.pilot["with_array"])   # fixed arrays cross MIR
         self.assertEqual("mir", result.pilot["Box__get"])      # struct methods cross MIR
         self.assertNotEqual("mir", result.pilot["par"])
@@ -280,14 +283,55 @@ class MirPilot(unittest.TestCase):
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
-        # Unsupported composite shapes keep explicit fallback reasons.
-        vec = "fn takes_vec(v: [int]) -> int { v[0] }\n"
+        # Unsupported composite shapes keep explicit fallback reasons; read-only Vec is covered.
+        vec = "fn takes_vec(v: [int]) -> int { v[0] }\nfn make_vec() -> [int] { [1, 2] }\n"
         _t, _txt, vres, _rep = _generate(vec, pilot=True)
-        self.assertIn("parameter v type", vres.pilot["takes_vec"])
+        self.assertEqual("mir", vres.pilot["takes_vec"])
+        self.assertIn("return type Vec[i64]", vres.pilot["make_vec"])
         box = "fn f(s: str) -> int { s.len as int }\n"
         _t, _txt, bres, _rep = _generate(box, pilot=True)
         self.assertNotEqual("mir", bres.pilot["f"])
         self.assertTrue(bres.pilot["f"])
+
+    def test_pilot_readonly_vec_params_match_ast(self):
+        source = "\n".join([
+            "fn v_len(v: [int]) -> int { v.len as int }",
+            "fn v_index(v: [int], i: usize) -> int { v[i] }",
+            "fn v_sum(v: [int]) -> int {",
+            "  var s = 0",
+            "  for x in v { s += x }",
+            "  s",
+            "}",
+            "fn v_view(v: [int]) -> int {",
+            "  let s = v[1..v.len - 1]",
+            "  (s.first() ?? -1) + (s.last() ?? -2)",
+            "}",
+            "fn v_first(v: [int]) -> int { v.first() ?? -1 }",
+            "fn v_caller(v: [int]) -> int { v_len(v) + v_index(v, 1) + v_sum(v) }",
+            "fn main() -> int {",
+            "  let a = [4, 5, 6]",
+            "  print(v_caller(a), v_view(a), v_first(a))",
+            "  0",
+            "}",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True, profile="release")
+        for name in ("v_len", "v_index", "v_sum", "v_view", "v_first", "v_caller"):
+            self.assertEqual("mir", result.pilot[name], name)
+        self.assertIn("%vec.i64 %arg_0", text)
+        self.assertIn("extractvalue %vec.i64", text)
+        _dt, dtext, _dres, _drep = _generate(source, pilot=True, profile="debug")
+        self.assertIn('!DILocalVariable(name: "v", arg: 1', dtext)
+        self.assertIn('!DICompositeType(tag: DW_TAG_structure_type, name: "Vec[i64]"', dtext)
+        for profile, debug in (("debug", True), ("release", False)):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"vec_{profile}_{'p' if pilot else 'a'}", pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"read-only Vec {profile}")
+            self.assertEqual((0, "23 10 4\n", ""), built[0], profile)
 
     def test_pilot_methods_generics_and_slice_views_match_ast(self):
         source = "\n".join([

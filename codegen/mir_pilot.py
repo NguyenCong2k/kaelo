@@ -23,7 +23,7 @@ from core.tree import (
     Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, PatternBind, RangeExpr, ReturnStmt,
     StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
-from core.types import args_of, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types
+from core.types import args_of, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types, vec_elem
 from sema.common import int_bits, is_unsigned
 from sema.facts.natural import NUMBERS as SORT_NUMBERS
 from sema.names.prelude import of_library
@@ -52,6 +52,12 @@ def _is_scalar(typ: str | None) -> bool:
 def _is_slice(typ: str | None) -> bool:
     elem = slice_elem(typ) if typ else None
     return _is_int(elem)
+
+
+def _is_vec(typ: str | None) -> bool:
+    """Read-only Vec with a scalar element (by-value %vec struct in the AST ABI)."""
+    elem = vec_elem(typ) if typ else None
+    return _is_scalar(elem)
 
 
 def _is_plain(typ: str | None) -> bool:
@@ -144,6 +150,9 @@ def _precheck(emitter, tf) -> str | None:
         elif is_fn_ptr_type(pt):
             if p.mode == "inout":
                 return f"inout function pointer parameter {p.name}"
+        elif _is_vec(pt):
+            if p.mode not in ("", "read"):
+                return f"parameter {p.name} mode {p.mode!r}"
         elif _is_data(pt, typed) and not is_owned_type(pt, typed.owning_structs):
             if p.mode not in ("", "inout"):
                 return f"parameter {p.name} mode {p.mode!r}"
@@ -182,7 +191,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
     for loc in fn.locals:
         if loc.owned:
             return f"owned local {loc.name} ({loc.typ})"
-        if not (data_type(loc.typ) or _is_slice(loc.typ)):
+        if not (data_type(loc.typ) or _is_slice(loc.typ) or _is_vec(loc.typ)):
             return f"local {loc.name} type {loc.typ}"
     modes = fn.param_modes or ("",) * len(fn.params)
     for pid, mode in zip(fn.params, modes):
@@ -297,7 +306,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                     return "call with memory result needs destination"
                 for alid in instr.args:
                     aloc = locals_.get(alid)
-                    if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ)):
+                    if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ) or _is_vec(aloc.typ)):
                         return "call argument type"
                 callee = typed.functions.get(instr.callee)
                 if callee is None:
@@ -310,7 +319,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                     return "call to main"
                 cparams = [callee.param_types.get(p.node_id, p.type) for p in callee.ast.params]
                 if len(cparams) != len(instr.args) or any(
-                        not (data_type(t) or _is_slice(t)) for t in cparams):
+                        not (data_type(t) or _is_slice(t) or _is_vec(t)) for t in cparams):
                     return "callee parameters outside pilot"
                 callee_modes = [p.mode for p in callee.ast.params]
                 if any(mode not in ("", "read", "inout") for mode in callee_modes):
@@ -363,6 +372,8 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                         return "slice_view receiver type"
                     if _is_slice(recv.typ):
                         elem = slice_elem(recv.typ)
+                    elif _is_vec(recv.typ):
+                        elem = vec_elem(recv.typ)
                     elif memory_type(recv.typ) and _array_parts(recv.typ) is not None:
                         elem = _array_parts(recv.typ)[0]
                     else:
@@ -387,6 +398,8 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                         return f"{instr.kind} receiver type"
                     if _is_slice(recv.typ):
                         elem = slice_elem(recv.typ)
+                    elif _is_vec(recv.typ):
+                        elem = vec_elem(recv.typ)
                     elif memory_type(recv.typ) and _array_parts(recv.typ) is not None:
                         elem = _array_parts(recv.typ)[0]
                     else:
@@ -407,6 +420,8 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                         return "__iter_item types"
                     if _is_slice(recv.typ):
                         elem = slice_elem(recv.typ)
+                    elif _is_vec(recv.typ):
+                        elem = vec_elem(recv.typ)
                     elif memory_type(recv.typ) and _array_parts(recv.typ) is not None:
                         elem = _array_parts(recv.typ)[0]
                     else:
@@ -477,16 +492,21 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                 if recv is None:
                     return f"builtin {instr.kind} receiver type"
                 is_arr = memory_type(recv.typ) and _array_parts(recv.typ) is not None
-                if not (_is_slice(recv.typ) or is_arr):
+                is_vec = _is_vec(recv.typ)
+                if not (_is_slice(recv.typ) or is_arr or is_vec):
                     return f"builtin {instr.kind} receiver type"
+                if instr.kind == "__setitem" and is_vec:
+                    return "__setitem on Vec outside pilot"
                 if instr.kind == "lib_len":
                     if len(instr.args) != 1 or instr.result_typ != "usize":
                         return "lib_len signature"
                     continue
                 if len(instr.args) != (2 if instr.kind == "__getitem" else 3):
                     return f"{instr.kind} arity"
-                elem = slice_elem(recv.typ) if _is_slice(recv.typ) else _array_parts(recv.typ)[0]
+                elem = slice_elem(recv.typ) if _is_slice(recv.typ) else vec_elem(recv.typ) if is_vec else _array_parts(recv.typ)[0]
                 if is_arr and not data_type(elem):
+                    return f"{instr.kind} element type {elem}"
+                if is_vec and not _is_scalar(elem):
                     return f"{instr.kind} element type {elem}"
                 idx = locals_.get(instr.args[1])
                 if idx is None or not _is_int(idx.typ):
@@ -647,6 +667,14 @@ class _MirPilot:
         made = self.let(f"insertvalue {{ ptr, i64 }} {made}, i64 {n}, 1", "sll")
         self.line(f"store {{ ptr, i64 }} {made}, ptr {self.slot[lid]}, align 8")
 
+    def _vec_of(self, lid: int) -> tuple[str, str]:
+        typ = self.locals[lid].typ
+        vt = self.em.ll_type(typ)
+        pair = self.let(f"load {vt}, ptr {self.slot[lid]}, align 8", "vlv")
+        p = self.let(f"extractvalue {vt} {pair}, 0", "vp")
+        n = self.let(f"extractvalue {vt} {pair}, 1", "vlen")
+        return p, n
+
     def _value_type(self, typ: str | None) -> bool:
         return _is_plain(typ) or _is_value(typ, self.em.typed)
 
@@ -670,14 +698,14 @@ class _MirPilot:
 
     def _load(self, lid: int) -> str:
         loc = self.locals[lid]
-        if not self._value_type(loc.typ) or _is_slice(loc.typ) or self._mem(loc.typ):
+        if (not self._value_type(loc.typ) and not _is_vec(loc.typ)) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar load of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         return self.let(f"load {ty}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
 
     def _store(self, lid: int, value: str):
         loc = self.locals[lid]
-        if not self._value_type(loc.typ) or _is_slice(loc.typ) or self._mem(loc.typ):
+        if (not self._value_type(loc.typ) and not _is_vec(loc.typ)) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar store of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         self.line(f"store {ty} {value}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
@@ -739,7 +767,7 @@ class _MirPilot:
             self._store_slice(dest, p, n)
         elif self._mem(typ):
             self._memcpy(self.addr(dest), self.addr(source), typ)
-        elif self._value_type(typ):
+        elif self._value_type(typ) or _is_vec(typ):
             self._store(dest, self._load(source))
         else:
             raise _PilotUnsupported(f"copy of {typ}")
@@ -1008,6 +1036,10 @@ def _debug_type(p: _MirPilot, typ: str, seen: tuple[str, ...] = ()) -> int:
         ptr_id = dbg.add_pointer_type("ptr")
         len_id = dbg.add_basic_type("i64", 64, 5)
         tid = dbg.add_struct_type(typ, 128, 64, [("ptr", ptr_id, 0), ("len", len_id, 64)])
+    elif _is_vec(typ):
+        ptr_id = dbg.add_pointer_type("ptr")
+        len_id = dbg.add_basic_type("i64", 64, 5)
+        tid = dbg.add_struct_type(typ, 192, 64, [("ptr", ptr_id, 0), ("len", len_id, 64), ("cap", len_id, 128)])
     elif typ in em.structs:
         fields = em.structs[typ]
         if len(fields) == 1 and fields[0][0] == "__held" or typ in seen:
@@ -1397,9 +1429,13 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         if instr.kind in ("slice_first", "slice_last"):
             recv = instr.args[0]
             recv_typ = p.locals[recv].typ
+            dynamic_len = _is_slice(recv_typ) or _is_vec(recv_typ)
             if _is_slice(recv_typ):
                 base_ptr, length = p._slice_of(recv)
                 elem_typ = slice_elem(recv_typ)
+            elif _is_vec(recv_typ):
+                base_ptr, length = p._vec_of(recv)
+                elem_typ = vec_elem(recv_typ)
             else:
                 elem_typ, count = _array_parts(recv_typ)
                 arr_ty = em.ll_type(recv_typ)
@@ -1420,7 +1456,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             p.out.append(f"{l_some}:")
             p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
             p.line(f"store i32 {some_idx}, ptr {out_base}, align 4")
-            if _is_slice(recv_typ):
+            if dynamic_len:
                 if instr.kind == "slice_first":
                     eptr = base_ptr
                 else:
@@ -1446,6 +1482,9 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             if _is_slice(recv_typ):
                 base, length = p._slice_of(recv)
                 elem = slice_elem(recv_typ)
+            elif _is_vec(recv_typ):
+                base, length = p._vec_of(recv)
+                elem = vec_elem(recv_typ)
             else:
                 elem, count = _array_parts(recv_typ)
                 arr_ty = em.ll_type(recv_typ)
@@ -1482,6 +1521,10 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             elem_typ, count = _array_parts(recv_typ)
             arr_ty = em.ll_type(recv_typ)
             ptr, length = p.addr(recv), str(count)
+        elif _is_vec(recv_typ):
+            elem_typ = vec_elem(recv_typ)
+            arr_ty = None
+            ptr, length = p._vec_of(recv)
         else:
             elem_typ = slice_elem(recv_typ)
             arr_ty = None
