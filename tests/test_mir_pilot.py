@@ -748,6 +748,85 @@ class MirPilot(unittest.TestCase):
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], "debug build with variable metadata")
 
+    def test_pilot_nested_debug_scopes_return_site_and_debugger_steps(self):
+        source = "\n".join([
+            "fn work(n: int) -> int {",
+            "  var total = 0",
+            "  if n > 0 {",
+            "    let a = n + 1",
+            "    total = a",
+            "  } else {",
+            "    total = n - 1",
+            "  }",
+            "  for i in 0..3 {",
+            "    total += i",
+            "  }",
+            "  total",
+            "}",
+            "fn main() -> int { work(3) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True, profile="debug")
+        self.assertEqual("mir", result.pilot["work"])
+        blocks = {int(nid): int(parent) for nid, parent in re.findall(
+            r"^!(\d+) = distinct !DILexicalBlock\(scope: !(\d+),", text, re.M)}
+        sp = int(re.search(r"^!(\d+) = distinct !DISubprogram\(name: \"work\"", text, re.M).group(1))
+        root = [nid for nid, parent in blocks.items() if parent == sp]
+        self.assertEqual(1, len(root), blocks)
+        inner = {nid: parent for nid, parent in blocks.items() if parent == root[0]}
+        self.assertGreaterEqual(len(inner), 3, blocks)
+        scopes = {name: int(nid) for name, nid in re.findall(
+            r'!DILocalVariable\(name: "([^"]+)"(?:, arg: \d+)?, scope: !(\d+)', text)}
+        self.assertEqual(root[0], scopes["n"])
+        self.assertEqual(root[0], scopes["total"])
+        self.assertIn(scopes["a"], inner)
+        self.assertIn(scopes["i"], inner)
+        self.assertNotEqual(scopes["a"], scopes["i"])
+        for scope in (scopes["a"], scopes["i"]):
+            self.assertRegex(text, rf"!DILocation\([^)]*scope: !{scope}\)")
+        ret = re.search(r"ret i64 [^,]+, !dbg !(\d+)", text).group(1)
+        loc = re.search(rf"^!{ret} = !DILocation\(line: (\d+), column: (\d+), scope: !(\d+)\)", text, re.M)
+        self.assertEqual(12, int(loc.group(1)), loc.group(0))
+        self.assertEqual(root[0], int(loc.group(3)))
+
+        simple = "\n".join([
+            "fn work(n: int) -> int {",
+            "  let a = n + 1",
+            "  let b = a * 2",
+            "  b",
+            "}",
+            "fn main() -> int { work(3) }",
+            "",
+        ])
+        import shutil
+        from core.clang import clang, ensure_llvm_path
+        ensure_llvm_path()
+        lldb = Path(clang()).with_name("lldb.exe" if os.name == "nt" else "lldb")
+        if not lldb.is_file():
+            found = shutil.which("lldb")
+            if not found:
+                self.skipTest("lldb is not installed")
+            lldb = Path(found)
+        done, exe = _build(simple, "dbgstep", pilot=True, debug=True)
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        commands = ["--batch",
+                    "-o", "breakpoint set --file case.klo --line 2",
+                    "-o", "run",
+                    "-o", "frame info",
+                    "-o", "thread step-over",
+                    "-o", "frame info",
+                    "-o", "thread step-over",
+                    "-o", "frame info",
+                    "-o", "frame variable",
+                    str(exe)]
+        ran = subprocess.run([str(lldb), *commands], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
+        lines = list(dict.fromkeys(int(n) for n in re.findall(r"frame #\d+: .*case\.klo:(\d+)", ran.stdout)))
+        self.assertEqual([2, 3, 4], lines, ran.stdout + ran.stderr)
+        self.assertRegex(ran.stdout, r"\(long long\) n = 3|\(int64_t\) n = 3|\(long\) n = 3")
+        self.assertRegex(ran.stdout, r"\(long long\) a = 4|\(int64_t\) a = 4|\(long\) a = 4")
+        self.assertRegex(ran.stdout, r"\(long long\) b = 8|\(int64_t\) b = 8|\(long\) b = 8")
+
     def test_pilot_internal_scalar_calls_match_ast(self):
         source = "\n".join([
             "fn add(a: int, b: int) -> int { a + b }",

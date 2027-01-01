@@ -430,19 +430,19 @@ class _Builder:
                            tuple(moved), self._meta_of(bi, meta_extra)))
         return dest
 
-    def _finish_return(self, value_local: int | None) -> None:
+    def _finish_return(self, value_local: int | None, site: int | None = None) -> None:
         if self.ensure_label is None:
             if value_local is None:
                 if self._emit_return_cleanup():
                     return
-                self._terminate(Return(None))
+                self._terminate(Return(None, site))
                 return
             typ = self._local_type(value_local)
             slot = self._new_local("_ret", typ, False, "temp", None, owned=self.types.is_owned(typ))
             self._transfer(slot, value_local)
             if self._emit_return_cleanup():
                 return
-            self._terminate(Return(slot))
+            self._terminate(Return(slot, site))
             return
         if self.result_local is not None:
             if value_local is None:
@@ -610,14 +610,14 @@ class _Builder:
             if s.value is None:
                 if self.ret is not None:
                     raise MirUnsupported("return without value in non-void function", self.name, s)
-                self._finish_return(None)
+                self._finish_return(None, s.node_id)
                 return
             if self.ret is None:
                 raise MirUnsupported("return with value in void function", self.name, s)
             value = self.lower_expr(s.value)
             if value is None or self._local_type(value) != self.ret:
                 raise MirUnsupported("return value type mismatch", self.name, s)
-            self._finish_return(value)
+            self._finish_return(value, s.node_id)
             return
         if isinstance(s, IfStmt):
             self._lower_if_stmt(s)
@@ -2661,7 +2661,7 @@ class _Builder:
                 self._emit(ReleaseVariant(res, src_t, bad_idx, tuple(range(len(src_payload)))))
             fail_val = self._temp(self.ret, "_try_fail", owned=self.types.is_owned(self.ret))
             self._emit(MakeEnum(fail_val, self.ret, dst_bad, tuple(args)))
-        self._finish_return(fail_val)
+        self._finish_return(fail_val, e.node_id)
         if not self.terminated:
             raise MirUnsupported("try failure path did not leave", self.name, e)
         self._switch(ok_label)

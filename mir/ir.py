@@ -287,6 +287,7 @@ class Branch:
 @dataclass(frozen=True)
 class Return:
     value: int | None
+    site: int | None = None  # source ReturnStmt/tail expression node id for debug locations
 
 
 @dataclass(frozen=True)

@@ -18,10 +18,10 @@ from __future__ import annotations
 from core.c_abi import c_ext
 from core.layout import INT_TYPES, PRIM_SIZES, enum_slot_count, flat_slot_len, is_pointer
 from core.tree import (
-    AssignStmt, Binary, BoolOp, BreakStmt, Call, Cast, Compare, CompoundAssignStmt, ContinueStmt,
-    EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt, Lit, Match,
-    MatchArm, MatchPattern, MethodCall, PatternBind, RangeExpr, ReturnStmt, StructLit, TupleIndex,
-    TupleLetStmt, TupleLit, Unary, Var, WhileStmt, walk,
+    AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare, CompoundAssignStmt,
+    ContinueStmt, EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt,
+    Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, PatternBind, RangeExpr, ReturnStmt,
+    StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
 from core.types import args_of, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types
 from sema.common import int_bits, is_unsigned
@@ -585,15 +585,24 @@ class _MirPilot:
         self._certified: dict[int, bool] = {}
         self.dbg_sp: int | None = None
         self.dbg_scope: int | None = None
+        self.node_scope: dict[int, int] = {}
+        self.container_scope: dict[int, int] = {}
+        self.local_scope: dict[int, int] = {}
         self._dbg_type_cache: dict[str, int] = {}
         self._cur_node = emitter.fn
 
     # ---- helpers ----
+    def scope_of(self, node) -> int:
+        if self.dbg_scope is None:
+            return self.dbg_sp or 0
+        nid = getattr(node, "node_id", None)
+        return self.node_scope.get(nid, self.dbg_scope) if nid is not None else self.dbg_scope
+
     def line(self, line: str):
         if (self.em.debug_info is not None and self.dbg_sp is not None
                 and "!dbg !" not in line and not line.endswith(":")):
             node = self._cur_node if self._cur_node is not None else self.em.fn
-            scope = self.dbg_scope if self.dbg_scope is not None else self.dbg_sp
+            scope = self.scope_of(node)
             loc = self.em.debug_info.location(scope, getattr(node, "span", None))
             line = f"{line}, !dbg !{loc}"
         self.out.append("  " + line)
@@ -822,6 +831,7 @@ def _emit_function(p: _MirPilot) -> list[str]:
             fn.name, sym.lstrip("@"), getattr(fn_sp, "file", None), getattr(fn_sp, "line", 1))
         p.dbg_scope = em.debug_info.add_lexical_block(p.dbg_sp, getattr(fn_sp, "line", 1))
         dbg_hdr = f" !dbg !{p.dbg_sp}"
+        _build_debug_scopes(p)
     out = [
         f"; function {em.canonical} (MIR pilot)",
         f"define internal {ret_attr}{ret_ll} {sym}({', '.join(params_ll)}) #0{dbg_hdr} {{",
@@ -881,6 +891,104 @@ def _emit_function(p: _MirPilot) -> list[str]:
         _emit_term(p, block.terminator)
     out.append("}")
     return out
+
+
+def _build_debug_scopes(p: _MirPilot) -> None:
+    """Map AST nodes and locals to nested lexical blocks (function body -> branch/loop/arm)."""
+    dbg, root = p.em.debug_info, p.dbg_scope
+    if dbg is None or root is None:
+        return
+    ast = p.em.tf.ast
+
+    def span_of(parts, fallback):
+        for part in parts if isinstance(parts, (tuple, list)) else (parts,):
+            if isinstance(part, (tuple, list)):
+                found = span_of(part, None)
+                if found is not None:
+                    return found
+            else:
+                span = getattr(part, "span", None)
+                if span is not None:
+                    return span
+        return getattr(fallback, "span", None)
+
+    def child(parent: int, parts, fallback) -> int:
+        span = span_of(parts, fallback)
+        if span is None:
+            return parent
+        return dbg.add_lexical_block(parent, getattr(span, "line", 1), getattr(span, "col", 1))
+
+    def visit(value, scope: int) -> None:
+        if isinstance(value, (tuple, list)):
+            for item in value:
+                visit(item, scope)
+            return
+        if not isinstance(value, Node):
+            return
+        p.node_scope[value.node_id] = scope
+        if isinstance(value, IfStmt):
+            visit(value.test, scope)
+            if value.then_body:
+                then_scope = child(scope, value.then_body, value)
+                p.container_scope[value.node_id] = then_scope
+                visit(value.then_body, then_scope)
+            if value.else_body:
+                visit(value.else_body, child(scope, value.else_body, value))
+            return
+        if isinstance(value, (WhileStmt, ForStmt)):
+            if isinstance(value, WhileStmt):
+                visit(value.test, scope)
+            else:
+                visit(value.iterable, scope)
+            if value.body:
+                body_scope = child(scope, value.body, value)
+                p.container_scope[value.node_id] = body_scope
+                visit(value.body, body_scope)
+            return
+        if isinstance(value, LockStmt):
+            visit(value.mutex, scope)
+            if value.body:
+                body_scope = child(scope, value.body, value)
+                p.container_scope[value.node_id] = body_scope
+                visit(value.body, body_scope)
+            return
+        if isinstance(value, UnsafeStmt):
+            if value.body:
+                body_scope = child(scope, value.body, value)
+                p.container_scope[value.node_id] = body_scope
+                visit(value.body, body_scope)
+            return
+        if isinstance(value, IfExpr):
+            visit(value.test, scope)
+            if value.then_stmts or value.then_expr is not None:
+                visit((value.then_stmts, value.then_expr), child(scope, (value.then_stmts, value.then_expr), value))
+            if value.else_stmts or value.else_expr is not None:
+                visit((value.else_stmts, value.else_expr), child(scope, (value.else_stmts, value.else_expr), value))
+            return
+        if isinstance(value, BlockExpr):
+            if value.statements or value.tail is not None:
+                visit((value.statements, value.tail), child(scope, (value.statements, value.tail), value))
+            return
+        if isinstance(value, Match):
+            visit(value.scrutinee, scope)
+            for arm in value.arms:
+                arm_scope = child(scope, (arm.pattern, arm.body), arm) if arm.body is not None else scope
+                p.node_scope[arm.node_id] = arm_scope
+                p.container_scope[arm.node_id] = arm_scope
+                visit(arm.pattern, arm_scope)
+                visit(arm.body, arm_scope)
+            return
+        if isinstance(value, ClosureExpr):
+            if value.body is not None:
+                visit(value.body, child(scope, value.body, value))
+            return
+        for part in value.PARTS:
+            visit(getattr(value, part), scope)
+
+    visit(ast, root)
+    for loc in p.fn.locals:
+        source = loc.source_node
+        p.local_scope[loc.id] = (p.container_scope.get(source) or p.node_scope.get(source) or root)
 
 
 def _debug_type(p: _MirPilot, typ: str, seen: tuple[str, ...] = ()) -> int:
@@ -966,7 +1074,8 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
         span = getattr(node, "span", None) or getattr(em.fn, "span", None)
         line = getattr(span, "line", 1) or 1
         type_id = _debug_type(p, loc.typ)
-        var_id = dbg.add_variable(p.dbg_scope, loc.name, line, type_id,
+        scope_id = p.local_scope.get(loc.id, p.dbg_scope)
+        var_id = dbg.add_variable(scope_id, loc.name, line, type_id,
                                   arg=param_indices.get(loc.id))
         ptr = f"{p.slot[loc.id]}_d" if p._mem(loc.typ) else p.slot[loc.id]
         out.append(dbg.declare_line(ptr, var_id))
