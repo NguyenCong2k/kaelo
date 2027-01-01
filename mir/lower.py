@@ -36,11 +36,11 @@ from mir.ir import (
     Compare as MirCompare, Const, Copy, Drop, EnumDef, EnumTest, Forget, FnRef, GetField, GetTuple,
     GetVariantField,
     Intrinsic as MirIntrinsic, Invoke, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction, MirProgram,
-    MirUnsupported, Move, ReleaseVariant, Return, SCALAR_TYPES, StructDef, TEXT_TYPES, TextConvert,
+    MirUnsupported, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, StructDef, TEXT_TYPES, TextConvert,
     TextEqual, TextLength, Trap, TrapText, Unary as MirUnary, Unreachable,
 )
 from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, method_result, to_f32
-from mir.verify import verify_program
+from mir.verify import verify_function, verify_program
 
 NUMERIC_TYPES = INT_TYPES | FLOAT_TYPES
 
@@ -2871,7 +2871,7 @@ class _Builder:
 class _Lowerer:
     def __init__(self, typed, contract_policy=None):
         self.typed = typed
-        self.contract_policy = contract_policy or {}
+        self.contract_policy = {} if contract_policy is None else contract_policy
         self.result: dict[str, MirFunction] = {}
         self.in_progress: set[str] = set()
         self.structs = tuple(
@@ -2956,6 +2956,71 @@ class _Lowerer:
         fn = builder.build()
         self.in_progress.discard(name)
         self._register_lowered(name, builder, fn)
+
+
+class LoweringSession:
+    """One lowerer shared across codegen pilot functions; each new MIR function is verified once."""
+
+    def __init__(self, typed, contract_policy=None):
+        self.typed = typed
+        self.lowerer = _Lowerer(typed, contract_policy)
+        self._verified: set[str] = set()
+        struct_names = [s.name for s in self.lowerer.structs]
+        enum_names = [e.name for e in self.lowerer.enums]
+        if len(set(struct_names)) != len(struct_names):
+            raise MirVerifyError("duplicate MIR struct definition")
+        if len(set(enum_names)) != len(enum_names):
+            raise MirVerifyError("duplicate MIR enum definition")
+        if set(struct_names) & set(enum_names):
+            raise MirVerifyError("type is defined as both struct and enum")
+
+    def _effective(self, name: str, entry):
+        tf = self.typed.functions.get(name)
+        if tf is None:
+            return None
+        def selected(clauses, allowed):
+            if allowed is None:
+                return tuple(range(len(clauses)))
+            chosen = set(allowed)
+            return tuple(i for i in range(len(clauses)) if i in chosen)
+        if not entry:
+            return selected(tf.ast.requires, None), selected(tf.ast.ensures, None)
+        return (selected(tf.ast.requires, entry.get("requires")),
+                selected(tf.ast.ensures, entry.get("ensures")))
+
+    def lower(self, name: str, contract_policy=None):
+        entry = contract_policy.get(name) if contract_policy else None
+        new_eff = self._effective(name, entry)
+        prev_eff = self._effective(name, self.lowerer.contract_policy.get(name))
+        before = set(self.lowerer.result)
+        if name in self.lowerer.result and prev_eff != new_eff:
+            self.lowerer.result.pop(name, None)
+            self._verified.discard(name)
+            before.discard(name)
+        if entry is not None and (name not in self.lowerer.result or prev_eff != new_eff):
+            self.lowerer.contract_policy[name] = entry
+        self.lowerer.in_progress.discard(name)
+        try:
+            self.lowerer.ensure(name)
+        except Exception:
+            for added in set(self.lowerer.result) - before:
+                self.lowerer.result.pop(added, None)
+                self._verified.discard(added)
+            self.lowerer.in_progress.clear()
+            raise
+        added = [n for n in self.lowerer.result if n not in before or n not in self._verified]
+        if added:
+            functions = dict(self.lowerer.result)
+            try:
+                for n in added:
+                    verify_function(self.lowerer.result[n], functions, self.lowerer.types)
+            except Exception:
+                for n in added:
+                    self.lowerer.result.pop(n, None)
+                    self._verified.discard(n)
+                raise
+            self._verified.update(added)
+        return self.lowerer.result[name]
 
 
 def lower_program(typed, entries: str | Iterable[str], *, contract_policy=None) -> MirProgram:

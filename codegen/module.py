@@ -54,11 +54,12 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None,
     from . import card
     result.card = card.Card(typed, cfg, result, plan) if cfg.gpu and cfg.target in card.TARGETS else None
     parts, inner_types, wrong = [], [], []
+    pilot_cache = {} if cfg.mir_pilot else None
     for name in typed.function_order:
         emitter = FunctionEmitter(typed.functions[name], typed, cfg, result, plan)
         try:
             if cfg.mir_pilot:
-                pilot_lines, pilot_status = try_mir_pilot(emitter)
+                pilot_lines, pilot_status = try_mir_pilot(emitter, pilot_cache)
             else:
                 pilot_lines, pilot_status = None, "pilot disabled"
             result.pilot[name] = pilot_status

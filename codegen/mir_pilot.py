@@ -514,33 +514,40 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
     return None
 
 
-def try_emit(emitter) -> tuple[list[str] | None, str]:
+def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]:
     """Try to emit one function through MIR -> LLVM; (lines, "mir") or (None, fallback reason)."""
     reason = _precheck(emitter, emitter.tf)
     if reason is not None:
         return None, reason
     try:
         from mir.ir import MirUnsupported
-        from mir.lower import lower_program
+        from mir.lower import LoweringSession
     except Exception as wrong:  # pragma: no cover - import failure is a build environment problem
         return None, f"mir import failed: {wrong}"
     tf = emitter.tf
-    if emitter.config.profile == "debug":
-        require_indices = tuple(range(len(tf.ast.requires)))
-        ensure_indices = tuple(range(len(tf.ast.ensures)))
+    if tf.ast.requires or tf.ast.ensures:
+        if emitter.config.profile == "debug":
+            require_indices = tuple(range(len(tf.ast.requires)))
+            ensure_indices = tuple(range(len(tf.ast.ensures)))
+        else:
+            require_indices = tuple(emitter.contract_plan.checked_requires(
+                emitter.typed, tf, emitter.config))
+            ensure_indices = tuple(emitter.contract_plan.kept.get(emitter.canonical, ()))
+        contract_policy = {emitter.canonical: {"requires": require_indices,
+                                               "ensures": ensure_indices}}
     else:
-        require_indices = tuple(emitter.contract_plan.checked_requires(
-            emitter.typed, tf, emitter.config))
-        ensure_indices = tuple(emitter.contract_plan.kept.get(emitter.canonical, ()))
-    contract_policy = {emitter.canonical: {"requires": require_indices,
-                                           "ensures": ensure_indices}}
+        contract_policy = None
+    if cache is not None:
+        session = cache.get("session")
+        if session is None:
+            session = LoweringSession(emitter.typed)
+            cache["session"] = session
+    else:
+        session = LoweringSession(emitter.typed)
     try:
-        program = lower_program(emitter.typed, [emitter.canonical],
-                                contract_policy=contract_policy)
+        fn = session.lower(emitter.canonical, contract_policy)
     except MirUnsupported as wrong:
         return None, f"mir unsupported: {wrong.reason}"
-    try:
-        fn = program.function(emitter.canonical)
     except KeyError:
         return None, "mir function missing"
     evidence = {node: dict(pairs) for node, pairs in fn.check_evidence}
