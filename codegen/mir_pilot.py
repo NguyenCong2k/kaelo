@@ -363,6 +363,44 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                     if instr.dest not in locals_ or locals_[instr.dest].typ != instr.result_typ:
                         return "slice_view destination type"
                     continue
+                if instr.kind in ("slice_first", "slice_last"):
+                    if typed is None:
+                        return f"{instr.kind} requires a typed program"
+                    if not instr.has_receiver or len(instr.args) != 1:
+                        return f"{instr.kind} receiver"
+                    recv = locals_.get(instr.args[0])
+                    if recv is None:
+                        return f"{instr.kind} receiver type"
+                    if _is_slice(recv.typ):
+                        elem = slice_elem(recv.typ)
+                    elif memory_type(recv.typ) and _array_parts(recv.typ) is not None:
+                        elem = _array_parts(recv.typ)[0]
+                    else:
+                        return f"{instr.kind} receiver type"
+                    opt = instr.result_typ
+                    if _is_int(elem) and opt in typed.enums and not typed.lies_in_memory(opt):
+                        names = {vn for vn, _p in typed.enums[opt]}
+                        if {"Some", "None"} <= names and instr.dest in locals_ \
+                                and locals_[instr.dest].typ == opt:
+                            continue
+                    return f"{instr.kind} result type {opt}"
+                if instr.kind == "__iter_item":
+                    if not instr.has_receiver or len(instr.args) != 2:
+                        return "__iter_item signature"
+                    recv = locals_.get(instr.args[0])
+                    idx = locals_.get(instr.args[1])
+                    if recv is None or idx is None or not _is_int(idx.typ):
+                        return "__iter_item types"
+                    if _is_slice(recv.typ):
+                        elem = slice_elem(recv.typ)
+                    elif memory_type(recv.typ) and _array_parts(recv.typ) is not None:
+                        elem = _array_parts(recv.typ)[0]
+                    else:
+                        return "__iter_item receiver type"
+                    if not _is_int(elem) or instr.result_typ != elem \
+                            or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
+                        return "__iter_item element type"
+                    continue
                 if instr.kind == "array_of":
                     if typed is None:
                         return "array_of requires a typed program"
@@ -970,6 +1008,51 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         p._store(instr.dest, res)
         return
     if isinstance(instr, Builtin):
+        if instr.kind in ("slice_first", "slice_last"):
+            recv = instr.args[0]
+            recv_typ = p.locals[recv].typ
+            if _is_slice(recv_typ):
+                base_ptr, length = p._slice_of(recv)
+                elem_typ = slice_elem(recv_typ)
+            else:
+                elem_typ, count = _array_parts(recv_typ)
+                arr_ty = em.ll_type(recv_typ)
+                base_ptr, length = p.slot[recv], str(count)
+            opt = instr.result_typ
+            ot = em.ll_type(opt)
+            out_base = p.slot[instr.dest]
+            variants = em.enums[opt]
+            some_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "Some")
+            none_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "None")
+            empty = p.let(f"icmp eq i64 {length}, 0", "isemp")
+            l_none, l_some, l_done = p.label("onone"), p.label("osome"), p.label("oend")
+            p.line(f"br i1 {empty}, label %{l_none}, label %{l_some}")
+            p.out.append(f"{l_none}:")
+            p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
+            p.line(f"store i32 {none_idx}, ptr {out_base}, align 4")
+            p.line(f"br label %{l_done}")
+            p.out.append(f"{l_some}:")
+            p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
+            p.line(f"store i32 {some_idx}, ptr {out_base}, align 4")
+            if _is_slice(recv_typ):
+                if instr.kind == "slice_first":
+                    eptr = base_ptr
+                else:
+                    last = p.let(f"sub i64 {length}, 1", "lasti")
+                    eptr = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {base_ptr}, i64 {last}", "lastp")
+            else:
+                idx = "0" if instr.kind == "slice_first" else str(count - 1)
+                eptr = p.let(f"getelementptr inbounds {arr_ty}, ptr {base_ptr}, i64 0, i64 {idx}", "felem")
+            payload = p.let(f"getelementptr inbounds {ot}, ptr {out_base}, i32 0, i32 1", "opay")
+            if p._mem(elem_typ):
+                p._memcpy(payload, eptr, elem_typ)
+            else:
+                et = em.ll_type(elem_typ)
+                v = p.let(f"load {et}, ptr {eptr}, align {em.align_of(elem_typ)}", "eval")
+                p.line(f"store {et} {v}, ptr {payload}, align {em.align_of(elem_typ)}")
+            p.line(f"br label %{l_done}")
+            p.out.append(f"{l_done}:")
+            return
         if instr.kind == "slice_view":
             recv = instr.args[0]
             recv_typ = p.locals[recv].typ
@@ -1006,6 +1089,13 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             return
         idx_t = p.locals[instr.args[1]].typ
         idx = p._to_i64(p._load(instr.args[1]), idx_t)
+        if instr.kind == "__iter_item":
+            if is_arr:
+                ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.slot[recv]}, i64 0, i64 {idx}", "gep")
+            else:
+                ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
+            p._receive_ptr(instr.dest, ptr_to, elem_typ)
+            return
         meta = dict(instr.meta)
         site = meta["check_site"]
         node = p.nodes.get(site)

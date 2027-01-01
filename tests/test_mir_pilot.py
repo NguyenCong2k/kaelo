@@ -348,6 +348,36 @@ class MirPilot(unittest.TestCase):
         self.assertNotEqual("mir", ires.pilot["h"])
         self.assertIn("inout", ires.pilot["h"])
 
+    def test_pilot_iteration_and_slice_first_last_match_ast(self):
+        source = "\n".join([
+            "fn sum(v: Slice[int]) -> int { var s = 0",
+            "  for x in v { s += x }",
+            "  s }",
+            "fn firstlast(v: Slice[int]) -> int { let a = v.first() ?? -1",
+            "  let b = v.last() ?? -2",
+            "  a * 10 + b }",
+            "fn arr() -> int { var a: [int; 3] = [1, 2, 3]",
+            "  var s = 0",
+            "  for x in a { s += x }",
+            "  s + (a.first() ?? 0) * 100 }",
+            "fn empty(v: Slice[int]) -> int { firstlast(v) + sum(v) }",
+            "fn main() -> int { sum([4, 5]) + firstlast([7, 8, 9]) + arr() + empty([1, 2]) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        for name in ("sum", "firstlast", "arr", "empty"):
+            self.assertEqual("mir", result.pilot[name], name)
+        self.assertIn("call i64 @kaelo_sum", text)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"iter_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([
             "fn half(x: int) -> int { x / 2 }",
