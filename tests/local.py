@@ -29,7 +29,7 @@ sys.path[:0] = [str(ROOT), str(HERE)]
 AREAS = {
     "architecture": {
         "paths": ("ARCHITECTURE.md", "core/config.py", "core/cache_policy.py", "core/codegen_result.py",
-                  "core/ops.py", "tests/test_architecture.py", "tests/local.py"),
+                  "core/decisions.py", "core/ops.py", "tests/test_architecture.py", "tests/local.py"),
         "tests": ("test_architecture",),
     },
     "mir": {
@@ -63,8 +63,8 @@ AREAS = {
         "tests": ("test_same_everywhere", "test_order", "test_mir_parity"),
     },
     "codegen": {
-        "paths": ("codegen/",),
-        "tests": ("test_same_everywhere", "test_stdlib_parity", "test_mir_parity"),
+        "paths": ("codegen/", "tests/test_decisions.py"),
+        "tests": ("test_same_everywhere", "test_stdlib_parity", "test_mir_parity", "test_decisions"),
         "cases": ("everyday", "fixed_lists"),
     },
     "gpu": {
@@ -95,7 +95,8 @@ AREAS = {
         "paths": ("tools/cli.py", "tools/check.py", "tools/diagnose.py", "tools/build.py", "tools/run.py",
                   "tools/front.py", "tools/compile.py", "tools/fmt.py", "tools/outline.py", "tools/report.py",
                   "tools/project.py", "tools/diff.py", "tools/refute.py", "tools/cert.py", "tools/cert_note.py",
-                  "tools/autotest.py", "tools/tests.py", "tests/test_guides.py"),
+                  "tools/decisions.py", "tools/autotest.py", "tools/tests.py", "tests/test_guides.py",
+                  "tests/test_decisions.py"),
         "tests": ("test_tools.Writing", "test_tools.Tests", "test_tools.Notes", "test_tools.Commands",
                   "test_guides", "test_obligations"),
     },

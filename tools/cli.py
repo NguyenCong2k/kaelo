@@ -96,6 +96,9 @@ def parser() -> argparse.ArgumentParser:
 
     command("cert", "is a built file what the note next to it says? This builds it again and compares", ("cert", "cert"))
 
+    p = command("decisions", "compare the check decisions recorded by two builds", ("decisions", "compare"), file="before")
+    p.add_argument("after", help="second build --json report or .cert.json note")
+
     p = command("contract", "did the contracts change, and would 'ensure' notice a wrong function?", ("contract", "contract"))
     p.add_argument("--fn", metavar="NAME", help="only this function")
     p.add_argument("--expect", metavar="HASH", help="fail if the contracts are not those with this number")

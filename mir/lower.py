@@ -81,6 +81,7 @@ class _Builder:
         self.loop_stack: list[tuple[str | None, str, str, int]] = []  # label, break target, continue target, scope depth
         self.block_returns: list[tuple[int, int, str, str]] = []  # block scope depth, out local, type, join label
         self.boxed_captures: dict[int, str] = {}  # capture decl -> value type; decl_local holds a Vec box
+        self.check_evidence: dict[int, tuple[tuple[str, object], ...]] = {}
         self.pending: set[str] = set()
         self.old_locals: dict[int, int] = {}
         self.in_old = 0
@@ -226,6 +227,27 @@ class _Builder:
                 self._emit_one_scope(self.scopes[-1])
         finally:
             self._pop_scope()
+
+    def _index_evidence(self, node_id: int) -> tuple[tuple[str, object], ...]:
+        found = self.check_evidence.get(node_id)
+        if found is not None:
+            return found
+        if node_id in getattr(self.tf, "bounds_proven", ()):
+            raw = getattr(self.tf, "bounds_evidence", {}).get(node_id, {})
+            facts = {"status": "proven_sema", "rule": "loop_range_bounds"}
+            facts.update({str(k): v for k, v in raw.items()})
+        else:
+            facts = {"status": "unproven", "rule": "none", "reason": "no_sema_bounds_rule"}
+        pairs = tuple((key, facts[key]) for key in sorted(facts))
+        self.check_evidence[node_id] = pairs
+        return pairs
+
+    def _index_meta(self, step) -> tuple[tuple[str, object], ...]:
+        node_id = step[4] if len(step) > 4 else None
+        if node_id is None:
+            return ()
+        self._index_evidence(node_id)
+        return (("check_site", node_id),)
 
     def _const(self, value, typ: str, node=None) -> int:
         dst = self._temp(typ, "_const")
@@ -732,7 +754,7 @@ class _Builder:
                 raise MirUnsupported(f"index result type {declared!r} differs from {res!r}", self.name, target)
             bi = self.tf.builtin_calls.get(target.node_id, {})
             slot = bi.get("kind") == "map_slot" and self.types.map_parts(base) is not None
-            return root, steps + [("slot" if slot else "index", idx, res, base)]
+            return root, steps + [("slot" if slot else "index", idx, res, base, target.node_id)]
         raise MirUnsupported(f"assignment target {type(target).__name__}", self.name, node)
 
     def _place_type(self, root: int, steps) -> str:
@@ -754,7 +776,8 @@ class _Builder:
                 idx, res_typ = step[1], step[2]
                 nxt = self._temp(res_typ, "_place_read")
                 read_kind = "map_slot" if kind == "slot" else "__getitem"
-                self._emit(Builtin(nxt, read_kind, (cur, idx), res_typ, True, (), ()))
+                meta = self._index_meta(step) if kind == "index" else ()
+                self._emit(Builtin(nxt, read_kind, (cur, idx), res_typ, True, (), meta))
             cur, cur_typ = nxt, res_typ
         return cur, cur_typ
 
@@ -779,15 +802,16 @@ class _Builder:
             idx = step[1]
             res_typ = step[2]
             read_kind = "map_slot" if kind == "slot" else "__getitem"
+            meta = self._index_meta(step) if kind == "index" else ()
             if leaf:
                 if destroy_leaf and self.types.is_owned(res_typ):
                     old = self._temp(res_typ, "_old_elem", owned=True)
-                    self._emit(Builtin(old, read_kind, (src, idx), res_typ, True, (), ()))
+                    self._emit(Builtin(old, read_kind, (src, idx), res_typ, True, (), meta))
                     self._emit(Drop(old))
                 new_child = self._as_owned_arg(value, res_typ)
             else:
                 old_child = self._temp(res_typ, "_old_child")
-                self._emit(Builtin(old_child, read_kind, (src, idx), res_typ, True, (), ()))
+                self._emit(Builtin(old_child, read_kind, (src, idx), res_typ, True, (), meta))
                 new_child = self._update_steps(old_child, res_typ, steps, level + 1, value,
                                                destroy_leaf)
             if self.types.is_owned(res_typ):
@@ -796,10 +820,10 @@ class _Builder:
             moved = self._required_moved("__setitem", args)
             if self.types.slice_elem(src_typ) is not None:
                 # A slice is a view: writing through it changes the backer, not the slice local.
-                self._emit(Builtin(None, "__setitem", args, None, True, moved, ()))
+                self._emit(Builtin(None, "__setitem", args, None, True, moved, meta))
                 return None
             out = self._temp(src_typ, "_set_elem", owned=self.types.is_owned(src_typ))
-            self._emit(Builtin(out, "__setitem", args, src_typ, True, moved, ()))
+            self._emit(Builtin(out, "__setitem", args, src_typ, True, moved, meta))
             return out
         index = step[1]
         res_typ = step[2]
@@ -2001,8 +2025,9 @@ class _Builder:
             dest = self._emit_generic_builtin("map_slot", e.obj, [e.index], typ, bi=None,
                                               has_receiver=True, result_owned=False)
             return dest
+        self._index_evidence(e.node_id)
         dest = self._emit_generic_builtin("__getitem", e.obj, [e.index], typ, bi=None,
-                                          has_receiver=True)
+                                          has_receiver=True, meta_extra={"check_site": e.node_id})
         if bi.get("kind") == "lib_copy":
             if self.types.is_owned(typ):
                 return self._clone_local(dest, typ, "_index_copy")
@@ -2085,7 +2110,8 @@ class _Builder:
                 self._emit(GetTuple(dst, cur, step[1]))
             else:
                 builtin = "map_slot" if kind == "slot" else "__getitem"
-                self._emit(Builtin(dst, builtin, (cur, step[1]), res_typ, True, (), ()))
+                meta = self._index_meta(step) if kind == "index" else ()
+                self._emit(Builtin(dst, builtin, (cur, step[1]), res_typ, True, (), meta))
             cur, cur_typ = dst, res_typ
         return cur
 
@@ -2776,8 +2802,9 @@ class _Builder:
             if block.terminator is None:
                 raise MirUnsupported("unterminated block", self.name)
         params = tuple(self.decl_local[p.node_id] for p in self.tf.ast.params)
+        evidence = tuple(sorted((node, tuple(pairs)) for node, pairs in self.check_evidence.items()))
         return MirFunction(self.name, params, self.ret, tuple(self.locals), blocks, "entry",
-                           self.tf.ast.node_id, tuple(self.param_modes))
+                           self.tf.ast.node_id, tuple(self.param_modes), evidence)
 
 
 class _Lowerer:

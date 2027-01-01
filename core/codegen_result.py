@@ -15,3 +15,4 @@ class CodegenResult:
     debug_info: Any = None
     card: Any = None
     runtime_object: str | None = None
+    decision_log: Any = None

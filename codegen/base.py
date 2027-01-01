@@ -7,9 +7,10 @@ from dataclasses import dataclass, replace
 
 from core.tree import (
     AssignStmt, Call, CompoundAssignStmt, DeferStmt, ExprStmt, Field, ForStmt, IfExpr, IfStmt, Implies, LetStmt, LockStmt, Match, OldExpr,
-    ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, TupleLetStmt, UnsafeStmt, Var, WhileStmt, operands, walk,
+    ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, TupleLetStmt, UnsafeStmt, Var, WhileStmt, operands, render, walk,
 )
 from core.config import ContractPlan
+from core.decisions import bounds_id, require_id, structural_slots
 from core.diagnostics import Diagnostic, ErrorCode
 from sema import TypedFunction, TypedProgram, int_bits
 from core.c_abi import c_ext
@@ -227,6 +228,7 @@ class BaseMixin:
         self._cur_node = None
         self.caller = None  # in a function of the library: who called it, see is_told
         self.lends = False  # lists may be on the graphics card now: see codegen/stay.py
+        self._decision_slots: dict[int, str] | None = None
 
     divides_wide = False  # the processor asks the runtime to divide numbers of 128 bits
 
@@ -483,6 +485,84 @@ class BaseMixin:
             return r
         return self.lower_expr(clause)
 
+    def _decision_slot_map(self) -> dict[int, str]:
+        if self._decision_slots is None:
+            self._decision_slots = structural_slots(self.tf)
+        return self._decision_slots
+
+    def _note_require_decisions(self):
+        """Record what this build does with each entry requirement, from the plan it was given."""
+        log = getattr(self.result, "decision_log", None)
+        if log is None:
+            return
+        slots = self._decision_slot_map()
+        checked = set(self.contract_plan.checked_requires(self.typed, self.tf, self.config))
+        export_c = any(a.name == "export_c" for a in self.fn.attributes)
+        for i, (clause, text) in enumerate(zip(self.fn.requires, self.tf.requires)):
+            slot = slots.get(clause.node_id, f"requires/[{i}]")
+            identity = require_id(self.canonical, i, text, slot)
+            plan_reason, plan_evidence = self.contract_plan.require_decision(self.tf, i)
+            evidence = {
+                "profile": self.profile,
+                "keep_contracts": self.config.keep_contracts,
+                "check_entry_contracts": self.config.check_entry_contracts,
+                "checked_build": self.checked,
+            }
+            for key, value in sorted(plan_evidence.items()):
+                evidence[f"plan_{key}"] = value
+            if i in checked:
+                outcome = "kept"
+                if self.profile == "debug":
+                    reason = "debug_profile"
+                elif export_c and self.config.check_entry_contracts and not self.config.keep_contracts:
+                    reason = "export_c_entry_check"
+                else:
+                    reason = plan_reason or "kept_configured"
+            else:
+                outcome = "removed"
+                if not self.config.keep_contracts:
+                    reason = ("unchecked_entry_config" if export_c and not self.config.check_entry_contracts
+                              else "release_profile_default")
+                else:
+                    reason = plan_reason or "no_unproven_callers"
+            dependencies = [
+                "rule:require-plan-v1",
+                f"config:profile={self.profile}",
+                f"config:keep_contracts={self.config.keep_contracts}",
+                f"config:check_entry_contracts={self.config.check_entry_contracts}",
+            ]
+            if plan_reason:
+                dependencies.append(f"plan:{plan_reason}")
+            log.record(identity, "require", self.canonical, clause.span.line, text,
+                       outcome, reason, evidence=evidence, dependencies=tuple(dependencies))
+
+    def record_bounds_decision(self, e, outcome: str, reason: str, *, extra: dict | None = None,
+                               deps: tuple[str, ...] = ()) -> None:
+        """Record what this build does with one Index bounds check at the site that lowered it."""
+        log = getattr(self.result, "decision_log", None)
+        if log is None:
+            return
+        slots = self._decision_slot_map()
+        slot = slots.get(e.node_id, f"body/index/{e.node_id}")
+        text = render(e)
+        identity = bounds_id(self.canonical, slot, text)
+        evidence = {"profile": self.profile, "checked_build": self.checked}
+        facts = {}
+        ev_map = getattr(self.tf, "bounds_evidence", None)
+        if ev_map is not None:
+            raw = ev_map.get(e.node_id)
+            if raw:
+                facts = {str(k): v for k, v in raw.items()}
+        for key in sorted(facts):
+            evidence[f"sema_{key}"] = facts[key]
+        if extra:
+            evidence.update(extra)
+        dependencies = ["rule:bounds-pilot-v1", f"config:profile={self.profile}",
+                        f"config:checked={self.checked}", *deps]
+        dependencies += [f"sema:{key}={facts[key]}" for key in sorted(facts)]
+        log.record(identity, "bounds", self.canonical, e.span.line, text,
+                   outcome, reason, evidence=evidence, dependencies=tuple(dependencies))
+
     def _emit_requires(self):
         for i in self.contract_plan.checked_requires(self.typed, self.tf, self.config):
             req, written = self.fn.requires[i], self.tf.requires[i]
@@ -716,6 +796,7 @@ class BaseMixin:
         self.lines.extend("  " + a for a in self.allocas)
         self.emit_param_stores()
         self.drop_scopes, self.defer_scopes = [[]], [[]]
+        self._note_require_decisions()
         self._emit_requires()
         self._remember_old()  # these live until 'ensure' is checked: see leave()
         self.drop_scopes.append([])

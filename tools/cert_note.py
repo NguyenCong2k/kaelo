@@ -80,6 +80,7 @@ def certificate(checked, ns, out: Path, made: dict) -> dict:
         how["project_path"] = place(ns.project_path)
     return {
         "format": 2, "file": out.name, "sha256": sha256(out.read_bytes()).hexdigest(),
+        "check_decisions": made.get("check_decisions", {"format": 1, "checks": []}),
         "uses": sorted(set().union(*(f["uses"] for f in functions))),
         "unsafe": sorted(f"{place(u.path)}:{x.span.line}" for u in units for x in walk(written(u.program)) if getattr(x, "unsafe", isinstance(x, UnsafeStmt))),
         "functions": functions,

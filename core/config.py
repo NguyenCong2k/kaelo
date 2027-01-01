@@ -30,14 +30,29 @@ class ContractPlan:
     """Per-build decision about which contracts codegen emits; never stored on sema data."""
     kept: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     kept_requires: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    # canonical function -> tuple of (require index, reason code, evidence pairs); recorded
+    # by plan_contracts from the prover facts it already computed, never by re-running it.
+    require_reasons: Mapping[str, tuple[tuple[int, str, tuple[tuple[str, object], ...]], ...]] = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "kept", MappingProxyType(dict(self.kept)))
         object.__setattr__(self, "kept_requires", MappingProxyType(dict(self.kept_requires)))
+        frozen = {}
+        for name, entries in self.require_reasons.items():
+            frozen[name] = tuple((idx, reason, tuple((str(k), v) for k, v in evidence))
+                                 for idx, reason, evidence in entries)
+        object.__setattr__(self, "require_reasons", MappingProxyType(frozen))
 
     @staticmethod
     def _name(tf) -> str:
         return tf.canonical_name or tf.ast.name
+
+    def require_decision(self, tf, index: int):
+        """(reason, evidence dict) recorded for one entry require, or (None, {})."""
+        for idx, reason, evidence in self.require_reasons.get(self._name(tf), ()):
+            if idx == index:
+                return reason, dict(evidence)
+        return None, {}
 
     def promised(self, tf, profile: str) -> list[tuple]:
         """Each `ensure` checked for this function in this build, with its text."""

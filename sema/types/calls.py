@@ -843,6 +843,16 @@ class _CallsMixin:
                 continue
             if base_key == sdecl or self._same_length(base_key, sdecl):
                 self.tf.bounds_proven.add(idx_node.node_id)
+                self.tf.bounds_evidence[idx_node.node_id] = {
+                    "rule": "loop_range_bounds",
+                    "rule_version": 1,
+                    "loop_var": ivar.name,
+                    "loop_range": "0..<len",
+                    "index_expr": render(index),
+                    "index_relation": "direct" if isinstance(index, Var) else "derived_upper_bound",
+                    "sequence": base.name,
+                    "length_relation": "same_sequence" if base_key == sdecl else "equal_length_chain",
+                }
                 return
 
     def _same_length(self, a: int, b: int) -> bool:

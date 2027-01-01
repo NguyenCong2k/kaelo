@@ -120,6 +120,8 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     made = {"clang_flags": flags, "cpu": config.cpu, "takes_stops": config.takes_stops, "runtime_object": result.runtime_object,
             **(checked.context.metadata.get("build_info") or {})}
     made.update(not_proven=doubts, unproven_calls=calls)
+    if result.decision_log is not None:
+        made["check_decisions"] = result.decision_log.report(config)
     if kind == "ll":
         out.write_text(text, encoding="utf-8", newline="\n")
         return made
@@ -166,6 +168,7 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
     cfg = config or typed.build
     prover, needed, indirect = Prover(typed, checked=cfg.checked), set(), set()
     doubts, open_calls, kept, kept_requires = [], [], {}, {}
+    call_stats: dict[tuple[str, int], list[int]] = {}
     for name, tf in typed.functions.items():
         indirect.update(canonical for canonical, _params, _ret in tf.fn_refs())
         if not prover.has(name):
@@ -179,18 +182,49 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
                 if not p.proven:
                     doubts.append({"file": clause.span.file, "line": p.line, "ensure": p.text, "checked": keep_ensure})
             open_calls.extend((tf.ast.span.file, p) for p in calls if not p.proven)
+            for p in calls:
+                site = getattr(p, "call_site", None)
+                if site is None or site.callee == "*":
+                    continue
+                counts = call_stats.setdefault((site.callee, site.require_id), [0, 0])
+                counts[0 if p.proven else 1] += 1
         if cfg.keep_contracts:
             proven = {p.call_site for p in calls if p.proven}
             needed.update((site.callee, site.require_id) for site, _ in prover.required_calls(tf) if site.callee != "*" and site not in proven)
 
+    require_reasons: dict[str, tuple] = {}
     if cfg.keep_contracts:
         for name, tf in typed.functions.items():
             if not tf.requires or of_library(tf.ast.span):
                 continue
-            all_checks = fast or name == "main" or name in indirect or (kind != "exe" and tf.is_pub) or any(a.name == "export_c" for a in tf.ast.attributes)
+            policy = None
+            if fast:
+                policy = "fast_mode_no_proofs"
+            elif name == "main":
+                policy = "entry_point_main"
+            elif name in indirect:
+                policy = "address_taken_indirect_call"
+            elif kind != "exe" and tf.is_pub:
+                policy = "library_export_public"
+            elif any(a.name == "export_c" for a in tf.ast.attributes):
+                policy = "export_c_entry"
+            all_checks = policy is not None
             kept_requires[name] = tuple(i for i, req in enumerate(tf.ast.requires) if all_checks or (name, req.node_id) in needed)
+            decisions = []
+            for i, req in enumerate(tf.ast.requires):
+                proven_count, unproven_count = call_stats.get((name, req.node_id), (0, 0))
+                evidence = (("proven_call_sites", proven_count), ("unproven_call_sites", unproven_count))
+                if all_checks:
+                    decisions.append((i, policy, evidence))
+                elif (name, req.node_id) in needed:
+                    decisions.append((i, "unproven_call_site", evidence))
+                elif proven_count:
+                    decisions.append((i, "proven_at_all_callers", evidence))
+                else:
+                    decisions.append((i, "no_unproven_callers", evidence))
+            require_reasons[name] = tuple(decisions)
 
-    plan = ContractPlan(kept, kept_requires)
+    plan = ContractPlan(kept, kept_requires, require_reasons)
     calls = []
     for file, p in open_calls:
         if p.call_site.callee == "*":

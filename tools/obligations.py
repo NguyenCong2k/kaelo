@@ -12,37 +12,11 @@ from __future__ import annotations
 
 from hashlib import blake2b
 
-from core.tree import Node
+from core.decisions import structural_slots as clause_slots
 
 
 def _hash(text: str, size: int = 8) -> str:
     return blake2b(text.encode("utf-8", "surrogatepass"), digest_size=size).hexdigest()
-
-
-def clause_slots(tf) -> dict[int, str]:
-    """node_id -> structural slot string inside the function AST."""
-    found: dict[int, str] = {}
-
-    def visit_node(node: Node, path: tuple[str, ...]) -> None:
-        key = "/".join(path)
-        found.setdefault(node.node_id, key)
-        for part in node.PARTS:
-            value = getattr(node, part, None)
-            if value is not None:
-                visit_value(value, (*path, part))
-
-    def visit_value(value, path: tuple[str, ...]) -> None:
-        if isinstance(value, Node):
-            visit_node(value, path)
-        elif isinstance(value, (tuple, list)):
-            for i, item in enumerate(value):
-                visit_value(item, (*path, f"[{i}]"))
-
-    for root in ("requires", "ensures", "body"):
-        value = getattr(tf.ast, root, None)
-        if value is not None:
-            visit_value(value, (root,))
-    return found
 
 
 class ClauseSlots:

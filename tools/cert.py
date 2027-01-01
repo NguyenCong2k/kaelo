@@ -88,7 +88,10 @@ def cert(ns) -> int:
         now = again(says, note)
         now_fns, says_fns = _comparable_functions(now["functions"], says["functions"])
         now_cmp, says_cmp = {**now, "functions": now_fns}, {**says, "functions": says_fns}
-        differs = [key for key in ("uses", "functions", "unsafe", "sources") if now_cmp[key] != says_cmp[key]]
+        keys = ["uses", "functions", "unsafe", "sources"]
+        if "check_decisions" in says:
+            keys.append("check_decisions")
+        differs = [key for key in keys if now_cmp.get(key) != says_cmp.get(key)]
         other = any(now["built"][x] != says["built"][x] for x in ("compiler", "clang"))
         if now["sha256"] != says["sha256"]:
             differs.append("compiler" if other and not differs else "sha256")

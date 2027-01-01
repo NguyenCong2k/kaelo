@@ -71,7 +71,39 @@ Trạng thái: **đã hoàn tất và nghiệm thu cục bộ**.
 
 ## Giai đoạn 3 — Ghi và so sánh quyết định kiểm tra
 
-Trạng thái: **chưa bắt đầu**.
+Trạng thái: **đã hoàn tất và nghiệm thu cục bộ**.
+
+### Quyết định kỹ thuật
+
+- **Ba câu hỏi tách biệt**: (1) chương trình yêu cầu gì — định danh ổn định theo hàm + slot cấu trúc AST + hash văn bản (require) hoặc slot + hash biểu thức (bounds); (2) vì sao tin được — `TypedFunction.bounds_evidence` ghi luật `loop_range_bounds`, biến vòng lặp, biểu thức chỉ số, chuỗi và quan hệ độ dài; (3) bản build làm gì — `DecisionLog` ghi tại đúng chỗ phát sinh mã (`_emit_requires`/`lower_index_ptr`), không chạy lại prover để đoán.
+- **Nguồn lý do require**: `tools/compile.py::plan_contracts` ghi `ContractPlan.require_reasons` (lý do + bằng chứng số lời gọi đã chứng minh/chưa chứng minh) từ dữ liệu prover đã tính. Debug giữ do cấu hình (`debug_profile`); release mặc định bỏ do cấu hình (`release_profile_default`); `--keep-contracts` phân biệt `proven_at_all_callers`, `unproven_call_site`, `address_taken_indirect_call`, `entry_point_main`, `library_export_public`, `export_c_entry`, `fast_mode_no_proofs`; `--unchecked-entry` là `unchecked_entry_config`.
+- **Nguồn lý do bounds**: `debug_profile` (giữ dù có bằng chứng), `sema_bounds_proven` (bỏ vì chứng minh sema), `loop_hoist_precheck`/`cleared_by_loop_analysis` (bỏ trên nhánh nhanh), `kept_unproven`/`kept_loop_fallback` (giữ). Khi cùng một điểm vừa bị bỏ trên nhánh nhanh vừa được giữ ở nhánh chậm, `DecisionLog` gộp thành `conditional_fast_path` / `hoisted_with_fallback`, không tuyên bố đã bỏ hẳn. Trường hợp không thống nhất được ghi `mixed`/`kept_mixed`, không nâng thành đã chứng minh.
+- **MIR giữ liên kết bằng chứng**: `MirFunction.check_evidence` là bảng riêng theo hàm (`node_id Index -> facts`); `__getitem`/`__setitem` chỉ mang metadata `check_site` (không chép AST). Verifier kiểm tra bảng và liên kết `check_site`; `bounds_evidence` bị xóa cùng lúc với `bounds_proven` khi `_check_positions` phát hiện thay đổi độ dài.
+- **So sánh**: `core/decisions.py::compare_reports` phân loại `proof_lost`, `proof_lost_on_fast_path`, `proof_gained`, `disabled_by_configuration`, `enabled_by_configuration`, `proof_source_changed`, `configuration_changed`, `reason_changed`, `decision_changed`; định danh không khớp nằm riêng ở `unmatched_before`/`unmatched_after` (không đoán là mất/được chứng minh). `kaelo decisions A.json B.json [--json]` so sánh hai báo cáo build/`.cert.json`.
+- **Lưu trong build**: `made["check_decisions"]` (`kaelo build --json`), `.cert.json` có `check_decisions` và `kaelo cert` đối chiếu khi tái lập; `tools/obligations.py::clause_slots` dùng chung `core/decisions.py::structural_slots` (một định nghĩa slot).
+
+### Tệp thay đổi chính
+
+- `core/decisions.py`, `core/config.py`, `core/codegen_result.py`, `sema/common.py`, `sema/types/calls.py`, `sema/owners/ownership.py`.
+- `codegen/base.py`, `codegen/expressions.py`, `codegen/module.py`, `mir/ir.py`, `mir/lower.py`, `mir/verify.py`.
+- `tools/compile.py`, `tools/cert_note.py`, `tools/cert.py`, `tools/decisions.py`, `tools/cli.py`, `tools/obligations.py`.
+- `tests/test_decisions.py`, `tests/local.py`, `ARCHITECTURE.md`.
+
+### Bằng chứng kiểm chứng
+
+- `python -B -m unittest tests.test_decisions` → `Ran 7 tests ... OK`:
+  - `positive` version A/B/C: debug `kept/debug_profile`; release `removed/release_profile_default`; `--keep-contracts` A `removed/proven_at_all_callers` (1 proven call), B `kept/unproven_call_site` (1 unproven call), C `kept/address_taken_indirect_call`; so sánh A→B và A→C đều `proof_lost`; debug→release là `disabled_by_configuration` (không bị nhầm với mất chứng minh).
+  - Bounds: `for i in 0..v.len { v[i] }` release `removed/sema_bounds_proven` với bằng chứng `loop_range_bounds`; debug `kept/debug_profile` vẫn giữ bằng chứng sema; `v[i]` với `i` tham số `kept/kept_unproven`; thêm `v.push` trong vòng lặp làm `bounds_proven`/`bounds_evidence` rỗng, MIR `check_evidence` ghi `unproven`, so sánh báo `proof_lost`; vòng lặp `0..n` cho `conditional_fast_path` (`loop_hoist_precheck` + `kept_unproven`) và IR vẫn chứa `icmp ult i64` thực.
+  - MIR verifier từ chối `check_site` không có evidence, chấp nhận khi evidence hợp lệ.
+  - CLI `kaelo build --json` + `kaelo decisions` + `.cert.json`/`kaelo cert` hoạt động; định danh đổi tên thành `unmatched_before/after`.
+- `python -B -m unittest tests.test_architecture tests.test_obligations tests.test_mir tests.test_tools.Notes` → `Ran 49 tests ... OK`.
+- Chính sách release hiện hành của codegen không đổi: chỉ bổ sung ghi nhận quyết định tại chỗ phát sinh; các test cũ về `keep_contracts`, `unproven_calls`, cert vẫn qua.
+
+### Ghi nhận giới hạn
+
+- Báo cáo giải thích quyết định ở cấp Kaelo và IR sinh trước tối ưu; không tuyên bố tương đương mã máy hay rằng LLVM không tối ưu thêm.
+- Chưa đối chiếu tự động từng bản sửa với bộ kiểm tra độc lập cho từng phép tối ưu; mới có bộ kiểm tra độc lập cho chứng minh bounds đơn giản qua `bounds_evidence`/test.
+- Các guard bounds của builtin (`slice_view`, `vec.swap`, ...) chưa vào báo cáo quyết định (thí điểm chỉ `Index` bounds và require); ghi nhận là nợ kỹ thuật.
 
 ## Giai đoạn 4 — Thí điểm MIR → LLVM
 

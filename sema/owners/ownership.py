@@ -323,7 +323,10 @@ class FunctionOwnership:
 
     def _check_positions(self, body):
         """The list is another one now: each position is compared with its length again."""
-        self.tf.bounds_proven.difference_update(x.node_id for x in walk(body) if isinstance(x, Index))
+        indices = [x.node_id for x in walk(body) if isinstance(x, Index)]
+        self.tf.bounds_proven.difference_update(indices)
+        for node_id in indices:
+            self.tf.bounds_evidence.pop(node_id, None)
 
     def _iteration_conflicts(self, loop, path, deep):
         it = loop.scrutinee if isinstance(loop, Match) else loop.iterable

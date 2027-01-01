@@ -5,6 +5,7 @@ import re
 
 from core.codegen_result import CodegenResult
 from core.config import BuildConfig, ContractPlan
+from core.decisions import DecisionLog
 from core.diagnostics import Diagnostic, ErrorCode
 from core.layout import TRIPLES, enum_slot_count, in_box, is_pointer, ll_type
 from sema import TypedProgram
@@ -45,7 +46,7 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None,
     if cfg.keep_contracts and cfg.profile != "debug" and contract_plan is None:
         raise ValueError("release codegen with keep_contracts requires an explicit contract_plan")
     plan = contract_plan or ContractPlan()
-    result = CodegenResult()
+    result = CodegenResult(decision_log=DecisionLog())
     result.debug_info = DebugInfoBuilder(typed.ast.span.file, target=cfg.target) if cfg.profile == "debug" else None
     from . import card
     result.card = card.Card(typed, cfg, result, plan) if cfg.gpu and cfg.target in card.TARGETS else None

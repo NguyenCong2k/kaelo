@@ -162,6 +162,7 @@ class TypedFunction(_Sealed):
     expr_alias: dict[int, dict] = field(default_factory=dict)
     # What codegen may leave out.
     bounds_proven: set[int] = field(default_factory=set)
+    bounds_evidence: dict[int, dict] = field(default_factory=dict)  # index node -> why it is proven
     finite_slice_params: tuple[str, ...] = ()
     finite_compare_nodes: set[int] = field(default_factory=set)
     nsz_compare_nodes: set[int] = field(default_factory=set)
@@ -176,7 +177,7 @@ class TypedFunction(_Sealed):
         "param_types", "decl_types", "loop_var_types", "expr_types", "resolved",
         "call_targets", "extern_calls", "fn_ptr_calls", "method_calls", "builtin_calls",
         "enum_inits", "match_info", "tuple_lets", "closures", "parallel_info",
-        "alias_info", "expr_alias", "holes",
+        "alias_info", "expr_alias", "bounds_evidence", "holes",
     )
     _SET_FIELDS = ("bounds_proven", "finite_compare_nodes", "nsz_compare_nodes", "given_away", "never_runs")
 

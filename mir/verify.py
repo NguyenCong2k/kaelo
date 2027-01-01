@@ -78,6 +78,26 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
             if mode != "inout" and loc.mutable:
                 _fail(fn, f"parameter {index} of mode {mode!r} must not be mutable")
 
+    evidence: dict[int, dict[str, object]] = {}
+    if not isinstance(fn.check_evidence, tuple):
+        _fail(fn, "check_evidence must be a tuple")
+    for item in fn.check_evidence:
+        if not (isinstance(item, tuple) and len(item) == 2 and type(item[0]) is int
+                and item[0] >= 0 and isinstance(item[1], tuple)):
+            _fail(fn, f"malformed check_evidence entry {item!r}")
+        node_id, pairs = item
+        if node_id in evidence:
+            _fail(fn, f"duplicate check_evidence for node {node_id}")
+        facts: dict[str, object] = {}
+        for pair in pairs:
+            if not (isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str)
+                    and (pair[1] is None or isinstance(pair[1], (str, int, bool, float)))):
+                _fail(fn, f"malformed check_evidence fact {pair!r}")
+            if pair[0] in facts:
+                _fail(fn, f"duplicate check_evidence fact {pair[0]!r} for node {node_id}")
+            facts[pair[0]] = pair[1]
+        evidence[node_id] = facts
+
     if not fn.blocks:
         _fail(fn, "function has no blocks")
     blocks: dict[str, Block] = {}
@@ -529,6 +549,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                     _fail(fn, f"Builtin {instr.kind} needs a receiver")
                 if not isinstance(instr.meta, tuple) or not all(isinstance(p, tuple) and len(p) == 2 for p in instr.meta):
                     _fail(fn, f"Builtin {instr.kind} has malformed metadata")
+                for meta_key, meta_value in instr.meta:
+                    if meta_key == "check_site" and (type(meta_value) is not int or meta_value not in evidence):
+                        _fail(fn, f"Builtin {instr.kind} check_site {meta_value!r} has no per-function evidence")
                 if instr.result_typ is None:
                     if instr.dest is not None:
                         _fail(fn, f"void Builtin {instr.kind} must not have a destination")

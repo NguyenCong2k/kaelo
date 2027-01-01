@@ -335,6 +335,9 @@ class MirFunction:
     source_node: int | None = None
     # One of "read", "inout" or "" per parameter (empty tuple for manually built test functions).
     param_modes: tuple[str, ...] = ()
+    # Per-function map: source Index node id -> evidence facts. Instructions keep only a
+    # `check_site` metadata link to this table instead of copying the AST into every instruction.
+    check_evidence: tuple[tuple[int, tuple[tuple[str, object], ...]], ...] = ()
 
     def block_map(self) -> dict[str, Block]:
         return {b.label: b for b in self.blocks}

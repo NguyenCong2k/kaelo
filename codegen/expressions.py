@@ -163,6 +163,17 @@ class ExpressionsMixin:
                 return lower_slice_builtin(self, e, binfo, self.tf.expr_types[e.node_id])
         self.fail("unsupported Slice expression in LLVM codegen", e)
 
+    def _clear_index_reason(self, e: Index) -> str:
+        plan = self.clear
+        if plan is not None:
+            if any(kind == "index" and node is not None and node.node_id == e.node_id
+                   for kind, node, *_ in plan.tried):
+                return "loop_hoist_precheck"
+            base_t = self.tf.expr_types.get(e.obj.node_id)
+            if base_t is not None and is_a(base_t, "Array"):
+                return "loop_static_fixed_array"
+        return "cleared_by_loop_analysis"
+
     def lower_index_ptr(self, e: Index) -> tuple[str, str]:
         base_t = self.tf.expr_types[e.obj.node_id]
         if isinstance(e.obj, Field) and e.obj.name == "__held":  # what a box holds
@@ -176,7 +187,21 @@ class ExpressionsMixin:
         elem_t = list_elem(base_t)
         ptr, ln = self.list_parts(e.obj)
         idx = self.lower_expr(e.index)
-        if self.profile == "debug" or e.node_id not in self.tf.bounds_proven and not self.sure_of(e):
+        if self.profile == "debug":
+            self.record_bounds_decision(e, "kept", "debug_profile")
+            c = self.let(f"icmp ult i64 {idx}, {ln}")
+            self.guard_ok_if(c, "index out of bounds", e)
+        elif e.node_id in self.tf.bounds_proven:
+            self.record_bounds_decision(e, "removed", "sema_bounds_proven")
+        elif self.sure_of(e):
+            reason = self._clear_index_reason(e)
+            self.record_bounds_decision(e, "removed", reason, extra={"clear_plan": 1})
+        else:
+            reason = "kept_loop_fallback" if self.clear is not None else "kept_unproven"
+            self.record_bounds_decision(
+                e, "kept", reason,
+                extra={"in_clear_plan": 1 if self.clear is not None else 0},
+            )
             c = self.let(f"icmp ult i64 {idx}, {ln}")
             self.guard_ok_if(c, "index out of bounds", e)
         p = self.let(f"getelementptr inbounds {self.ll_type(elem_t)}, ptr {ptr}, i64 {idx}", "gep")
