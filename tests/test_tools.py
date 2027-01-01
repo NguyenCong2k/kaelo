@@ -1753,6 +1753,8 @@ pub fn save(x: int) -> bool uses fs { fs.write_file("a.txt", f"{x}") == 0 }
 
 class OtherSystems(ToolTest):
     def test_objects(self):
+        from core.clang import ensure_llvm_path
+        ensure_llvm_path()
         dump = shutil.which("llvm-objdump")
         for target, start, kind in (("linux-x64", b"\x7fELF", "elf64-x86-64"), ("linux-arm64", b"\x7fELF", "elf64-littleaarch64"),
                                     ("macos-arm64", b"\xcf\xfa\xed\xfe", "mach-o arm64")):
