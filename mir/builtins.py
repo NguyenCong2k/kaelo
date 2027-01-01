@@ -984,9 +984,6 @@ def _cmp_values(a, b, typ: str, types: TypeTable):
     return 0
 
 
-def _key_normal(value, typ: str, types: TypeTable):
-    return norm_key(value)
-
 
 def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str | None,
             meta: dict, has_receiver: bool, types: TypeTable, destroy, write, clone, invoke=None):

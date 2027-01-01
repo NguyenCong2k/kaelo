@@ -158,6 +158,58 @@ class MirPilot(unittest.TestCase):
         _typed, _text, old, _report = _generate(source, pilot=False)
         self.assertTrue(all(v == "pilot disabled" for v in old.pilot.values()))
 
+    def test_pilot_fallback_groups_report_explicit_reasons(self):
+        source = "\n".join([
+            "fn plain(a: int) -> int { a + 1 }",
+            "fn vec_owned(n: int) -> int { let v = [n, 2]",
+            "  v[0] }",
+            "fn vec_mut(mut v: [int]) -> int { v[0] }",
+            "fn vec_push(n: int) -> int { var v = [n]",
+            "  v.push(2)",
+            "  v.len as int }",
+            "fn vec_clone(v: [int]) -> int { let w = v.clone()",
+            "  w.len as int }",
+            "fn sorted_by(n: int) -> int { var v = [3, n, 1]",
+            "  v.sort_by(|a, b| a - b)",
+            "  v[0] }",
+            "fn closure_capture(n: int) -> int { var k = n",
+            "  let f = |x: int| { k = k + 1",
+            "    k + x }",
+            "  f(2) }",
+            "fn parallel_sum(n: int) -> int { var out = 0",
+            "  parallel for i in 0..n { out += 1 }",
+            "  out }",
+            "@gpu fn kernel(n: int) -> int { n + 1 }",
+            "fn library_caller(v: Slice[int]) -> int { v.sum() }",
+            "fn hoisted(v: [int], n: int) -> int { var s = 0",
+            "  for i in 0..n { s += v[i] }",
+            "  s }",
+            "fn checked_cast(n: int) -> int { let v = [n, 1]",
+            "  v.count(n) }",
+            "fn main() -> int { plain(1) }",
+            "",
+        ])
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["plain"])
+        expected = {
+            "main": "entry point or synthetic function",
+            "vec_owned": "owned local _builtin (Vec[i64])",
+            "vec_mut": "parameter v mode 'inout'",
+            "vec_push": "owned local _builtin (Vec[i64])",
+            "vec_clone": "owned local _clone (Vec[i64])",
+            "sorted_by": "source node ClosureExpr outside pilot",
+            "closure_capture": "source node BlockExpr outside pilot",
+            "parallel_sum": "parallel code outside pilot",
+            "kernel": "attributes",
+            "library_caller": "call to library function",
+            "hoisted": "loop bounds hoist plan outside pilot",
+            "checked_cast": "checked cast outside pilot",
+        }
+        for name, reason in expected.items():
+            self.assertEqual(reason, result.pilot[name], name)
+        # Generic monomorphizations from std/ keep their own reason.
+        self.assertIn("generic function", result.pilot.get("std__list_sum_number__i64", ""))
+
     def test_pilot_contracts_require_ensure_old_match_ast(self):
         source = "\n".join([
             "fn inc(n: int) -> int",

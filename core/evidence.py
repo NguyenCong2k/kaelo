@@ -36,9 +36,6 @@ EVIDENCE_RULE_KINDS = {
     "const_slice_guard": "slice_guard",
 }
 
-PROOF_STATES = frozenset({"proven", "sema_only", "unproven", "not_evaluated"})
-CERTIFICATE_STATES = frozenset({"certified", "not_certified", "not_applicable"})
-SCOPES = frozenset({"function", "loop", "branch"})
 
 
 def rule_version_for(rule: str, version: int | None = None) -> int:

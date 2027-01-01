@@ -226,12 +226,6 @@ def norm_key(value):
     return value
 
 
-def text_bytes(value) -> bytes:
-    if isinstance(value, TextValue):
-        return bytes(value.data)
-    raise MirValueError("value is not text")
-
-
 def type_parts(types, typ: str):
     """('vec'|'slice'|'array'|'map'|'set'|'text'|None, parts...) for a container type."""
     if typ in ("Str", "String"):
@@ -389,10 +383,3 @@ def sequence_set(value, typ: str, index, item, types):
         value.put_pair(index, copy_value(item, vt, types))
         return value
     raise MirValueError(f"value of type {typ} does not support indexed assignment")
-
-
-def make_slice(backing, start: int, length: int, elem_typ: str) -> SliceValue:
-    if isinstance(backing, SliceValue):
-        start += backing.start
-        backing = backing.backing
-    return SliceValue(backing, start, length, elem_typ)

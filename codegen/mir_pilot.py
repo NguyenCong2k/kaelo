@@ -20,8 +20,8 @@ from core.layout import INT_TYPES, PRIM_SIZES, enum_slot_count, flat_slot_len, i
 from core.tree import (
     AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare, CompoundAssignStmt,
     ContinueStmt, EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt,
-    Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, PatternBind, RangeExpr, ReturnStmt,
-    StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
+    Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, ParallelForStmt, ParallelScopeStmt, PatternBind,
+    RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
 from core.types import args_of, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types, vec_elem
 from sema.common import int_bits, is_unsigned
@@ -158,6 +158,9 @@ def _precheck(emitter, tf) -> str | None:
                 return f"parameter {p.name} mode {p.mode!r}"
         else:
             return f"parameter {p.name} type {pt}"
+    for node in walk(tf.ast.body):
+        if isinstance(node, (ParallelForStmt, ParallelScopeStmt)):
+            return "parallel code outside pilot"
     for node in walk(tf.ast.body):
         if not isinstance(node, _ALLOWED_AST):
             return f"source node {type(node).__name__} outside pilot"
