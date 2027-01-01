@@ -360,9 +360,12 @@ class Architecture(unittest.TestCase):
         self.assertEqual({"lib_into_inner", "lib_unwrap_or"}, set(TAKEN))
         # MIR ownership roles are declared once in core.ops and cover every MIR Builtin kind.
         from core.ops import (
-            MIR_INTERNAL_OPS, MIR_ROLE_TOKENS, mir_move_operands, mir_required_moved, mir_spec,
+            BUILTIN_RULES, MIR_INTERNAL_OPS, MIR_ROLE_TOKENS, mir_move_operands, mir_required_moved, mir_spec,
         )
-        from mir.builtins import SUPPORTED_KINDS
+        from mir.builtins import SUPPORTED_KINDS, _CUSTOM_CHECKS
+        self.assertEqual(set(BUILTIN_RULES), set(SUPPORTED_KINDS))
+        for rule in BUILTIN_RULES.values():
+            self.assertTrue(not rule.check or rule.check in _CUSTOM_CHECKS, rule)
         self.assertEqual(set(), set(MIR_INTERNAL_OPS) & set(BUILTIN_OPS))
         for kind in SUPPORTED_KINDS:
             self.assertIsNotNone(mir_spec(kind), f"MIR builtin {kind} has no OpSpec/MIR_INTERNAL_OPS entry")

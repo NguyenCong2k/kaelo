@@ -284,3 +284,111 @@ def assert_builtin_kinds(typed) -> None:
     })
     if unknown:
         raise RuntimeError(f"sema emitted builtin kinds missing from core.ops.BUILTIN_OPS: {unknown}")
+
+
+@dataclass(frozen=True)
+class BuiltinRule:
+    """Declarative MIR builtin type signature, interpreted by `mir/builtins.py`.
+
+    receiver: "" (must have no receiver), "any", "vec", "vec_array", "seq", "text", "map", "set",
+              "map_set", "mutex", "sized".
+    args: patterns: concrete type name, "any", "integer", "text", "number", "elem" (receiver sequence
+          element), "seq_elem" (a sequence of the receiver's element), "map_key", "map_value",
+          "set_key", "mutex_inner", "map_or_set_key", "u8_seq".
+    result: "" (unchecked), "void", concrete type name, "int", "text", "receiver", "vec_elem",
+            "option_vec_elem", "seq_elem", "option_seq_elem", "map_value", "option_map_value",
+            "map_key_vec", "set_key_vec", "mutex_inner", "mutex_of_arg0", "option_int",
+            "slice_u8", "vec_text", "enum_result_2".
+    check: name of the custom validator in `mir/builtins.py` for kinds that need metadata or
+           element-dependent logic beyond the patterns above.
+    """
+
+    receiver: str = ""
+    args: tuple[str, ...] = ()
+    result: str = ""
+    check: str = ""
+
+
+def _rules(kinds, receiver="", args=(), result="", check=""):
+    rule = BuiltinRule(receiver, tuple(args), result, check)
+    return [(kind, rule) for kind in kinds]
+
+
+# The single source of truth for MIR builtin signatures. Every kind in
+# `mir/builtins.py::SUPPORTED_KINDS` must appear here exactly once.
+BUILTIN_RULES: dict[str, BuiltinRule] = dict([
+    *_rules(("__len", "lib_len"), "sized", (), "usize"),
+    *_rules(("__getitem",), check="getitem"),
+    *_rules(("map_slot",), "map", ("map_key",), "map_value"),
+    *_rules(("__setitem",), check="setitem"),
+    *_rules(("__iter_item",), check="iter_item"),
+    *_rules(("__clone",), "any", (), "receiver"),
+    *_rules(("__const_seq",), check="const_seq"),
+    *_rules(("lib_box",), check="box"),
+    *_rules(("__box_share",), check="box_share"),
+    *_rules(("vec_new",), check="vec_new"),
+    *_rules(("vec_push",), "vec", ("elem",), "void"),
+    *_rules(("vec_pop",), "vec", (), "vec_elem"),
+    *_rules(("vec_try_pop",), "vec", (), "option_vec_elem"),
+    *_rules(("vec_clear",), "vec", (), "void"),
+    *_rules(("vec_reserve",), "vec", ("integer",), "void"),
+    *_rules(("vec_capacity",), "vec", (), "usize"),
+    *_rules(("vec_resize",), "vec", ("integer", "elem"), "void"),
+    *_rules(("vec_truncate",), "vec", ("integer",), "void"),
+    *_rules(("vec_swap",), "vec_array", ("integer", "integer"), "void"),
+    *_rules(("vec_swap_remove",), "vec", ("integer",), "vec_elem"),
+    *_rules(("vec_reverse", "vec_sort"), "vec_array", (), "void"),
+    *_rules(("vec_extend_from_slice",), "vec", ("seq_elem",), "void"),
+    *_rules(("vec_clone", "deep_clone"), check="clone"),
+    *_rules(("lib_sort_by",), check="sort_by"),
+    *_rules(("array_of",), check="array_of"),
+    *_rules(("array_fill",), check="array_fill"),
+    *_rules(("slice_view",), check="slice_view"),
+    *_rules(("slice_first", "slice_last"), "seq", (), "option_seq_elem"),
+    *_rules(("slice_fill",), "seq", ("elem",), "void"),
+    *_rules(("slice_swap",), "seq", ("integer", "integer"), "void"),
+    *_rules(("slice_copy_from_slice",), "seq", ("seq_elem",), "void"),
+    *_rules(("lib_map_new",), check="map_new"),
+    *_rules(("lib_map_clear",), "map", (), "void"),
+    *_rules(("lib_insert",), "map", ("map_key", "map_value"), "void"),
+    *_rules(("lib_get", "lib_look"), "map", ("map_key",), "option_map_value"),
+    *_rules(("lib_contains",), "map_set", ("map_or_set_key",), "bool"),
+    *_rules(("lib_remove",), "map", ("map_key",), "bool"),
+    *_rules(("lib_map_keys",), "map", (), "map_key_vec"),
+    *_rules(("lib_set_new",), check="set_new"),
+    *_rules(("lib_set_insert", "lib_set_remove"), "set", ("set_key",), "bool"),
+    *_rules(("lib_set_clear",), "set", (), "void"),
+    *_rules(("lib_set_keys",), "set", (), "set_key_vec"),
+    *_rules(("lib_set_contains",), "set", ("set_key",), "bool"),
+    *_rules(("lib_mutex_new",), "", ("any",), "mutex_of_arg0"),
+    *_rules(("mutex_get", "lib_into_inner"), "mutex", (), "mutex_inner"),
+    *_rules(("mutex_set",), "mutex", ("mutex_inner",), "void"),
+    *_rules(("lib_atomic_new",), check="atomic_new"),
+    *_rules(("lib_atomic_load", "lib_atomic_store", "lib_atomic_swap", "lib_atomic_cmp",
+             "lib_atomic_add", "lib_atomic_sub", "lib_atomic_min", "lib_atomic_max"), check="atomic"),
+    *_rules(("lib_new", "lib_from_str"), check="text_new"),
+    *_rules(("lib_str_clone", "lib_as_str"), "text", (), "text"),
+    *_rules(("lib_as_bytes",), "text", (), "slice_u8"),
+    *_rules(("lib_push_str",), "text", ("text",), "void"),
+    *_rules(("lib_push_i64",), "text", ("i64",), "void"),
+    *_rules(("lib_push_u64",), "text", ("u64",), "void"),
+    *_rules(("lib_push_f64",), "text", ("f64",), "void"),
+    *_rules(("lib_push_f32",), "text", ("f32",), "void"),
+    *_rules(("lib_push_byte", "lib_push_word"), "text", ("integer",), "void"),
+    *_rules(("lib_word_at",), "text", ("integer",), "int"),
+    *_rules(("lib_str_contains", "lib_str_starts_with", "lib_str_ends_with"), "text", ("text",), "bool"),
+    *_rules(("lib_str_find", "lib_str_find_last"), "text", ("text",), "option_int"),
+    *_rules(("lib_cmp",), "text", ("text",), "int"),
+    *_rules(("lib_eq",), "text", ("text",), "bool"),
+    *_rules(("lib_trim",), "text", (), "text"),
+    *_rules(("lib_cut",), "text", ("integer", "integer"), "text"),
+    *_rules(("lib_split",), "text", ("text",), "vec_text"),
+    *_rules(("lib_utf8",), "", ("u8_seq",), "enum_result_2"),
+    *_rules(("lib_text_fixed",), "", ("number", "integer"), "text"),
+    *_rules(("lib_text_i64",), "", ("i64",), "text"),
+    *_rules(("lib_text_u64",), "", ("u64",), "text"),
+    *_rules(("lib_text_f64",), "", ("f64",), "text"),
+    *_rules(("lib_text_f32",), "", ("f32",), "text"),
+    *_rules(("lib_str_parse_i64", "lib_str_parse_f64"), "text", (), "enum_result_2"),
+    *_rules(("lib_print_str", "lib_println_str", "lib_eprintln"), "", ("text",), "void"),
+])
