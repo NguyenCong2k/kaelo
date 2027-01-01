@@ -499,10 +499,6 @@ class Namespace:
         symbol = self.type_symbols.get(typ)
         return symbol is not None and (symbol.module_id, symbol.made[0] if symbol.made else symbol.raw) in self.boxed
 
-    def _key(self, current_module, name):
-        alias, _, raw = name.rpartition("::")
-        return self.module_of(current_module, alias), raw
-
     def _box_what_contains_itself(self):
         """`next: Node?` keeps the next node elsewhere: such an Option holds a Box. So does a part of an enum."""
         inside = {}  # type -> [(a part of it, is it optional)]
@@ -512,7 +508,7 @@ class Namespace:
                 for a in shape.args[:1] if shape.head == "Array" else shape.args:
                     look(module, a, shape.head == "Option", out)
             elif shape.head not in ARITY and not shape.head.startswith("fn("):
-                out.append((self._key(module, shape.head), optional))
+                out.append((self.interface(module, shape.head), optional))
         for u in self.units:
             for d in (*u.program.structs, *u.program.enums, *u.program.generics.declared.values()):
                 if isinstance(d, Function):
@@ -530,7 +526,7 @@ class Namespace:
         def boxed_parts(module, d):
             own = module, d.name
             return replace(d, variants=tuple(replace(v, payload=tuple(
-                f"{BOX}[{p}]" if (key := self._key(module, type_node(p).head)) in inside and reaches(key, own) else p for p in v.payload))
+                f"{BOX}[{p}]" if (key := self.interface(module, type_node(p).head)) in inside and reaches(key, own) else p for p in v.payload))
                 for v in d.variants))
         for n, u in enumerate(self.units):
             templates = u.program.generics

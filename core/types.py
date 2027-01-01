@@ -85,6 +85,21 @@ def own_elem(t: str | None) -> str | None:
     return element(t, "Vec", "Array")
 
 
+@lru_cache(maxsize=1024)
+def array_parts(t: str | None) -> tuple[str, int] | None:
+    """(element type, count) when `t` is `Array[T,N]`, else None."""
+    if not t or not t.startswith("Array[") or not t.endswith("]"):
+        return None
+    args = args_of(t)
+    if len(args) != 2:
+        return None
+    try:
+        count = int(args[1])
+    except ValueError:
+        return None
+    return (args[0], count) if count >= 0 else None
+
+
 def items_of(t: str) -> str:
     """What an Array holds in the end, however many lie in one another; any other type is what it is."""
     return items_of(args_of(t)[0]) if is_a(t, "Array") else t

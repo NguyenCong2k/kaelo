@@ -7,14 +7,10 @@ from __future__ import annotations
 
 from core.ops import BUILTIN_OPS
 from core.types import args_of, is_a, is_fn_ptr_type, is_ptr
-from interp.library import INTERP_LIB_OPS, REACHES_OUT
+from interp.library import INTERP_LIB_OPS, REACHES_OUT, lib_args
 
 
-def _eval_args(vm, e, tf, env):
-    on = (e.obj,) if hasattr(e, "obj") else ()
-    args = vm.eval_all((*on, *getattr(e, "args", ())), tf, env)
-    obj = args.pop(0) if on else None
-    return obj, args
+_eval_args = lib_args
 
 
 # ---- expressions and methods ----

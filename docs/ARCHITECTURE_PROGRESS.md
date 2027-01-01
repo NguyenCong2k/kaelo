@@ -583,3 +583,16 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 
 - **`tests/cases.py` lazy-import**: bỏ import nặng ở cấp module (`codegen.generate`, `extensions.registry`, `interp.machine`, `syntax.modules`, `sema`, `syntax.parser`, `core.clang`, `runtime.cache`); registry/policy khởi tạo lần đầu `check()`, `generate`/`ensure_llvm_path`/`linker_flags`/`check_program` chỉ nạp trong `compile_library`, `Interpreter` chỉ trong `run_cases`, `effects`/`load_program` trong hàm tương ứng. Đo `python -B -X importtime -c "import cases"`: **~588 ms → ~115–128 ms**; job chỉ dùng `kaelo`/`run_program` không còn kéo theo sema/codegen/registry.
 - **`tests/run_tests.py` gom batch unittest**: `BATCH=4`, gom method cùng lớp vào một job cách ly dùng `loadTestsFromNames` thay vì spawn một tiến trình cho mỗi method (319 → **93 job unittest**, tổng **461 → 235 job**; tổng số case/test method giữ nguyên 1536); giữ timeout/isolation theo batch, `-k`, `--sanitize`, in top 6 slowest. Đo nhanh: `-k test_architecture` 15 cases/4 job 3s; `-k everyday` 144 cases/6 job 5s; `-k test_mir_pilot` 24 cases/6 job 20s (trước 24 job riêng). Không xóa/giảm test nào; quét AST xác nhận không có method test trùng thân chính xác trong `tests/test_*.py`.
+- **Sửa hồi quy do lazy-import**: `OtherSystems.test_objects` trước dựa vào side effect `cases` import gọi `ensure_llvm_path()`; nay tự gọi `ensure_llvm_path()` trước `shutil.which("llvm-objdump")`. Lần full gate đầu sau đổi runner lộ đúng 1 lỗi này (1536 cases/235 jobs/288s, 1 job lỗi), đã sửa và chạy lại `-k OtherSystems` 3 cases/1 job OK.
+
+### Chuẩn hóa kiến trúc — gom helper trùng lặp (giữ oracle độc lập có chủ đích)
+
+- `core/types.py::array_parts` là định nghĩa duy nhất cho `Array[T,N]`; `mir/aggregates.TypeTable.array_parts` gọi lại; `codegen/mir_pilot.py` bỏ `_array_parts` riêng và dùng chung (bớt 20 chỗ lặp logic).
+- `core/decisions.py::short_hash` dùng chung với `tools/obligations.py` (giữ đúng digest size 8 ký tự cho obligations và 6 cho decisions); bỏ bản `blake2b` trùng.
+- `interp/library.py::lib_args` dùng chung với `interp/builtins.py` (`_eval_args = lib_args`); bỏ closure eval trùng.
+- `sema/names/namespace.py`: bỏ `_key` (bản sao của `interface`), gọi `self.interface`.
+- `codegen/opencl.py`: `do_fptoui = do_ptrtoint` (cùng thân chuyển sang `ulong`).
+- `mir/builtins.py`: `_numeric_key` dùng chung cho `vec_sort` và nhánh natural của `lib_sort_by` (NaN cuối, -0.0 trước +0.0).
+- `tests/test_architecture.py`: gom hai closure `reach` trùng thành `_reach(graph, start)`.
+- **Cố ý giữ**: các bản sao giữa `interp/machine.py` và `mir/scalars.py` (`ieee_div`, `_trunc_rem`, `ensure_cap`, `push`), giữa `interp/library.py` và `mir/builtins.py` (sort helpers) vì AST interpreter và MIR interpreter/native là các oracle độc lập theo RFC — gộp sẽ che mất lệch hành vi chéo; các helper một dòng `kinds` trong `tools/autotest.py`/`tools/diff.py` cũng giữ vì quá nhỏ và khác ngữ cảnh.
+- **Kiểm chứng**: `tests.test_architecture tests.test_obligations tests.test_audit_syntax` → **Ran 33 tests in 9.333s ... OK**; `tests.test_stdlib_parity tests.test_mir` → **Ran 25 tests in 4.068s ... OK**; `tests.test_tools.Gpu tests.test_tools.OtherSystems` → **Ran 22 tests in 64.785s ... OK**.

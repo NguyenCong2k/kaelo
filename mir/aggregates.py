@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from core.types import (
-    args_of, is_owned_type, list_elem, parse_fn_ptr_type, slice_elem, split_tuple_types,
+    args_of, array_parts, is_owned_type, list_elem, parse_fn_ptr_type, slice_elem, split_tuple_types,
     type_node, vec_elem,
 )
 from mir.ir import EnumDef, SCALAR_TYPES, StructDef, TEXT_TYPES
@@ -96,16 +96,7 @@ class TypeTable:
         return list_elem(typ)
 
     def array_parts(self, typ: str | None) -> tuple[str, int] | None:
-        if not typ or not typ.startswith("Array[") or not typ.endswith("]"):
-            return None
-        args = args_of(typ)
-        if len(args) != 2:
-            return None
-        try:
-            count = int(args[1])
-        except ValueError:
-            return None
-        return (args[0], count) if count >= 0 else None
+        return array_parts(typ)
 
     def map_parts(self, typ: str | None) -> tuple[str, str] | None:
         if not typ or not (typ.startswith("HashMap[") or typ.startswith("Map[")) or not typ.endswith("]"):

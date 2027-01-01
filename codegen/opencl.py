@@ -754,9 +754,6 @@ class Kernel:
     def do_fptosi(self, name, parts, _label):
         self.set(name, parts[1], self.fit(parts[1], f"(long){self.value(*parts[0])}"))
 
-    def do_fptoui(self, name, parts, _label):
-        self.set(name, parts[1], self.fit(parts[1], f"(ulong){self.value(*parts[0])}"))
-
     def do_fpext(self, name, parts, _label):
         self.set(name, parts[1], f"({parts[1]}){self.value(*parts[0])}")
     do_fptrunc = do_fpext
@@ -766,6 +763,7 @@ class Kernel:
 
     def do_ptrtoint(self, name, parts, _label):
         self.set(name, parts[1], self.fit(parts[1], f"(ulong){self.value(*parts[0])}"))
+    do_fptoui = do_ptrtoint
 
     # ---- calls
     def do_call(self, name, parts, _label):

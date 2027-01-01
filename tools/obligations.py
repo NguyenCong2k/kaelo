@@ -10,13 +10,7 @@ conservatively instead of assuming a match.
 """
 from __future__ import annotations
 
-from hashlib import blake2b
-
-from core.decisions import require_id, structural_slots as clause_slots
-
-
-def _hash(text: str, size: int = 8) -> str:
-    return blake2b(text.encode("utf-8", "surrogatepass"), digest_size=size).hexdigest()
+from core.decisions import require_id, short_hash, structural_slots as clause_slots
 
 
 class ClauseSlots:
@@ -55,7 +49,7 @@ def identity(typed, caller: str, kind: str, index: int, promise, *, slots: Claus
     stored = getattr(promise, "obligation_id", "")
     if stored:
         return stored, getattr(promise, "obligation_group", ""), getattr(promise, "obligation_slot", "")
-    text_hash = _hash(promise.text)
+    text_hash = short_hash(promise.text, 8)
     if kind == "ensure":
         # Occurrence among same-text ensures, not the absolute list index: prepending a different ensure
         # must not change this promise's identity (e.g. replace-fn --strict --allow-contract-change).
@@ -63,7 +57,7 @@ def identity(typed, caller: str, kind: str, index: int, promise, *, slots: Claus
         target = typed.functions.get(caller) if typed is not None else None
         if target is not None:
             for j, text in enumerate(target.ensures):
-                if _hash(text) == text_hash:
+                if short_hash(text, 8) == text_hash:
                     if j == index:
                         break
                     occurrence += 1

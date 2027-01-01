@@ -985,6 +985,14 @@ def _cmp_values(a, b, typ: str, types: TypeTable):
 
 
 
+def _numeric_key(x):
+    """Order numbers with NaN last and -0.0 before +0.0, as native sorts do."""
+    if isinstance(x, float) and x != x:
+        return (1, 0.0, 0.0)
+    z = float(x)
+    return (0, z, math.copysign(1.0, z) if z == 0 else 0.0)
+
+
 def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str | None,
             meta: dict, has_receiver: bool, types: TypeTable, destroy, write, clone, invoke=None):
     """Execute one `Builtin`; `destroy(value, typ)` and `clone(value, typ)` are supplied by MIR."""
@@ -1170,12 +1178,7 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
             raise MirValueError("vec_sort receiver")
         elem = types.vec_elem(rtype) or recv.elem_typ
         if elem in INT_TYPES or elem in FLOAT_TYPES:
-            def key(x):
-                if isinstance(x, float) and x != x:
-                    return (1, 0.0, 0.0)
-                z = float(x)
-                return (0, z, math.copysign(1.0, z) if z == 0 else 0.0)
-            recv.data.sort(key=key)
+            recv.data.sort(key=_numeric_key)
         else:
             from functools import cmp_to_key
             recv.data.sort(key=cmp_to_key(lambda a, b: _cmp_values(a, b, elem, types)))
@@ -1207,12 +1210,7 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         if natural:
             down = natural == "down"
             if elem in INT_TYPES or elem in FLOAT_TYPES:
-                def key(x):
-                    if isinstance(x, float) and x != x:
-                        return (1, 0.0, 0.0)
-                    z = float(x)
-                    return (0, z, math.copysign(1.0, z) if z == 0 else 0.0)
-                items.sort(key=key, reverse=down)
+                items.sort(key=_numeric_key, reverse=down)
             else:
                 from functools import cmp_to_key
                 items.sort(key=cmp_to_key(lambda a, b: _cmp_values(a, b, elem, types)), reverse=down)

@@ -34,6 +34,16 @@ def imports(tree):
                 yield x.lineno, a.name, [(a.asname or a.name).split(".")[0]], id(x) in top
 
 
+def _reach(graph, start):
+    seen, stack = set(), [start]
+    while stack:
+        cur = stack.pop()
+        if cur not in seen:
+            seen.add(cur)
+            stack.extend(graph[cur] - seen)
+    return seen
+
+
 class Architecture(unittest.TestCase):
     def test_layers(self):
         for folder, others in MAY_USE.items():
@@ -140,15 +150,7 @@ class Architecture(unittest.TestCase):
                 for target in (module, *(f"{module}.{n}" for n in names)):
                     if target in tool_mods and target != src:
                         graph[src].add(target)
-        def reach(start):
-            seen, stack = set(), [start]
-            while stack:
-                cur = stack.pop()
-                if cur not in seen:
-                    seen.add(cur)
-                    stack.extend(graph[cur] - seen)
-            return seen
-        cl = {m: reach(m) for m in tool_mods}
+        cl = {m: _reach(graph, m) for m in tool_mods}
         cycles = sorted({tuple(sorted(d for d in vs if m in cl[d])) for m, vs in cl.items() if len([d for d in vs if m in cl[d]]) > 1})
         self.assertEqual(cycles, [], f"import cycle in tools/: {cycles}")
 
@@ -176,16 +178,7 @@ class Architecture(unittest.TestCase):
                     if target in mods and target != key:
                         graph[key].add(target)
 
-        def reach(start):
-            seen, stack = set(), [start]
-            while stack:
-                cur = stack.pop()
-                if cur not in seen:
-                    seen.add(cur)
-                    stack.extend(graph[cur] - seen)
-            return seen
-
-        cl = {m: reach(m) for m in mods}
+        cl = {m: _reach(graph, m) for m in mods}
         cycles = sorted({tuple(sorted(d for d in vs if m in cl[d])) for m, vs in cl.items() if len([d for d in vs if m in cl[d]]) > 1})
         self.assertEqual(cycles, [], f"top-level import cycle: {cycles}")
 

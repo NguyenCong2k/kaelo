@@ -704,7 +704,7 @@ if set(INTERP_OPS) != STDLIB_KINDS:
 
 # ---- non-stdlib library operation handlers (keyed by the full builtin kind) ----
 
-def _lib_args(vm, e, tf, env):
+def lib_args(vm, e, tf, env):
     on = (e.obj,) if hasattr(e, "obj") else ()
     args = vm.eval_all((*on, *getattr(e, "args", ())), tf, env)
     obj = args.pop(0) if on else None
@@ -712,7 +712,7 @@ def _lib_args(vm, e, tf, env):
 
 
 def _lib_eval_with_args(vm, e, tf, env, body):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     return body(vm, e, tf, env, obj, args)
 
 
@@ -799,35 +799,35 @@ def _lib_sort_by(vm, e, tf, env, bi):
 
 
 def _lib_set_new(vm, e, tf, env, bi):
-    _, args = _lib_args(vm, e, tf, env)
+    _, args = lib_args(vm, e, tf, env)
     return Table(vm, args[0] if args else 0)
 
 
 def _lib_set_clear(vm, e, tf, env, bi):
-    obj, _args = _lib_args(vm, e, tf, env)
+    obj, _args = lib_args(vm, e, tf, env)
     obj.clear()
     return None
 
 
 def _lib_set_keys(vm, e, tf, env, bi):
-    obj, _args = _lib_args(vm, e, tf, env)
+    obj, _args = lib_args(vm, e, tf, env)
     return _table_keys(vm, obj, tf.expr_types[e.node_id], e)
 
 
 def _lib_set_insert(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     new = raw(args[0]) not in obj.items
     obj.insert(args[0], 1)
     return new
 
 
 def _lib_shared_new(vm, e, tf, env, bi):
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     return Cell(vm, args[0])
 
 
 def _lib_into_inner(vm, e, tf, env, bi):
-    obj, _args = _lib_args(vm, e, tf, env)
+    obj, _args = lib_args(vm, e, tf, env)
     value, obj.value = obj.value, None
     obj.free()
     return value
@@ -836,7 +836,7 @@ def _lib_into_inner(vm, e, tf, env, bi):
 def _lib_chan(vm, e, tf, env, bi):
     from interp.machine import EnumValue
     from interp.crew import evaluate as with_channel
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     args = [vm._copy_value(a) for a in args]
     op = bi["kind"][4:]
     on = [obj] if hasattr(e, "obj") else []
@@ -844,13 +844,13 @@ def _lib_chan(vm, e, tf, env, bi):
 
 
 def _lib_atomic(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     return _eval_atomic(bi["kind"][4:], obj, args)
 
 
 def _lib_try(vm, e, tf, env, bi):
     from interp.machine import EnumValue, _ReturnSignal
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     res = args[0]
     ret_t = bi.get("return_type") or tf.ast.return_type
     if bi.get("is_option"):
@@ -863,14 +863,14 @@ def _lib_try(vm, e, tf, env, bi):
 
 
 def _lib_variant(vm, e, tf, env, bi):
-    obj, _args = _lib_args(vm, e, tf, env)
+    obj, _args = lib_args(vm, e, tf, env)
     if not is_place(e.obj):
         vm.destroy(obj)
     return obj.variant.lower() == bi["kind"].rpartition("_")[2]
 
 
 def _lib_unwrap_or(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     default_v = args[0]
     if obj.variant in ("Some", "Ok"):
         vm.destroy(default_v)
@@ -881,7 +881,7 @@ def _lib_unwrap_or(vm, e, tf, env, bi):
 
 def _lib_utf8(vm, e, tf, env, bi):
     from interp.machine import EnumValue
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     try:
         data = bytes(args[0])
         data.decode("utf-8")
@@ -891,22 +891,22 @@ def _lib_utf8(vm, e, tf, env, bi):
 
 
 def _lib_text_fixed(vm, e, tf, env, bi):
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     return Text(vm, f"{args[0]:.{args[1]}f}".encode())
 
 
 def _lib_text_number(vm, e, tf, env, bi):
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     return Text(vm, _number_text(args[0], bi["kind"][9:]))
 
 
 def _lib_trim(vm, e, tf, env, bi):
-    obj, _args = _lib_args(vm, e, tf, env)
+    obj, _args = lib_args(vm, e, tf, env)
     return raw(obj).strip()
 
 
 def _lib_cut(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     if not 0 <= args[0] <= args[1] <= len(raw(obj)):
         raise vm._runtime_error(f"slice {args[0]}..{args[1]} is outside a text of {len(raw(obj))} bytes", e)
     if any(0 < i < len(raw(obj)) and raw(obj)[i] & 0xC0 == 0x80 for i in args):
@@ -919,13 +919,13 @@ def _lib_hole(vm, e, tf, env, bi):
 
 
 def _lib_panic(vm, e, tf, env, bi):
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     raise vm._runtime_error("panic: " + raw(args[0]).decode("utf-8", "replace"), e)
 
 
 def _lib_split(vm, e, tf, env, bi):
     from interp.machine import _KaeloVec
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     if not raw(args[0]):
         raise vm._runtime_error("split() needs a separator that is not empty", e)
     parts = raw(obj).split(raw(args[0]))
@@ -935,54 +935,54 @@ def _lib_split(vm, e, tf, env, bi):
 
 
 def _lib_parse(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     return _eval_parse(bi["kind"][4:], tf.expr_types[e.node_id], obj, args)
 
 
 def _lib_rng_seed(vm, e, tf, env, bi):
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     return [int(args[0]) & ((1 << 64) - 1)]
 
 
 def _lib_rng(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     return _eval_rng(vm, e, bi["kind"][4:], obj, args)
 
 
 def _lib_text(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     return _eval_text(vm, bi["kind"][4:], obj, args)
 
 
 def _lib_map_new(vm, e, tf, env, bi):
-    _obj, args = _lib_args(vm, e, tf, env)
+    _obj, args = lib_args(vm, e, tf, env)
     return Table(vm, args[0] if args else 0)
 
 
 def _lib_map_clear(vm, e, tf, env, bi):
-    obj, _args = _lib_args(vm, e, tf, env)
+    obj, _args = lib_args(vm, e, tf, env)
     obj.clear()
     return None
 
 
 def _lib_map_keys(vm, e, tf, env, bi):
-    obj, _args = _lib_args(vm, e, tf, env)
+    obj, _args = lib_args(vm, e, tf, env)
     return _table_keys(vm, obj, tf.expr_types[e.node_id], e)
 
 
 def _lib_map_insert(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     obj.insert(args[0], args[1])
     return None
 
 
 def _lib_map_contains(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     return raw(args[0]) in obj.items
 
 
 def _lib_map_remove(vm, e, tf, env, bi):
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     pair = obj.items.pop(raw(args[0]), None)
     if pair is None:
         return False
@@ -992,7 +992,7 @@ def _lib_map_remove(vm, e, tf, env, bi):
 
 def _lib_map_get(vm, e, tf, env, bi):
     from interp.machine import EnumValue
-    obj, args = _lib_args(vm, e, tf, env)
+    obj, args = lib_args(vm, e, tf, env)
     pair = obj.items.get(raw(args[0]))
     if pair is None:
         return EnumValue(tf.expr_types[e.node_id], "None", [])
