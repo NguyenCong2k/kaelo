@@ -142,7 +142,7 @@ class MirPilot(unittest.TestCase):
         # `Box.get` arrives as a method canonical, everything else gives a clear reason.
         self.assertIn("parameter v type Vec[i64]", result.pilot["takes_vec"])
         self.assertEqual("mir", result.pilot["with_array"])   # fixed arrays cross MIR
-        self.assertIn("method or generic function", result.pilot["Box__get"])
+        self.assertEqual("mir", result.pilot["Box__get"])      # struct methods cross MIR
         self.assertNotEqual("mir", result.pilot["par"])
         # The AST path is untouched when the flag is off.
         _typed, _text, old, _report = _generate(source, pilot=False)
@@ -287,6 +287,66 @@ class MirPilot(unittest.TestCase):
         _t, _txt, bres, _rep = _generate(box, pilot=True)
         self.assertNotEqual("mir", bres.pilot["f"])
         self.assertTrue(bres.pilot["f"])
+
+    def test_pilot_methods_generics_and_slice_views_match_ast(self):
+        source = "\n".join([
+            "struct P { x: int",
+            "  y: int",
+            "  fn sum() -> int { self.x + self.y }",
+            "  fn scaled(k: int) -> int { self.x * k + self.y } }",
+            "struct W { p: P",
+            "  fn total() -> int { self.p.sum() + 1 } }",
+            "struct BoxT[T] { v: T",
+            "  fn get() -> T { self.v }",
+            "  fn twice() -> T { self.v + self.v } }",
+            "fn id[T](x: T) -> T { x }",
+            "fn sum_slice(v: Slice[int]) -> int { var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s }",
+            "fn methods(n: int) -> int { var p = P { x: n, y: 2 }",
+            "  p.x = p.x + 1",
+            "  let w = W { p: p }",
+            "  p.sum() + p.scaled(3) + w.total() }",
+            "fn generics(n: int) -> int { let b = BoxT { v: n }",
+            "  id(b.get()) + b.twice() }",
+            "fn views(n: int) -> int { var a: [int; 4] = [1, 2, 3, 4]",
+            "  a[2] = n",
+            "  let s = a.as_slice()",
+            "  let t = s",
+            "  sum_slice(s) + t[2] }",
+            "fn main() -> int { methods(4) + generics(5) + views(9) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        for name in ("P__sum", "P__scaled", "W__total", "BoxT__i64__get",
+                     "BoxT__i64__twice", "id__i64", "sum_slice", "methods",
+                     "generics", "views"):
+            self.assertEqual("mir", result.pilot[name], name)
+        self.assertIn("call i64 @kaelo_P__sum", text)
+        self.assertIn("call i64 @kaelo_id__i64", text)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"meth_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+        # Inout slice call writeback stays on the AST path with a clear reason.
+        inout = "\n".join([
+            "fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }",
+            "fn h(n: int) -> int { var a: [int; 4] = [1, 2, 3, 4]",
+            "  var v = a.as_mut_slice()",
+            "  fill(mut v, n)",
+            "  a[0] }",
+            "fn main() -> int { h(5) }",
+            "",
+        ])
+        _t, _txt, ires, _rep = _generate(inout, pilot=True)
+        self.assertEqual("mir", ires.pilot["fill"])
+        self.assertNotEqual("mir", ires.pilot["h"])
+        self.assertIn("inout", ires.pilot["h"])
 
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([

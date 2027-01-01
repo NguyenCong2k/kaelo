@@ -19,8 +19,8 @@ from core.c_abi import c_ext
 from core.layout import INT_TYPES, PRIM_SIZES, flat_slot_len, is_pointer
 from core.tree import (
     AssignStmt, Binary, BoolOp, BreakStmt, Call, Cast, Compare, CompoundAssignStmt, ContinueStmt,
-    EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, Index, LetStmt, Lit, Match,
-    MatchArm, MatchPattern, PatternBind, RangeExpr, ReturnStmt, StructLit, TupleIndex,
+    EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt, Lit, Match,
+    MatchArm, MatchPattern, MethodCall, PatternBind, RangeExpr, ReturnStmt, StructLit, TupleIndex,
     TupleLetStmt, TupleLit, Unary, Var, WhileStmt, walk,
 )
 from core.types import args_of, is_fn_ptr_type, is_owned_type, slice_elem, split_tuple_types
@@ -32,7 +32,7 @@ _ALLOWED_AST = (
     Lit, Var, Binary, Unary, Cast, Compare, BoolOp, IfExpr, IfStmt, ForStmt, WhileStmt,
     LetStmt, AssignStmt, CompoundAssignStmt, ReturnStmt, BreakStmt, ContinueStmt, ExprStmt,
     RangeExpr, Index, Field, Call, StructLit, FieldInit, TupleLit, TupleIndex, TupleLetStmt,
-    EnumInit, Match, MatchArm, MatchPattern, PatternBind,
+    EnumInit, InOutArg, Match, MatchArm, MatchPattern, MethodCall, PatternBind,
 )
 
 
@@ -122,8 +122,8 @@ def _is_value(typ: str | None, typed) -> bool:
 def _precheck(emitter, tf) -> str | None:
     """Cheap source-shape gate so unsupported functions never pay for MIR lowering."""
     typed = emitter.typed
-    if tf.is_method or tf.canonical_name and tf.canonical_name != tf.ast.name:
-        return "method or generic function"
+    if not tf.is_method and tf.canonical_name and tf.canonical_name != tf.ast.name:
+        return "generic function"
     if tf.ast.name == "main" or tf.ast.name.startswith("__"):
         return "entry point or synthetic function"
     if tf.ast.attributes:
@@ -298,7 +298,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                     return "call with memory result needs destination"
                 for alid in instr.args:
                     aloc = locals_.get(alid)
-                    if aloc is None or not (data_type(aloc.typ) and not _is_slice(aloc.typ)):
+                    if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ)):
                         return "call argument type"
                 callee = typed.functions.get(instr.callee)
                 if callee is None:
@@ -311,10 +311,13 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                     return "call to main"
                 cparams = [callee.param_types.get(p.node_id, p.type) for p in callee.ast.params]
                 if len(cparams) != len(instr.args) or any(
-                        not (data_type(t) and not _is_slice(t)) for t in cparams):
+                        not (data_type(t) or _is_slice(t)) for t in cparams):
                     return "callee parameters outside pilot"
-                if any(p.mode == "inout" for p in callee.ast.params):
+                if any(p.mode == "inout" and not _is_slice(callee.param_types.get(p.node_id, p.type))
+                       for p in callee.ast.params):
                     return "callee has inout parameters"
+                if any(p.mode not in ("", "read", "inout") for p in callee.ast.params):
+                    return "callee parameter mode"
                 if callee.ast.return_type not in (None, "void") and not (
                         data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type)):
                     return f"callee return type {callee.ast.return_type}"
@@ -339,6 +342,27 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                 if instr.checked:
                     return "checked cast outside pilot"
             elif isinstance(instr, Builtin):
+                if instr.kind == "slice_view":
+                    if typed is None:
+                        return "slice_view requires a typed program"
+                    if not instr.has_receiver or len(instr.args) != 1:
+                        return "slice_view receiver"
+                    if not bool(dict(instr.meta).get("full")):
+                        return "bounded slice_view outside pilot"
+                    recv = locals_.get(instr.args[0])
+                    if recv is None:
+                        return "slice_view receiver type"
+                    if _is_slice(recv.typ):
+                        elem = slice_elem(recv.typ)
+                    elif memory_type(recv.typ) and _array_parts(recv.typ) is not None:
+                        elem = _array_parts(recv.typ)[0]
+                    else:
+                        return "slice_view receiver type"
+                    if not _is_int(elem) or instr.result_typ != f"Slice[{elem}]":
+                        return "slice_view result type"
+                    if instr.dest not in locals_ or locals_[instr.dest].typ != instr.result_typ:
+                        return "slice_view destination type"
+                    continue
                 if instr.kind == "array_of":
                     if typed is None:
                         return "array_of requires a typed program"
@@ -821,7 +845,11 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         args_ir = [f"ptr {p.slot[instr.dest]}"] if ret_mem else []
         for lid in instr.args:
             loc = p.locals[lid]
-            if p._mem(loc.typ):
+            if _is_slice(loc.typ):
+                sp, sn = p._slice_of(lid)
+                args_ir.append(f"ptr {sp}")
+                args_ir.append(f"i64 {sn}")
+            elif p._mem(loc.typ):
                 args_ir.append(f"ptr {p.slot[lid]}")
             else:
                 args_ir.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}{p._value_of(lid)}")
@@ -942,6 +970,18 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         p._store(instr.dest, res)
         return
     if isinstance(instr, Builtin):
+        if instr.kind == "slice_view":
+            recv = instr.args[0]
+            recv_typ = p.locals[recv].typ
+            if _is_slice(recv_typ):
+                sp, sn = p._slice_of(recv)
+            else:
+                elem, count = _array_parts(recv_typ)
+                arr_ty = em.ll_type(recv_typ)
+                sp = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.slot[recv]}, i64 0, i64 0", "slv")
+                sn = str(count)
+            p._store_slice(instr.dest, sp, sn)
+            return
         if instr.kind == "array_of":
             elem, count = _array_parts(instr.result_typ)
             arr_ty = em.ll_type(instr.result_typ)
