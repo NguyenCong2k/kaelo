@@ -379,10 +379,14 @@ class _StmtsMixin:
                 text = render(stmt.expr)
                 self.error(ErrorCode.E204_TYPE_MISMATCH, f"the error of '{text}' is lost here", stmt, suggested_fix=f"write '{text}?' to pass it on, "
                            f"'{text} ?? panic(\"why\")' to stop, 'match' to handle it, or 'let _ = {text}' if it does not matter")
-            if isinstance(stmt.expr, (Binary, Compare, BoolOp, Lit, Var, Field, Index)) and typ != "void":
+            if isinstance(stmt.expr, (Binary, Compare, BoolOp, Lit, Var, Field, Index, Unary)) and typ != "void":
                 self.error(ErrorCode.E104_INVALID_SYNTAX, f"the value of '{render(stmt.expr)}' is not used", stmt,
                            suggested_fix=f"to make it the result of the function, write '-> {typ}' before its '{{'; "
                                          f"to keep it, write 'let x = {render(stmt.expr)}'")
+            elif isinstance(stmt.expr, Call) and stmt.expr.name in ("__list", "__repeat", "__map") and typ != "void":
+                self.error(ErrorCode.E104_INVALID_SYNTAX, f"the value of '{render(stmt.expr)}' is not used", stmt,
+                           suggested_fix="write 'let _ = ...' if the value does not matter; "
+                                         "if it was meant to index the value on the line above, keep '[' on that line like 'v[0]'")
             return
         self.error(ErrorCode.E104_INVALID_SYNTAX, f"unsupported statement {type(stmt).__name__}", stmt)
 

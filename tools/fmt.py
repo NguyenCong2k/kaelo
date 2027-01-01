@@ -147,6 +147,8 @@ def gap(before: Piece, p: Piece) -> str:
     a, b = before.text, p.text
     if p.is_comment:
         return "  "
+    if b == "?" and a == "?":
+        return " "  # keep 'int? ?' two tokens; 'int??' is a different token
     if b in (",", ";", ")", "]", ":", "?") or a in ("(", "[", "@", ".") or a + b == "{}" \
             or a == "{" and before.holds or b == "}" and p.holds:
         return ""

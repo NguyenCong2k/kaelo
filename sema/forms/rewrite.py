@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 
-from core.tree import Call, ExprStmt, Field, ForStmt, IfExpr, IfStmt, Index, LetStmt, Lit, MethodCall, Node, TupleIndex, Var, operands, replace, walk
+from core.tree import (
+    BlockExpr, Call, ClosureExpr, ExprStmt, Field, ForStmt, IfExpr, IfStmt, Index, LetStmt, Lit,
+    LockStmt, MatchArm, MatchPattern, MethodCall, Node, ParallelForStmt, Quantifier, TupleIndex,
+    TupleLetStmt, Var, bound_names, operands, replace, walk,
+)
 from core.templates import KNOWN, known
 from core.types import is_a
 from sema.common import is_borrow_type
@@ -20,14 +24,88 @@ def names_in(e) -> set[str]:
 
 
 class _RewriteMixin:
+    def _again_names(self, names, shadow):
+        if not names:
+            return None
+        return {k: v for k, v in names.items() if k not in shadow}
+
+    def _again_seq(self, stmts, tail, names):
+        mapping = dict(names) if names else None
+        out = []
+        for x in stmts:
+            out.append(self._again(x, mapping))
+            if mapping:
+                if isinstance(x, LetStmt):
+                    mapping.pop(x.name, None)
+                elif isinstance(x, TupleLetStmt):
+                    for n in x.names:
+                        mapping.pop(n, None)
+        return tuple(out), (None if tail is None else self._again(tail, mapping))
+
     def _again(self, tree, names=None):
-        """A copy of `tree` that is checked on its own; `names` maps variables to what replaces them."""
+        """A copy of `tree` that is checked on its own; `names` maps variables to what replaces them.
+        Substitution stops at bindings that shadow a mapped name."""
         if isinstance(tree, tuple):
-            return tuple(self._again(x, names) for x in tree)
+            mapping = dict(names) if names else None
+            out = []
+            for x in tree:
+                out.append(self._again(x, mapping))
+                if mapping:
+                    if isinstance(x, LetStmt):
+                        mapping.pop(x.name, None)
+                    elif isinstance(x, TupleLetStmt):
+                        for n in x.names:
+                            mapping.pop(n, None)
+            return tuple(out)
         if not isinstance(tree, Node):
             return tree
         if names and isinstance(tree, Var) and tree.name in names:
             return self._again(names[tree.name])
+        if isinstance(tree, MatchPattern):
+            inner = self._again_names(names, set(bound_names(tree)))
+            values = {k: self._again(v, names) for k, v in tree.__dict__.items()
+                      if k not in ("span", "node_id", "guard")}
+            values["guard"] = self._again(tree.guard, inner)
+            return self._new(tree, type(tree), **values)
+        if isinstance(tree, MatchArm):
+            inner = self._again_names(names, set(bound_names(tree.pattern)))
+            return self._new(tree, MatchArm, pattern=self._again(tree.pattern, names),
+                             body_kind=tree.body_kind, body=self._again(tree.body, inner))
+        if isinstance(tree, ClosureExpr):
+            inner = self._again_names(names, set(tree.params))
+            values = {k: self._again(v, names) for k, v in tree.__dict__.items()
+                      if k not in ("span", "node_id", "body")}
+            values["body"] = self._again(tree.body, inner)
+            return self._new(tree, ClosureExpr, **values)
+        if isinstance(tree, IfExpr):
+            inner_stmts, inner_tail = self._again_seq(tree.then_stmts, tree.then_expr, names)
+            else_stmts, else_tail = self._again_seq(tree.else_stmts, tree.else_expr, names)
+            return self._new(tree, IfExpr, test=self._again(tree.test, names),
+                             then_stmts=inner_stmts, then_expr=inner_tail,
+                             else_stmts=else_stmts, else_expr=else_tail)
+        if isinstance(tree, BlockExpr):
+            stmts, tail = self._again_seq(tree.statements, tree.tail, names)
+            return self._new(tree, BlockExpr, statements=stmts, tail=tail)
+        if isinstance(tree, ForStmt):
+            inner = self._again_names(names, {tree.var, tree.second} - {None, "_"})
+            values = {k: self._again(v, names) for k, v in tree.__dict__.items()
+                      if k not in ("span", "node_id", "body")}
+            values["body"] = self._again(tree.body, inner)
+            return self._new(tree, ForStmt, **values)
+        if isinstance(tree, ParallelForStmt):
+            inner = self._again_names(names, {tree.var} - {"_"})
+            values = {k: self._again(v, names) for k, v in tree.__dict__.items()
+                      if k not in ("span", "node_id", "body")}
+            values["body"] = self._again(tree.body, inner)
+            return self._new(tree, ParallelForStmt, **values)
+        if isinstance(tree, LockStmt):
+            inner = self._again_names(names, {tree.name})
+            return self._new(tree, LockStmt, name=tree.name, mutex=self._again(tree.mutex, names),
+                             body=self._again(tree.body, inner))
+        if isinstance(tree, Quantifier):
+            inner = self._again_names(names, {tree.var} - {"_"})
+            return self._new(tree, Quantifier, kind=tree.kind, var=tree.var,
+                             iterable=self._again(tree.iterable, names), body=self._again(tree.body, inner))
         values = {k: self._again(v, names) for k, v in tree.__dict__.items() if k != "span" and k != "node_id"}
         if names and isinstance(tree, Call) and isinstance(names.get(tree.name), Var):
             values["name"] = names[tree.name].name

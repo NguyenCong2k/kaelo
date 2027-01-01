@@ -849,7 +849,17 @@ class ExpressionsMixin:
             self.error(ErrorCode.E206_BAD_OPERAND, f"'{name}' has no part '{wrong}'" if wrong else f"'{name}' needs a value for {', '.join(missing)}"
                        if missing else f"the parts of '{name}' have no names", e,
                        suggested_fix=f"its parts are {', '.join(variant.names)}" if variant.names else f"write '{name}(...)'")
-        return self._new(e, Call, name=f"{owner}::{name}", args=tuple(given[n] for n in variant.names))
+        lets, values = [], {}
+        for i, fi in enumerate(e.fields):
+            raw = fi.value
+            if isinstance(raw, Lit) or isinstance(raw, Var):
+                values[fi.name] = raw
+                continue
+            name_let, let = self._bind(raw, "arg", raw)
+            lets.append(let)
+            values[fi.name] = self._var(raw, name_let)
+        call = self._new(e, Call, name=f"{owner}::{name}", args=tuple(values[n] for n in variant.names))
+        return self._block(e, lets, call) if lets else call
 
     def _check_struct_lit(self, e, scopes, in_old, expected=None):
         whole = self._variant_with_names(e, expected) or self._all_fields(e)

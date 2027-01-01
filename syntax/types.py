@@ -36,7 +36,23 @@ class TypeParser:
     def one_type(self, view) -> str:
         start = self.peek()
         if self.accept("("):
-            parts = self.commas(")", self.type)
+            parts, comma = [], False
+            self.nested += 1
+            try:
+                while not self.at(")"):
+                    parts.append(self.type())
+                    if self.accept(","):
+                        comma = True
+                        if self.at(")"):
+                            break
+                    else:
+                        break
+                self.expect(")")
+            finally:
+                self.nested -= 1
+            if len(parts) == 1 and comma:
+                self.fail("a tuple type needs at least two parts", start,
+                          fix=f"write '{parts[0]}' for grouping, or add another type like '({parts[0]}, int)'")
             return parts[0] if len(parts) == 1 else "(" + ", ".join(parts) + ")"
         if self.accept("["):
             item = self.type()
@@ -83,21 +99,37 @@ class TypeParser:
         return written
 
 
-def shown(full: str) -> str:
-    """A full type name the way it is written in a program."""
+def _shown_parts(full: str):
+    """(kind, rendered) with enough context to parenthesize where the type grammar needs it."""
     if full.startswith("fn("):
         params, ret = parse_fn_ptr_type(full)
-        return f"fn({', '.join(map(shown, params))})" + ("" if ret == "void" else f" -> {shown(ret)}")
-    head, args = type_node(full).head, list(map(shown, args_of(full)))
+        text = f"fn({', '.join(shown(p) for p in params)})" + ("" if ret == "void" else f" -> {shown(ret)}")
+        return "fn", text
+    node = type_node(full)
+    head, raw = node.head, list(args_of(full))
     if head == "Option":
-        return f"{args[0]}?" if " or " not in args[0] else f"({args[0]})?"
+        inner_kind, inner = _shown_parts(raw[0])
+        if inner_kind in ("Option", "Result", "fn"):
+            inner = f"({inner})"
+        return "Option", f"{inner}?"
     if head == "Result":
-        return f"{args[0]} or {args[1]}"
+        left_kind, left = _shown_parts(raw[0])
+        right_kind, right = _shown_parts(raw[1])
+        if left_kind in ("Result", "fn"):
+            left = f"({left})"
+        if right_kind in ("Result", "fn"):
+            right = f"({right})"
+        return "Result", f"{left} or {right}"
     if head == "Vec":
-        return f"[{args[0]}]"
+        return "Vec", f"[{shown(raw[0])}]"
     if head == "Array":
-        return f"[{args[0]}; {args[1]}]"
+        return "Array", f"[{shown(raw[0])}; {raw[1]}]"
     if head == "tuple":
-        return f"({', '.join(args)})"
+        return "tuple", f"({', '.join(shown(a) for a in raw)})"
     head = "str" if head == "Str" else SHORT.get(head, head).replace("::", ".")
-    return f"{head}[{', '.join(args)}]" if args else head
+    return "other", f"{head}[{', '.join(shown(a) for a in raw)}]" if raw else head
+
+
+def shown(full: str) -> str:
+    """A full type name the way it is written in a program; parsing it again gives the same type."""
+    return _shown_parts(full)[1]

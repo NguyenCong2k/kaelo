@@ -60,8 +60,13 @@ class Parser(StatementParser, ExpressionParser, PatternParser, TypeParser, Parse
         start = self.peek()
         found = {k: [] for k in ("imports", "structs", "enums", "interfaces", "functions", "impls", "externs", "constants")}
         while self.peek().kind != "EOF":
+            decl_start = self.peek()
             attrs, is_pub = self.attributes(), self.accept("pub")
             first = self.peek()
+            if attrs and first.text in ("const", "enum", "interface"):
+                self.fail(f"unknown {first.text} attribute '@{attrs[0].name}'", decl_start,
+                          code=ErrorCode.E105_UNKNOWN_ATTRIBUTE,
+                          fix=f"remove '@{attrs[0].name}': {first.text} declarations take no attributes")
             if first.text == "import" and not attrs and not is_pub:
                 found["imports"].append(self.import_())
             elif first.text == "const":

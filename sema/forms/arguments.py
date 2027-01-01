@@ -1,7 +1,7 @@
 """Arguments with a name, and those that are left out."""
 from __future__ import annotations
 
-from core.tree import NamedArg, Var
+from core.tree import InOutArg, Lit, NamedArg, Var
 from core.diagnostics import ErrorCode
 
 
@@ -43,3 +43,33 @@ class _ArgumentMixin:
                 self.error(ErrorCode.E210_BAD_CALL, f"no value for the parameter {missing}", node)
             return args
         return tuple(slots.values())
+
+    def _ordered_call(self, e, ordered, *, receiver=None, receiver_place=False):
+        """Named arguments evaluate once in source order, then pass in parameter order."""
+        if not any(isinstance(a, NamedArg) for a in e.args):
+            return None
+        raws = [a.expr if isinstance(a, NamedArg) else a for a in e.args]
+        lets: list = []
+        repl: dict[int, object] = {}
+        new_receiver = receiver
+        if receiver is not None:
+            if receiver_place:
+                new_receiver = self._fixed(receiver, lets, raws)
+            elif not isinstance(receiver, (Var, Lit)):
+                name, let = self._bind(receiver, "self", receiver)
+                lets.append(let)
+                new_receiver = self._var(receiver, name)
+        for i, raw in enumerate(raws):
+            later = raws[i + 1:]
+            if isinstance(raw, InOutArg):
+                fixed = self._fixed(raw.expr, lets, later)
+                if fixed is not raw.expr:
+                    repl[id(raw)] = self._new(raw, InOutArg, expr=fixed)
+            elif isinstance(raw, Lit) or isinstance(raw, Var) and not self._changed_by(later, raw):
+                continue
+            else:
+                name, let = self._bind(raw, "arg", raw)
+                lets.append(let)
+                repl[id(raw)] = self._var(raw, name)
+        new_args = tuple(repl.get(id(arg), arg) for arg in ordered)
+        return lets, new_args, new_receiver

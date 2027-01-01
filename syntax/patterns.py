@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 
-from core.tree import MatchPattern, PatternBind, replace
+from core.tree import MatchPattern, PatternBind, bound_names, replace
+from core.diagnostics import ErrorCode
 
 PRESENT = "__present"  # the variant Some or Ok, whichever the value has
 
@@ -19,8 +20,31 @@ class PatternParser:
         if self.accept("fail"):
             return self.a_pattern(start, "fail", bindings=(self.binding(),))
         if self.accept("("):
-            parts = self.commas(")", self.pattern)
-            return parts[0] if len(parts) == 1 else self.a_pattern(start, "tuple", bindings=tuple(parts))
+            parts, comma = [], False
+            self.nested += 1
+            try:
+                while not self.at(")"):
+                    parts.append(self.pattern())
+                    if self.accept(","):
+                        comma = True
+                        if self.at(")"):
+                            break
+                    else:
+                        break
+                self.expect(")")
+            finally:
+                self.nested -= 1
+            if len(parts) == 1 and comma:
+                self.fail("a tuple pattern needs at least two parts", start,
+                          fix="write the pattern without '(,)' for grouping, or add another part like '(x, y)'")
+            if len(parts) == 1:
+                return parts[0]
+            names = [n for p in parts for n in bound_names(p)]
+            dup = next((n for n in names if names.count(n) > 1), None)
+            if dup is not None:
+                self.fail(f"'{dup}' stands twice in this pattern", start,
+                          fix="give each part a different name", code=ErrorCode.E217_DUPLICATE_DEFINITION)
+            return self.a_pattern(start, "tuple", bindings=tuple(parts))
         if self.at("true", "false"):
             self.i += 1
             return self.a_pattern(start, "lit", lit_value=start.text == "true")
@@ -60,6 +84,11 @@ class PatternParser:
                 binds += (self.binding() if self.accept(":") else self.node(PatternBind, part, name=part.text),)
                 self.accept(",")
             self.expect("}")
+        named_binds = [n for b in binds for n in bound_names(b)]
+        dup = next((n for n in named_binds if named_binds.count(n) > 1), None)
+        if dup is not None:
+            self.fail(f"'{dup}' stands twice in this pattern", start,
+                      fix="give each part a different name", code=ErrorCode.E217_DUPLICATE_DEFINITION)
         return self.a_pattern(start, "enum", enum_name="::".join(parts[:-1]) or None, variant=parts[-1], bindings=binds, names=names)
 
     def binding(self):
@@ -72,10 +101,17 @@ class PatternParser:
         return found
 
     def pattern_number(self) -> int:
-        minus, tok = self.accept("-"), self.peek()
+        minus_tok = self.peek() if self.at("-") else None
+        minus = self.accept("-")
+        tok = self.peek()
         self.i += 1
         if tok.kind == "CHAR":
-            return ord(tok.text)
+            value = self.char_value(tok)
+            if minus:
+                self.fail("'-' takes a number that can be negative, got u8", minus_tok,
+                          fix="write the character without '-', or write its number as a whole number, like -65",
+                          code=ErrorCode.E206_BAD_OPERAND)
+            return value
         if tok.kind != "NUMBER" or not isinstance(value := self.number(tok), int):
             self.fail("a pattern for numbers is a whole number or a range of them", tok, fix="write 'x if x > 0.5 => ...', or use 'if'")
         return -value if minus else value

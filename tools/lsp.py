@@ -226,10 +226,27 @@ class Server:
             if part == name and word[:2] != "__":
                 out[word] = FUNCTION, f"{part}.{word}({FILES[api][0] if api in FILES else ', '.join(p.name for p in declared[PRELUDE[api]].params) if api in PRELUDE else ''})"
         typed = self.program(text, now=False)
-        for tf in self.around(typed, text, at["line"] + 1) if typed and not out else ():
-            typ = next((typ for x in walk(tf.ast) if getattr(x, "name", None) == name
-                        for typ in [tf.decl_types.get(x.node_id) or tf.param_types.get(x.node_id) or tf.expr_types.get(x.node_id)] if typ), None)
-            if typ:
+        if typed and not out:
+            line_at, col_at = at["line"] + 1, text.col(at)
+            for tf in self.around(typed, text, line_at):
+                best = None
+                for x in walk(tf.ast):
+                    if not isinstance(x, Var) or x.name != name or x.span is None:
+                        continue
+                    end = (x.span.line, x.span.col - 1 + x.span.length)
+                    if end > (line_at, col_at) or (end[0] == line_at and end[1] > col_at):
+                        continue
+                    if best is None or end > best[0]:
+                        best = (end, x)
+                if best is None:
+                    continue
+                x = best[1]
+                typ = tf.expr_types.get(x.node_id)
+                if not typ:
+                    decl = tf.resolved.get(x.node_id)
+                    typ = tf.decl_types.get(decl) or tf.param_types.get(decl)
+                if not typ:
+                    continue
                 out = {n: (FIELD, f"{n}: {readable(t)}") for n, t in typed.structs.get(typ, ())}
                 out |= {f.ast.name: (METHOD, f.signature_text) for n, f in typed.functions.items() if f.is_method and n.startswith(typ + "__")}
                 if kind := kind_of(typ):

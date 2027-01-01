@@ -20,6 +20,7 @@ class ParserBase:
         self.next_id = 0
         self.depth = 0
         self.bare = None      # the last `a ?? b` that has no parentheses around it
+        self.early_or = None  # an early-exit `?? return/continue/...` without parentheses
         self.in_head = False  # between `if`, `while`, `match`, `in` and `{`: there `name {` opens the body
         self.nested = 0       # inside ( ) or [ ], where a new line means nothing
         self.modules = set()  # names that stand for a file or a part of the library
@@ -53,6 +54,13 @@ class ParserBase:
             self.i += 1
             return True
         return False
+
+    def char_value(self, tok: Token) -> int:
+        value = ord(tok.text)
+        if value > 255:
+            self.fail(f"{tok.text!r} does not fit in one byte (u8)", tok, fix="use text in double quotes",
+                      code=ErrorCode.E103_INVALID_LITERAL)
+        return value
 
     def fail(self, message: str, tok: Token | None = None, fix: str | None = None, code=ErrorCode.E101_UNEXPECTED_TOKEN):
         tok = tok or self.peek()

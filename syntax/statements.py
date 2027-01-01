@@ -20,13 +20,17 @@ class StatementParser:
     def statements(self) -> tuple:
         opened = self.expect("{")
         nested, self.nested = self.nested, 0
+        outer_local = set(self.local)
         out = []
-        while not self.at("}"):
-            if self.peek().kind == "EOF":
-                self.fail(f"the '{{' at line {opened.line} is never closed", opened, fix="add the missing '}'")
-            out.append(self.statement())
-        self.expect("}")
-        self.nested = nested
+        try:
+            while not self.at("}"):
+                if self.peek().kind == "EOF":
+                    self.fail(f"the '{{' at line {opened.line} is never closed", opened, fix="add the missing '}'")
+                out.append(self.statement())
+            self.expect("}")
+        finally:
+            self.nested = nested
+            self.local = outer_local
         return tuple(out)
 
     def statement(self):
@@ -76,8 +80,10 @@ class StatementParser:
             self.fail(f"variable '{name}' needs a value", fix=f"write '{start.text} {name} = ...'")
         self.expect("=")
         stmt = self.node(LetStmt, start, name=name, mutable=mutable, type_ann=typ, value=self.value())
+        if self.at("else"):
+            stmt = self.or_leave(start, stmt)
         self.local.add(name)
-        return self.or_leave(start, stmt) if self.at("else") else stmt
+        return stmt
 
     def or_leave(self, start, stmt):
         """`let x = value else { return }`: the block runs, and leaves, when there is no value."""
@@ -100,23 +106,32 @@ class StatementParser:
         self.expect("if")
         if self.at("let"):
             return self.if_let(start)
-        test = self.head()
-        then = self.block()
-        other = None
-        if self.accept("else"):
-            other = (self.if_(self.peek()),) if self.at("if") else self.block()
-        return self.node(IfStmt, start, test=test, then_body=then, else_body=other)
+        outer = set(self.local)
+        try:
+            test = self.head()
+            then = self.block()
+            other = None
+            if self.accept("else"):
+                self.local = set(outer)
+                other = (self.if_(self.peek()),) if self.at("if") else self.block()
+            return self.node(IfStmt, start, test=test, then_body=then, else_body=other)
+        finally:
+            self.local = outer
 
     def condition(self, start):
         """`let PATTERN = value and more`: (pattern, value, is the value changed); `more` becomes the guard."""
         self.expect("let")
         changes = self.accept("mut")
+        outer = set(self.local)
         pattern = self.pattern()
         if pattern.kind in ("bind", "tuple", "wildcard"):  # what an optional value, or one that may fail, holds
             part = PatternBind(span=pattern.span, node_id=pattern.node_id, name=pattern.bind_name or "_") if pattern.kind != "tuple" else pattern
             pattern = self.a_pattern(start, "enum", variant=PRESENT, bindings=(part,))
         self.expect("=")
+        bound = set(self.local) - outer
+        self.local = set(outer)
         value, guard = self.head(), None
+        self.local |= bound
         if isinstance(value, BoolOp) and value.op == "or":
             self.fail("after 'let ... = value' this 'or' would also run when there is no value", start, fix="put brackets around it: 'and (a or b)'")
         while isinstance(value, BoolOp) and value.op == "and":
@@ -125,41 +140,52 @@ class StatementParser:
         return replace(pattern, guard=guard), value, changes
 
     def if_let(self, start):
-        pattern, value, changes = self.condition(start)
-        arm = self.node(MatchArm, start, pattern=pattern, body_kind="block", body=self.block())
-        other = ()
-        if self.accept("else"):
-            other = (self.if_(self.peek()),) if self.at("if") else self.block()
-        return self.node(ExprStmt, start, expr=self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, other)), inout=changes))
+        outer = set(self.local)
+        try:
+            pattern, value, changes = self.condition(start)
+            arm = self.node(MatchArm, start, pattern=pattern, body_kind="block", body=self.block())
+            other = ()
+            if self.accept("else"):
+                self.local = set(outer)
+                other = (self.if_(self.peek()),) if self.at("if") else self.block()
+            return self.node(ExprStmt, start, expr=self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, other)), inout=changes))
+        finally:
+            self.local = outer
 
     # ---- loops ----
     def while_(self, start, label=None):
         self.expect("while")
-        if not self.at("let"):
-            return self.node(WhileStmt, start, test=self.head(), body=self.block(), label=label)
-        pattern, value, changes = self.condition(start)
-        arm = self.node(MatchArm, start, pattern=pattern, body_kind="block", body=self.block())
-        leave = (self.node(BreakStmt, start, label=label),)
-        step = self.node(ExprStmt, start, expr=self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, leave)), inout=changes))
-        return self.node(WhileStmt, start, test=self.node(Lit, start, value=True), body=(step,), label=label)
+        outer = set(self.local)
+        try:
+            if not self.at("let"):
+                return self.node(WhileStmt, start, test=self.head(), body=self.block(), label=label)
+            pattern, value, changes = self.condition(start)
+            arm = self.node(MatchArm, start, pattern=pattern, body_kind="block", body=self.block())
+            leave = (self.node(BreakStmt, start, label=label),)
+            step = self.node(ExprStmt, start, expr=self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, leave)), inout=changes))
+            return self.node(WhileStmt, start, test=self.node(Lit, start, value=True), body=(step,), label=label)
+        finally:
+            self.local = outer
 
     def for_(self, start, label=None):
         """`for x in items`, `for mut x in items`, `for i, x in items`, `for (a, b) in pairs`, `for i, (a, b) in pairs`."""
         self.expect("for")
-        second, changes, parts = None, False, []
+        outer = set(self.local)
+        second, changes, parts, declared = None, False, [], []
 
         def one():
             nonlocal changes
             changes = self.accept("mut") or changes
             if not self.accept("("):
                 name = self.name("the variable of the loop")
-                self.local.add(name)
+                declared.append(name)
                 return name
             names = tuple(self.commas(")", variable))
-            self.local.update(names)
+            declared.extend(names)
             if len(names) == 1:
                 return names[0]
             whole = self.hidden("item")
+            declared.append(whole)
             parts.append(self.node(TupleLetStmt, start, names=names, mutable=False, value=self.var(start, whole)))
             return whole
 
@@ -167,15 +193,19 @@ class StatementParser:
             nonlocal changes
             changes = self.accept("mut") or changes
             return self.name("a variable")
-        var = one()
-        if self.accept(","):
-            second = one()
-        elif parts and len(parts[0].names) == 2:
-            (var, second), parts = parts[0].names, None
-        self.expect("in")
-        items = self.with_head(True, self.value)
-        return self.node(ForStmt, start, var=var, second=second, mutable=False, iterable=items, inout=changes, label=label,
-                         pair=parts is None, body=(*(parts or ()), *self.block()))
+        try:
+            var = one()
+            if self.accept(","):
+                second = one()
+            elif parts and len(parts[0].names) == 2:
+                (var, second), parts = parts[0].names, None
+            self.expect("in")
+            items = self.with_head(True, self.value)
+            self.local |= set(declared)
+            return self.node(ForStmt, start, var=var, second=second, mutable=False, iterable=items, inout=changes, label=label,
+                             pair=parts is None, body=(*(parts or ()), *self.block()))
+        finally:
+            self.local = outer
 
     # ---- leaving ----
     def return_(self, start):
@@ -204,30 +234,39 @@ class StatementParser:
     # ---- threads ----
     def parallel(self, start):
         self.i += 1
-        if self.accept("for"):
-            var = self.name("the variable of the loop")
-            self.local.add(var)
-            self.expect("in")
-            items = self.with_head(True, lambda: self.open_end(start, self.value()))
-            threads = self.with_head(True, self.expression) if self.accept("threads") else None
-            return self.node(ParallelForStmt, start, var=var, iterable=items, threads=threads, body=self.block())
-        self.expect("{")
-        branches = []
-        while not self.at("}"):
-            first = self.expect("spawn")
-            branches.append(self.node(SpawnBranch, first, body=self.block()))
-        self.expect("}")
-        return self.node(ParallelScopeStmt, start, branches=tuple(branches))
+        outer = set(self.local)
+        try:
+            if self.accept("for"):
+                var = self.name("the variable of the loop")
+                self.expect("in")
+                items = self.with_head(True, lambda: self.open_end(start, self.value()))
+                self.local.add(var)
+                threads = self.with_head(True, self.expression) if self.accept("threads") else None
+                return self.node(ParallelForStmt, start, var=var, iterable=items, threads=threads, body=self.block())
+            self.expect("{")
+            branches = []
+            while not self.at("}"):
+                first = self.expect("spawn")
+                branches.append(self.node(SpawnBranch, first, body=self.block()))
+            self.expect("}")
+            return self.node(ParallelScopeStmt, start, branches=tuple(branches))
+        finally:
+            self.local = outer
 
     def lock(self, start):
         """`lock s = shared { ... }`"""
         self.i += 1
         if self.at("("):
             self.fail("a lock needs no parentheses", fix="write 'lock value = shared { ... }'")
-        name = self.name("a name for what the lock protects")
-        self.local.add(name)
-        self.expect("=")
-        return self.node(LockStmt, start, name=name, mutex=self.head(), body=self.block())
+        outer = set(self.local)
+        try:
+            name = self.name("a name for what the lock protects")
+            self.expect("=")
+            mutex = self.head()
+            self.local.add(name)
+            return self.node(LockStmt, start, name=name, mutex=mutex, body=self.block())
+        finally:
+            self.local = outer
 
     def unsafe(self, start):
         self.i += 1

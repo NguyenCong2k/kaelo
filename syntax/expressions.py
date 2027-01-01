@@ -8,7 +8,7 @@ import sys
 from syntax import hints
 from core.tree import (
     HOLE, Binary, BlockExpr, BoolOp, Call, Cast, ClosureExpr, Compare, EnumInit, Field, FieldInit, Implies, InOutArg, Index, Lit, Match,
-    MatchArm, MethodCall, NamedArg, OldExpr, PatternBind, Quantifier, RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLit, Unary,
+    MatchArm, MethodCall, NamedArg, OldExpr, PatternBind, Quantifier, RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary,
     Var, children, operands, replace,
 )
 from core.diagnostics import ErrorCode
@@ -27,6 +27,7 @@ LIBRARY = {"print": "println", "eprint": "eprintln", "write": "print"}
 
 class ExpressionParser:
     def expression(self):
+        self.early_or = None
         return self.deeper(self.implies)
 
     def implies(self):
@@ -71,7 +72,11 @@ class ExpressionParser:
         start = self.peek()
         if self.at("not") and not self.next_is(1, "in"):
             self.i += 1
-            return self.node(Unary, start, op="not", operand=self.deeper(self.not_))
+            operand = self.deeper(self.not_)
+            if self.bare is operand or self.early_or is operand:
+                self.fail("'not' beside '??' can be read in two ways", start,
+                          fix="write 'not (x ?? y)' or 'x ?? not y'")
+            return self.node(Unary, start, op="not", operand=operand)
         return self.comparison()
 
     def comparison(self):
@@ -95,7 +100,16 @@ class ExpressionParser:
     def binary(self, loosest):
         """Operands and the operators between them, as long as those bind at least as tightly as the level `loosest`."""
         start, left = self.peek(), self.cast()
-        while (op := self.peek()).kind == "SYM" and BINDS.get(op.text, -1) >= loosest and not self.begins_line():
+        while (op := self.peek()).kind == "SYM" and BINDS.get(op.text, -1) >= loosest:
+            if not self.goes_on():
+                if op.text == "-":
+                    if self.at_pattern_line() or self.starts_new_unary():
+                        break
+                    self.fail("a line that starts with '-' after a value can be read as subtraction or a separate negative value",
+                              op, fix="keep the minus on the previous line ('value -'), or wrap the subtraction in brackets '(value\\n - b)'; "
+                                      "to return a negative number write 'return -b' or put it in brackets")
+                if self.begins_line():
+                    break
             self.i += 1
             if self.at(op.text) and op.text in "+-&|" and self.peek().pos == op.end and op.text != "-":
                 self.fail(f"there is no '{op.text}{op.text}'", op)
@@ -112,6 +126,30 @@ class ExpressionParser:
         """A line that starts with `-x` or `|x|` is a new expression; one that goes on is written `- x`."""
         return not self.goes_on() and self.at("-", "|", "&") and self.peek(1).pos == self.peek().end
 
+    def at_pattern_line(self) -> bool:
+        """A line starting with `-1 =>`, `-1..` is a match pattern, not a subtraction."""
+        if not self.at("-"):
+            return False
+        second, third = self.peek(1), self.peek(2)
+        if second.kind not in ("NUMBER", "CHAR"):
+            return False
+        return third.text in ("=>", "..", "..=", "if", "|")
+
+    def starts_new_unary(self) -> bool:
+        """Explicit `-(...)` or `-x ?? ...` begins a new line expression, handled by unary/?? rules."""
+        if not self.at("-"):
+            return False
+        if self.peek(1).text == "(":
+            return True
+        line = self.peek().line
+        for j in range(self.i + 1, len(self.tokens)):
+            tok = self.tokens[j]
+            if tok.line != line:
+                break
+            if tok.text == "??":
+                return True
+        return False
+
     def cast(self):
         start, value = self.peek(), self.unary()
         while self.accept("as"):
@@ -125,7 +163,12 @@ class ExpressionParser:
         start = self.peek()
         if self.at("-", "~"):
             self.i += 1
-            return self.node(Unary, start, op=start.text, operand=self.deeper(self.unary))
+            operand = self.deeper(self.unary)
+            if self.bare is operand or self.early_or is operand:
+                fix = ("write '-(x ?? y)', or 'x ?? -y' when only the default is negated" if start.text == "-"
+                       else f"write '{start.text}(x ?? y)', or 'x ?? {start.text}y' when only the default is changed")
+                self.fail(f"'{start.text}' beside '??' can be read in two ways", start, fix=fix)
+            return self.node(Unary, start, op=start.text, operand=operand)
         return self.postfix()
 
     # ---- what follows a value ----
@@ -178,7 +221,9 @@ class ExpressionParser:
         name = self.hidden("found")
         pattern = self.a_pattern(start, "enum", variant=PRESENT, bindings=(self.node(PatternBind, start, name=name),))
         arm = self.node(MatchArm, start, pattern=pattern, body_kind="expr", body=self.var(start, name))
-        return self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, (self.statement(),))))
+        found = self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, (self.statement(),))))
+        self.early_or = found
+        return found
 
     def arguments(self) -> tuple:
         self.expect("(")
@@ -202,6 +247,9 @@ class ExpressionParser:
             if not self.at("..", "..="):
                 return self.node(Index, start, obj=obj, index=first)
             if self.next_is(1, "]"):
+                if self.at("..="):
+                    self.fail("'..=' needs an upper bound", self.peek(),
+                              fix="write '..' for an open range, or give the last value after '..='")
                 self.i += 1
                 return self.node(Call, start, name="__cut", args=(obj, first))
             return self.node(Call, start, name="__cut", args=(obj, first, self.open_end(start, self.range_end(start, first)).end))
@@ -235,9 +283,7 @@ class ExpressionParser:
             return self.node(Lit, tok, value=tok.text)
         if tok.kind == "CHAR":
             self.i += 1
-            if ord(tok.text) > 255:
-                self.fail(f"{tok.text!r} does not fit in one byte (u8)", tok, fix="use text in double quotes", code=ErrorCode.E103_INVALID_LITERAL)
-            return self.node(Lit, tok, value=ord(tok.text), suffix="u8", char=True)
+            return self.node(Lit, tok, value=self.char_value(tok), suffix="u8", char=True)
         if tok.kind == "NUMBER":
             self.i += 1
             return self.node(Lit, tok, value=self.number(tok))
@@ -312,17 +358,23 @@ class ExpressionParser:
     def arms(self, start, value, changes) -> Match:
         self.expect("{")
         nested, self.nested = self.nested, 0
+        outer = set(self.local)
         arms = []
-        while not self.at("}"):
-            first = self.peek()
-            patterns = self.alternatives()
-            self.expect("=>")
-            body = self.block() if self.at("{") and not self.at_map() else (self.statement(),)
-            arms += [self.node(MatchArm, first, pattern=p, body_kind="block", body=body if i == 0 else self.fresh(body))
-                     for i, p in enumerate(patterns)]
-            self.accept(",")
-        self.expect("}")
-        self.nested = nested
+        try:
+            while not self.at("}"):
+                first = self.peek()
+                before_arm = set(self.local)
+                patterns = self.alternatives()
+                self.expect("=>")
+                body = self.block() if self.at("{") and not self.at_map() else (self.statement(),)
+                arms += [self.node(MatchArm, first, pattern=p, body_kind="block", body=body if i == 0 else self.fresh(body))
+                         for i, p in enumerate(patterns)]
+                self.accept(",")
+                self.local = before_arm
+            self.expect("}")
+        finally:
+            self.nested = nested
+            self.local = outer
         return self.node(Match, start, scrutinee=value, arms=tuple(arms), inout=changes)
 
     def parenthesis(self, tok):
@@ -331,11 +383,16 @@ class ExpressionParser:
         def read():
             first = self.value()
             self.bare = None
+            self.early_or = None
             if not self.at(","):
                 self.expect(")")
                 return first
             self.i += 1
-            return self.node(TupleLit, tok, items=(first, *self.commas(")", self.expression)))
+            rest = self.commas(")", self.expression)
+            if not rest:
+                self.fail("a tuple needs at least two values", tok,
+                          fix="write the value without '(,)' for grouping, or add another value like '(a, b)'")
+            return self.node(TupleLit, tok, items=(first, *rest))
         return self.inside(read)
 
     def list(self, tok):
@@ -383,31 +440,55 @@ class ExpressionParser:
     def closure(self, tok):
         """`|x| x + 1`, `|a, b| { ... }`, `|(a, b)| a + b`"""
         self.expect("|")
-        params, types, split = [], [], {}
+        params, types, splits, seen = [], [], [], set()
+
+        def add_name(name):
+            if name != "_":
+                if name in seen:
+                    self.fail(f"'{name}' is given twice in this closure", tok,
+                              fix="give each parameter a different name",
+                              code=ErrorCode.E217_DUPLICATE_DEFINITION)
+                seen.add(name)
         while not self.at("|"):
             if self.accept("("):
                 names = self.commas(")", lambda: self.name("a parameter"))
-                params.append(self.hidden("pair"))
-                split.update({n: (params[-1], k) for k, n in enumerate(names) if n != "_"})
+                for n in names:
+                    add_name(n)
+                hidden = self.hidden("pair")
+                params.append(hidden)
+                splits.append((hidden, names))
             else:
-                params.append(self.name("a parameter"))
+                name = self.name("a parameter")
+                add_name(name)
+                params.append(name)
             types.append(self.type(view=True) if self.accept(":") else None)
             if not self.accept(","):
                 break
         self.expect("|")
-        self.local |= {*params, *split}
-        block = False
-        if self.at("{") and not self.at_map():
-            stmts = self.block()
-            before, value = self.split_tail(stmts)
-            block = value is None or returns(before)
-            body = ((*before, ReturnStmt(span=value.span, node_id=self.new_id(), value=value)) if value is not None else stmts) if block else \
-                self.node(BlockExpr, tok, statements=before, tail=value) if before else value
-        else:
-            body = self.expression()
-        if split:
-            body = self.fresh(body, {n: self.node(TupleIndex, tok, obj=self.var(tok, p), index=k) for n, (p, k) in split.items()})
-        return self.node(ClosureExpr, tok, params=tuple(params), types=tuple(types), body=body, is_block=block)
+        outer = set(self.local)
+        try:
+            self.local |= set(params)
+            for _hidden, names in splits:
+                self.local |= {n for n in names if n != "_"}
+            block = False
+            if self.at("{") and not self.at_map():
+                stmts = self.block()
+                before, value = self.split_tail(stmts)
+                block = value is None or returns(before)
+                body = ((*before, ReturnStmt(span=value.span, node_id=self.new_id(), value=value)) if value is not None else stmts) if block else \
+                    self.node(BlockExpr, tok, statements=before, tail=value) if before else value
+            else:
+                body = self.expression()
+            if splits:
+                pre = tuple(self.node(TupleLetStmt, tok, names=names, mutable=False, value=self.var(tok, hidden))
+                            for hidden, names in splits)
+                if block:
+                    body = (*pre, *body)
+                else:
+                    body = self.node(BlockExpr, tok, statements=pre, tail=body)
+            return self.node(ClosureExpr, tok, params=tuple(params), types=tuple(types), body=body, is_block=block)
+        finally:
+            self.local = outer
 
     def format(self, tok):
         """f"..{x}.." is the call __fmt(..); the checker makes one text of it."""

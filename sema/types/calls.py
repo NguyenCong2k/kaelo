@@ -514,6 +514,14 @@ class _CallsMixin:
                 return self._on_named_receiver(e, scopes, in_old)
             args = self._arranged(e.args, entry["ast"].params[1:], e, entry)
             if args is not e.args:
+                ordered = self._ordered_call(e, args, receiver=e.obj, receiver_place=mode == "inout")
+                if ordered is not None:
+                    lets, new_args, new_obj = ordered
+                    call = self._new(e, MethodCall, obj=new_obj, name=e.name, args=new_args,
+                                     receiver_inout=e.receiver_inout, type_arg=e.type_arg)
+                    if lets:
+                        return self._replace(e, self._block(e, lets, call), scopes, in_old)
+                    return self._replace(e, call, scopes, in_old)
                 return self._replace(e, self._new(e, MethodCall, obj=e.obj, name=e.name, args=args,
                                                   receiver_inout=e.receiver_inout), scopes, in_old)
             lifted = self._lifted(entry, args, 1, scopes, e)
@@ -723,6 +731,13 @@ class _CallsMixin:
         args = self._arranged(e.args, entry["ast"].params, e, entry)
         if args is not e.args:
             name = f"{self.ns.tag(entry['module_id'])}::{entry['ast'].name}" if generic and "::" not in e.name else e.name
+            ordered = self._ordered_call(e, args)
+            if ordered is not None:
+                lets, new_args, _receiver = ordered
+                call = self._new(e, Call, name=name, args=new_args)
+                if lets:
+                    return self._replace(e, self._block(e, lets, call), scopes, expected=expected)
+                return self._replace(e, call, scopes, expected=expected)
             return self._replace(e, self._new(e, Call, name=name, args=args), scopes, expected=expected)
         lifted = self._lifted(entry, args, 0, scopes, e)
         if lifted is not None:
