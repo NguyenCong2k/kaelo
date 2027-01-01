@@ -2011,70 +2011,83 @@ class _Builder:
             return copied
         return dest
 
-    def _lower_alias(self, e) -> int | None:
-        """Evaluate a receiver/place as an alias to its storage, without value copies."""
-        if self.in_old:
-            return self.lower_expr(e)
+    def _alias_place_type(self, e) -> str | None:
+        """Static type of `e` when it has a storage path, without emitting instructions."""
         if isinstance(e, Var):
-            bi = self.tf.builtin_calls.get(e.node_id, {})
-            if bi.get("kind") == "constant" or self.tf.fn_ptr_calls.get(e.node_id) is not None:
-                return self.lower_expr(e)
+            if self.tf.builtin_calls.get(e.node_id, {}).get("kind") == "constant" \
+                    or self.tf.fn_ptr_calls.get(e.node_id) is not None:
+                return None
             decl = self.tf.resolved.get(e.node_id)
             typ = self.tf.expr_types.get(e.node_id)
             if decl in self.boxed_captures:
                 box = self.decl_local.get(decl)
-                if box is None:
-                    raise MirUnsupported(f"unbound captured variable {e.name!r}", self.name, e)
-                zero = self._const(0, "usize", e)
-                dst = self._temp(typ, "_alias")
-                self._emit(Builtin(dst, "__getitem", (box, zero), typ, True, (), ()))
-                return dst
+                if box is None or self._local_type(box) != f"Vec[{self.boxed_captures[decl]}]":
+                    return None
+                return typ
             lid = self.decl_local.get(decl)
-            if lid is not None and self._local_type(lid) == typ:
-                dst = self._temp(typ, "_alias")
-                self._emit(Alias(dst, lid))
-                return dst
-            return self.lower_expr(e)
+            if lid is None or self._local_type(lid) != typ:
+                return None
+            return typ
         if isinstance(e, Field):
-            obj_t = self.tf.expr_types.get(e.obj.node_id)
-            if obj_t in self.types.structs:
-                try:
-                    index = self.types.field_index(obj_t, e.name)
-                except KeyError:
-                    index = None
-                if index is not None:
-                    ftype = self.types.field_types(obj_t)[index]
-                    obj = self._lower_alias(e.obj)
-                    if obj is not None and self._local_type(obj) == obj_t:
-                        raw = self._temp(ftype, "_field_alias")
-                        self._emit(GetField(raw, obj, obj_t, index))
-                        return raw
-            return self.lower_expr(e)
+            base = self._alias_place_type(e.obj)
+            if base not in self.types.structs:
+                return None
+            try:
+                index = self.types.field_index(base, e.name)
+            except KeyError:
+                return None
+            return self.types.field_types(base)[index]
         if isinstance(e, TupleIndex):
-            obj_t = self.tf.expr_types.get(e.obj.node_id)
-            parts = self.types.tuple_types(obj_t)
-            if parts is not None and 0 <= e.index < len(parts):
-                obj = self._lower_alias(e.obj)
-                if obj is not None and self._local_type(obj) == obj_t:
-                    raw = self._temp(parts[e.index], "_tuple_alias")
-                    self._emit(GetTuple(raw, obj, e.index))
-                    return raw
-            return self.lower_expr(e)
+            base = self._alias_place_type(e.obj)
+            parts = self.types.tuple_types(base) if base is not None else None
+            if parts is None or not 0 <= e.index < len(parts):
+                return None
+            return parts[e.index]
         if isinstance(e, Index):
-            typ = self.tf.expr_types.get(e.node_id)
-            if typ in (None, "void"):
-                return self.lower_expr(e)
-            self._require_type(typ, e)
-            obj = self._lower_alias(e.obj)
-            idx = self.lower_expr(e.index)
-            if obj is None or idx is None:
-                raise MirUnsupported("alias index operand", self.name, e)
-            bi = self.tf.builtin_calls.get(e.node_id, {})
-            kind = "map_slot" if bi.get("kind") == "map_slot" else "__getitem"
-            dst = self._temp(typ, "_index_alias")
-            self._emit(Builtin(dst, kind, (obj, idx), typ, True, (), ()))
+            base = self._alias_place_type(e.obj)
+            idx_t = self.tf.expr_types.get(e.index.node_id)
+            if base is None or idx_t is None:
+                return None
+            try:
+                result = self._index_result_type(base, idx_t, e)
+            except MirUnsupported:
+                return None
+            declared = self.tf.expr_types.get(e.node_id)
+            if declared is not None and declared != result:
+                return None
+            return result if declared not in (None, "void") else None
+        return None
+
+    def _lower_alias(self, e) -> int | None:
+        """Evaluate a receiver/place as an alias to its storage, without value copies.
+
+        All four place forms (Var/Field/TupleIndex/Index) use `_place`; only the final emitter
+        differs between read value, alias creation and write-back.
+        """
+        if self.in_old:
+            return self.lower_expr(e)
+        # Decide before lowering indices whether this expression has a storage path, so the
+        # fallback value evaluation cannot run a side-effecting index a second time.
+        if self._alias_place_type(e) is None:
+            return self.lower_expr(e)
+        root, steps = self._place(e, e)
+        if not steps:
+            dst = self._temp(self._local_type(root), "_alias")
+            self._emit(Alias(dst, root))
             return dst
-        return self.lower_expr(e)
+        cur, cur_typ = root, self._local_type(root)
+        for step in steps:
+            kind, res_typ = step[0], step[2]
+            dst = self._temp(res_typ, f"_{kind}_alias")
+            if kind == "field":
+                self._emit(GetField(dst, cur, cur_typ, step[1]))
+            elif kind == "tuple":
+                self._emit(GetTuple(dst, cur, step[1]))
+            else:
+                builtin = "map_slot" if kind == "slot" else "__getitem"
+                self._emit(Builtin(dst, builtin, (cur, step[1]), res_typ, True, (), ()))
+            cur, cur_typ = dst, res_typ
+        return cur
 
     def _lower_field(self, e: Field, typ: str | None) -> int:
         obj_t = self.tf.expr_types.get(e.obj.node_id)

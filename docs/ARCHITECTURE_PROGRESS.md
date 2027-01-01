@@ -50,7 +50,24 @@ Trạng thái: **đã hoàn tất và nghiệm thu cục bộ**.
 
 ## Giai đoạn 2 — Hợp nhất cách xác định vị trí
 
-Trạng thái: **đang triển khai**.
+Trạng thái: **đã hoàn tất và nghiệm thu cục bộ**.
+
+### Quyết định kỹ thuật
+
+- `mir/lower.py::_place(target, node)` là đường duy nhất tách biểu thức vị trí thành `(root local, steps)` với bốn dạng `Var` / `Field` / `TupleIndex` / `Index` (kể cả bước hộp `index` của closure và bước `slot` của map).
+- `_read_steps` (đọc giá trị), `_lower_alias` (tạo alias không copy), `_update_steps`/`_write_steps` (ghi trả và drop lá cũ) đều tiêu thụ cùng `(root, steps)`; khác biệt read/alias/write nằm ở emitter cuối, không lặp lại cách đi qua vị trí.
+- `_lower_alias` trước khi hạ chỉ số dùng `_alias_place_type` kiểm tra tĩnh xem biểu thức có đường lưu trữ hay không. Nếu không (ví dụ `f().field`, `.len` tính toán, hằng, con trỏ hàm), nó quay sang `lower_expr` mà chưa phát lệnh nào, nên chỉ số có hiệu ứng không bị tính hai lần. Với vị trí hợp lệ, chỉ số được hạ đúng một lần trong `_place`.
+- Quy tắc copy/giá trị giữ nguyên: `Alias` chỉ chia sẻ vùng lưu trữ, local đích không owned; `Copy` vẫn dùng cho giá trị không owned / bản sao sâu theo logic cũ; `_write_steps` vẫn drop lá cũ trước khi gán lá mới và giữ nguyên thứ tự copy của struct/tuple.
+
+### Tệp thay đổi chính
+
+- `mir/lower.py` — `_alias_place_type`, `_lower_alias` dùng chung `_place`; `_required_moved` từ Giai đoạn 1.
+- `tests/test_mir.py` — `nested_alias_test` (alias lồng qua struct → struct → mảng → slice), `side_effect_index` (chỉ số có hiệu ứng cho cả ghi và phương thức), `stage2_call_old_place` (`old(v[i])` qua tham số inout với chỉ số có hiệu ứng), `deep_place_old_bad`/`deep_place_new_bad` (thứ tự drop lá cũ/mới qua trường lồng nhau).
+
+### Bằng chứng kiểm chứng
+
+- `python -B -m unittest tests.test_mir tests.test_architecture` → `Ran 33 tests ... OK`.
+- `python -B -m unittest tests.test_mir_parity.MirParity.test_three_way_conformance_table` → `Ran 1 test in 25.200s ... OK` (parity ba chiều AST/MIR/native debug+release).
 
 ## Giai đoạn 3 — Ghi và so sánh quyết định kiểm tra
 

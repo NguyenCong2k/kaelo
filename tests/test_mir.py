@@ -524,6 +524,13 @@ fn nested_old_bad() -> int { var t = (B { n: 0 }, (B { n: 1 }, 1))
 fn nested_new_bad() -> int { var t = (B { n: 0 }, (B { n: 0 }, 1))
   t.1.0 = B { n: 1 }
   5 }
+struct P2 { h: Holder }
+fn deep_place_old_bad() -> int { var p = P2 { h: Holder { x: B { n: 1 } } }
+  p.h.x = B { n: 0 }
+  5 }
+fn deep_place_new_bad() -> int { var p = P2 { h: Holder { x: B { n: 0 } } }
+  p.h.x = B { n: 1 }
+  5 }
 fn hfield(x: int) -> int { var h = H { n: 0, x: B { n: 0 } }
   h.x = B { n: x }
   h.n }
@@ -553,6 +560,7 @@ fn loop_owned(n: int) -> int { var s = 0
                  "replace_bad2", "reassign_ok", "reassign_bad", "reassign_bad2", "tuple_ok",
                  "tuple_bad", "use_eat", "use_look", "pair_b", "pair_a", "m_ok", "m_bad",
                  "m_guard", "m_wild", "nested1", "nested_old_bad", "nested_new_bad",
+                 "deep_place_old_bad", "deep_place_new_bad",
                  "hfield", "hfieldbad", "unwrap_owned", "unwrap_bad", "use_try", "loop_owned"]
         program = lower_program(typed, names)
         args_for = {
@@ -1764,6 +1772,26 @@ fn map_array_copy() -> int {
   m["b"][0] = 30
   m["b"][0] + m["a"][0] + m["a"][1]
 }
+struct RegOuter { inner: RegHolder }
+fn nested_alias_test() -> int {
+  var o = RegOuter { inner: RegHolder { arr: [3, 1, 2], c: RegC2 { n: 1, v: [] }, s: RegS { x: 1 } } }
+  let s = o.inner.arr.as_mut_slice()
+  s[0] = 9
+  o.inner.arr.swap(1, 2)
+  o.inner.arr[0] * 100 + o.inner.arr[1] * 10 + o.inner.arr[2]
+}
+fn next_slot(mut calls: [int; 2]) -> int {
+  calls[0] += 1
+  calls[1] += 10
+  calls[0] - 1
+}
+fn side_effect_index() -> int {
+  var rows = [[1, 2], [3, 4]]
+  var calls: [int; 2] = [0, 0]
+  rows[next_slot(mut calls)].push(9)
+  rows[next_slot(mut calls)][0] = 7
+  rows[0][0] * 1000 + rows[1][0] * 100 + rows[0][2] * 10 + rows[1][2] + calls[0] + calls[1]
+}
 fn borrowed_capture(mut v: [int]) -> int {
   var arr = [3, 1, 2]
   arr.sort_by(|p, q| { v[0] = v[0] + 1
@@ -1774,6 +1802,19 @@ fn closure_borrowed_capture() -> int {
   var v = [9]
   borrowed_capture(mut v) * 100 + v.len as int
 }
+fn stage2_slot(mut c: [int; 1]) -> int { c[0] += 1
+  0 }
+fn stage2_old_place(mut v: [int], i: int) -> int
+  require i >= 0 and i < v.len
+  ensure v[i] == old(v[i]) - 1
+{ v[i] -= 1
+  v[i] }
+fn stage2_call_old_place() -> int {
+  var rows = [[10, 20], [30, 40]]
+  var c: [int; 1] = [0]
+  let r = stage2_old_place(mut rows[stage2_slot(mut c)], 1)
+  r * 1000 + rows[0][1] * 100 + rows[1][1] * 10 + c[0]
+}
 """
         typed, errors = check(source)
         self.assertEqual([], [d.message for d in errors])
@@ -1781,7 +1822,8 @@ fn closure_borrowed_capture() -> int {
                  "sort_direct", "closure_struct", "closure_field", "closure_nested",
                  "closure_owned_vec", "closure_string", "closure_fixed_array",
                  "closure_owned_reassign", "ensure_split", "mutex_twice", "map_array_copy",
-                 "closure_borrowed_capture"]
+                 "nested_alias_test", "side_effect_index", "closure_borrowed_capture",
+                 "stage2_call_old_place"]
         program = lower_program(typed, names)
         for name in names:
             with self.subTest(name=name):
