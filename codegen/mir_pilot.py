@@ -167,6 +167,13 @@ def _precheck(emitter, tf) -> str | None:
                 return "field access outside pilot"
         if isinstance(node, Cast) and node.checked:
             return "checked cast outside pilot"
+    if emitter.config.profile != "debug":
+        from codegen.clear import plan as clear_plan
+        for node in walk(tf.ast.body):
+            if isinstance(node, (ForStmt, WhileStmt)):
+                hoist = clear_plan(tf, typed, node, emitter.config.checked)
+                if hoist is not None and any(kind == "index" for kind, *_ in hoist.tried):
+                    return "loop bounds hoist plan outside pilot"
     return None
 
 

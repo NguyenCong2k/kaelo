@@ -125,6 +125,9 @@ class MirPilot(unittest.TestCase):
             "fn with_contract(n: int) -> int require n > 0 { n }",
             "fn takes_vec(v: [int]) -> int { v[0] }",
             "fn mut_vec(mut v: [int]) -> int { v.len as int }",
+            "fn hoisted(v: [int], n: int) -> int { var s = 0",
+            "  for i in 0..n { s += v[i] }",
+            "  s }",
             "fn calls(a: int) -> int { plain(a, 1) }",
             "struct Box { x: int",
             "  fn get() -> int { 1 } }",
@@ -144,6 +147,9 @@ class MirPilot(unittest.TestCase):
         # Read-only Vec values cross as the by-value %vec struct; mutating Vec still falls back.
         self.assertEqual("mir", result.pilot["takes_vec"])
         self.assertIn("parameter v mode 'inout'", result.pilot["mut_vec"])
+        # Functions whose loop bounds would be hoisted by the AST clear plan stay on AST
+        # until the pilot implements the same conditional fast path and decision report.
+        self.assertEqual("loop bounds hoist plan outside pilot", result.pilot["hoisted"])
         # `Box.get` arrives as a method canonical, everything else gives a clear reason.
         self.assertEqual("mir", result.pilot["with_array"])   # fixed arrays cross MIR
         self.assertEqual("mir", result.pilot["Box__get"])      # struct methods cross MIR
