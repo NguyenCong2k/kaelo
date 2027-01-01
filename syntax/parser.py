@@ -100,11 +100,15 @@ class Parser(StatementParser, ExpressionParser, PatternParser, TypeParser, Parse
         if not is_a(fn.return_type, "Result"):
             return (fn,)
         text = 'fn main() -> i32 { match __main() { fail e => { eprint(f"error: {e}") return 1 } _ => return 0 } }'
-        outer = Parser(tokenize(text, fn.span.file), library=True).function((), False)
+        nested = Parser(tokenize(text, fn.span.file), library=True)
+        nested.next_id = self.next_id
+        outer = nested.function((), False)
+        self.next_id = nested.next_id
         inner = replace(fn, name="__main")
-        call = Call(span=fn.span, node_id=0, name="__main", args=tuple(Var(span=fn.span, node_id=0, name=p.name) for p in fn.params))
+        call = Call(span=fn.span, node_id=0, name="__main",
+                    args=tuple(Var(span=fn.span, node_id=self.new_id(), name=p.name) for p in fn.params))
         body = replaced(outer.body, lambda n: replace(call, node_id=n.node_id) if isinstance(n, Call) and n.name == "__main" else n)
-        return inner, replace(outer, params=fn.params, body=body, span=fn.span)
+        return inner, replace(outer, params=self.fresh(fn.params), body=body, span=fn.span)
 
     def import_(self) -> ImportDecl:
         start = self.expect("import")

@@ -44,6 +44,19 @@ class AuditSyntax(unittest.TestCase):
         self.assertEqual(("ok", 21), ast)
         self.assertEqual(21, mir_value)
 
+    def test_main_wrapper_has_unique_node_ids(self):
+        from core.tree import walk
+        from syntax.parser import parse_source
+        source = "fn helper(x: int) -> int { x + 1 }\nfn main() -> int or str { helper(1) }\n"
+        program = parse_source(source, "u.klo")
+        ids = [n.node_id for n in walk(program)]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertNotIn(0, ids)
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        self.assertIn("main", typed.functions)
+        self.assertIn("__main", typed.functions)
+
     def test_mut_in_pattern_is_rejected_with_actionable_error(self):
         for src in ("fn f() -> int { match 5 { mut x => x } }\n",
                     "enum E { A(int) }\nfn f() -> int { match E.A(5) { E.A { mut x } => x } }\n",

@@ -687,3 +687,8 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 
 - `syntax/patterns.py`: trước đây `self.accept("mut")` bị bỏ qua ở binding thường và field enum; nay báo `E101_UNEXPECTED_TOKEN: 'mut' cannot be used in a pattern` kèm gợi ý `bind the value with 'let' or 'var' in the arm's block, then change it there` (áp dụng cho `match` pattern, tuple pattern và `E { mut x }`). `for mut x in ...` và `if let mut ...` vẫn dùng đường parser riêng nên không đổi (`keyed_places` 10 cases OK).
 - Test mới `test_mut_in_pattern_is_rejected_with_actionable_error` trong `tests/test_audit_syntax.py`; `tests.test_audit_syntax tests.test_mir` → **Ran 29 tests in 1.476s ... OK**; `run_tests.py -k keyed_places` → **10 cases, 0 failed**.
+
+#### Finding 7 — `node_id` duy nhất cho wrapper `main` synthetic
+
+- `syntax/parser.py::Parser.main`: parser lồng cho wrapper `fn main() -> i32 { match __main() ... }` dùng chung bộ đếm (`nested.next_id = self.next_id`, ghi lại sau khi parse), `Var` đối số của `Call("__main")` nhận `self.new_id()` thay vì 0, và params wrapper là bản sao fresh (`self.fresh(fn.params)`) thay vì chia sẻ node với `__main`. Kết quả: `walk(program)` trên chương trình có helper + `main() -> int or str` cho **29 node, 29 node_id duy nhất, không có 0**; check/sema không đổi.
+- Test mới `test_main_wrapper_has_unique_node_ids`; `tests.test_audit_syntax tests.test_mir` → **Ran 30 tests in 1.488s ... OK**; `run_tests.py -k language` → **52 cases, 0 failed**.
