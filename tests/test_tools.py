@@ -786,6 +786,19 @@ fn main() {
         self.assertNotEqual(0, done.returncode)
         self.assertIn("E218", done.stdout + done.stderr)
 
+    def test_contract_hash_tracks_generic_function_called_indirectly(self):
+        base = ("fn h[T](x: T) -> int { 1 }\n"
+                "fn g() -> int { h(1) }\n"
+                "fn f() -> int ensure result == g() { g() }\n")
+        source = self.write("contract_generic.klo", base)
+        known = self.json("contract", source)["contract_hash"]
+        self.assertEqual(known, self.json("contract", source)["contract_hash"])
+        changed = self.write("contract_generic_changed.klo", base.replace("{ 1 }", "{ 2 }"))
+        self.assertNotEqual(known, self.json("contract", changed)["contract_hash"])
+        done = kaelo("contract", changed, "--expect", known)
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("E218", done.stdout + done.stderr)
+
     def test_a_contract_tries_methods_and_loops(self):
         source = self.write("m.klo", '''struct Counter {
   n: int

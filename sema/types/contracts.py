@@ -56,6 +56,13 @@ class _ContractDependencies:
             for sym in self.ns.type_symbols.values():
                 if getattr(sym, "node", None) is not None:
                     self._type_nodes[sym.canonical] = sym.node
+            prefixes = getattr(self.ns, "prefixes", {})
+            for unit in self.ns.units:
+                for name, decl in unit.program.generics.declared.items():
+                    if isinstance(decl, Function):
+                        canonical = prefixes.get(unit.unit_id, "") + name
+                        self._function_nodes.setdefault(canonical, decl)
+                        self._function_modules.setdefault(canonical, unit.unit_id)
         except Exception:
             pass
         self._func_cache: dict[str, str] = {}
@@ -167,16 +174,27 @@ class _ContractDependencies:
         self._type_cache[typ] = result
         return result
 
+    def _template_deps(self, module_id: str, name: str) -> set[str]:
+        try:
+            found = self.ns.template(module_id, name)
+        except Exception:
+            return set()
+        if found is None:
+            return set()
+        unit_id, raw = found
+        canonical = getattr(self.ns, "prefixes", {}).get(unit_id, "") + raw
+        return {"fn:" + self.function_digest(canonical)} if canonical in self._function_nodes else set()
+
     def _plain_call_deps(self, module_id: str, node: Call) -> set[str]:
         try:
             resolved = self.ns.resolve_call(module_id, node.name, node)
         except Exception:
-            return set()
+            resolved = None
         if resolved and resolved[0] == "function":
             return {"fn:" + self.function_digest(resolved[1])}
         if resolved and resolved[0] == "enum":
             return {"type:" + self.type_digest(resolved[1])}
-        return set()
+        return self._template_deps(module_id, node.name)
 
     def plain_ast_deps(self, module_id: str, root) -> set[str]:
         """Dependencies of a default expression or a cached function body from source names."""
@@ -191,7 +209,7 @@ class _ContractDependencies:
                         sym = self.ns.resolve_function(module_id, node.name)
                         deps.add("fn:" + self.function_digest(sym.canonical))
                     except Exception:
-                        pass
+                        deps.update(self._template_deps(module_id, node.name))
             elif isinstance(node, Call):
                 key = self._constant_key(module_id, node)
                 if key is not None:
