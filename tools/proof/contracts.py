@@ -19,6 +19,27 @@ class Prover:
         self.giveup_detail = {}  # name -> construct string when GiveUp raised
         self.slot_cache = ClauseSlots()
         self._indirect_req_sigs = None
+        self._mir_facts = {}
+
+    def mir_contract_facts(self, name: str):
+        """MIR facts for a function when lowering succeeds; None when it is outside MIR."""
+        if name not in self._mir_facts:
+            tf = self.typed.functions.get(name)
+            facts = None
+            if tf is not None and not of_library(tf.ast.span) and (tf.ast.requires or tf.ast.ensures):
+                try:
+                    from mir.ir import MirError
+                    from mir.lower import lower_program
+                    from mir.facts import function_facts
+                except Exception:
+                    MirError = ()
+                if MirError:
+                    try:
+                        facts = function_facts(lower_program(self.typed, [name]).function(name))
+                    except (MirError, KeyError):
+                        facts = None
+            self._mir_facts[name] = facts
+        return self._mir_facts[name]
 
     @staticmethod
     def called(tf) -> set:
@@ -58,6 +79,16 @@ class Prover:
         """Attach the stable obligation identity once, for cold and warm (memory-cached) results alike."""
         if p.obligation_id:
             return p
+        if kind == "ensure":
+            facts = self.mir_contract_facts(name)
+            if facts is not None:
+                from mir.facts import obligation_ids_by_site
+                tf = self.typed.functions.get(name)
+                clauses = tf.ast.ensures if tf is not None else ()
+                if 0 <= index < len(clauses):
+                    oid = obligation_ids_by_site(facts).get(("ensure", clauses[index].node_id))
+                    if oid:
+                        return p._replace(obligation_id=oid)
         from tools.obligations import identity
         oid, group, slot = identity(self.typed, name, kind, index, p, slots=self.slot_cache)
         return p._replace(obligation_id=oid, obligation_group=group, obligation_slot=slot)

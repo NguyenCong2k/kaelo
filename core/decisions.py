@@ -57,8 +57,9 @@ def bounds_id(function: str, slot: str, text: str) -> str:
     return f"{function}|bounds|{slot}|{_hash(text)}|v{DECISION_RULE_VERSION}"
 
 
-def ensure_id(function: str, index: int, text: str, slot: str) -> str:
-    return f"{function}|ensure|{index}|{_hash(text)}|{slot}|v{DECISION_RULE_VERSION}"
+def ensure_id(function: str, occurrence: int, text: str) -> str:
+    """Stable ensure id: occurrence among same-text ensures (prepending a different ensure keeps it)."""
+    return f"{function}|ensure|{occurrence}|{_hash(text)}|v{DECISION_RULE_VERSION}"
 
 
 # Human explanations for built builds; the code strings are the stable part.

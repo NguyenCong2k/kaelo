@@ -14,7 +14,7 @@ MAY_USE = {
     "interp": ("core", "syntax", "sema"),
     "codegen": ("core", "syntax", "sema", "runtime", "mir"),
     "extensions": ("core", "syntax", "sema", "codegen"),
-    "tools": ("core", "syntax", "sema", "runtime", "interp", "codegen", "extensions"),
+    "tools": ("core", "syntax", "sema", "runtime", "interp", "codegen", "extensions", "mir"),
     "python": (),
 }
 

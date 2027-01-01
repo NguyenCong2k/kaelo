@@ -549,14 +549,13 @@ class BaseMixin:
         log = getattr(self.result, "decision_log", None)
         if log is None or not self.fn.ensures:
             return
-        slots = self._decision_slot_map()
         if self.profile == "debug":
             emitted = set(range(len(self.fn.ensures)))
         else:
             emitted = set(self.contract_plan.kept.get(self.canonical, ()))
         for i, (clause, text) in enumerate(zip(self.fn.ensures, self.tf.ensures)):
-            slot = slots.get(clause.node_id, f"ensures/[{i}]")
-            identity = ensure_id(self.canonical, i, text, slot)
+            occurrence = sum(1 for t in self.tf.ensures[:i] if t == text)
+            identity = ensure_id(self.canonical, occurrence, text)
             if i in emitted:
                 if self.profile == "debug":
                     reason, sema_proof = "debug_profile", "not_evaluated"

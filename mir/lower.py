@@ -471,8 +471,12 @@ class _Builder:
             self._terminate(Branch(value, ok, failed))
             self._switch(failed)
             slot = slots.get(clause.node_id, f"{kind}s/[{idx}]")
-            oid = (require_id(canonical, idx, text, slot) if kind == "require"
-                   else ensure_id(canonical, idx, text, slot))
+            if kind == "require":
+                oid = require_id(canonical, idx, text, slot)
+            else:
+                all_texts = self.tf.ensures
+                occurrence = sum(1 for t in all_texts[:idx] if t == text)
+                oid = ensure_id(canonical, occurrence, text)
             self._terminate(Trap(f"'{kind} {text}' does not hold in '{self.tf.ast.name}'",
                                  site=clause.node_id, obligation_id=oid))
             self._switch(ok)

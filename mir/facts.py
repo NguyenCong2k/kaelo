@@ -47,6 +47,12 @@ def contract_obligations(fn) -> tuple[ContractObligation, ...]:
     return tuple(out)
 
 
+def obligation_ids_by_site(facts: MirFacts) -> dict[tuple[str, int], str]:
+    """Stable obligation ids from MIR facts, keyed by (kind, source clause node id)."""
+    return {(ob.kind, ob.site): ob.obligation_id
+            for ob in facts.contracts if ob.site is not None}
+
+
 def function_facts(fn) -> MirFacts:
     evidence = {site: dict(pairs) for site, pairs in fn.check_evidence}
     proven = sum(1 for facts in evidence.values() if facts.get("status") == "proven_sema")

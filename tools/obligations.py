@@ -66,8 +66,9 @@ def identity(typed, caller: str, kind: str, index: int, promise, *, slots: Claus
                     if j == index:
                         break
                     occurrence += 1
-        group = f"{caller}|ensure|{occurrence}|{text_hash}"
-        return group, group, ""
+        from core.decisions import ensure_id
+        oid = ensure_id(caller, occurrence, promise.text)
+        return oid, oid, ""
     site = getattr(promise, "call_site", None)
     if site is None:
         group = f"{caller}|call|?|{index}|{text_hash}"

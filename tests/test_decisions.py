@@ -669,6 +669,12 @@ class Decisions(unittest.TestCase):
         self.assertEqual(obligations, facts.contracts)
         self.assertEqual("inc", facts.name)
         self.assertGreaterEqual(facts.blocks, 4)
+        from tools.prove import Prover
+        prover = Prover(typed)
+        self.assertEqual(facts, prover.mir_contract_facts("inc"))
+        own, _calls = prover.promises("inc")
+        self.assertEqual(obligations[1].obligation_id, own[0].obligation_id)
+        self.assertEqual(own[0].obligation_id, prover.promises("inc")[0][0].obligation_id)
         for profile, pilot in (("debug", True), ("debug", False),
                                ("release", True), ("release", False)):
             _t, _text, _result, report = _generate(source, profile=profile, mir_pilot=pilot)
