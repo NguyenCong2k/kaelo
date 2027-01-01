@@ -582,7 +582,7 @@ def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]
     else:
         session = LoweringSession(emitter.typed)
     try:
-        fn = session.lower_unverified(emitter.canonical, contract_policy)
+        fn = session.lower_unverified(emitter.canonical, contract_policy, dependencies=False)
     except MirUnsupported as wrong:
         session.discard_pending()
         return None, f"mir unsupported: {wrong.reason}"
@@ -598,7 +598,14 @@ def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]
     if reason is not None:
         session.discard_pending()
         return None, reason
-    session.verify_pending()
+    try:
+        session.verify_pending(resolve=True)
+    except MirUnsupported as wrong:
+        session.discard_pending()
+        return None, f"mir unsupported: {wrong.reason}"
+    except KeyError:
+        session.discard_pending()
+        return None, "mir function missing"
     # Once the gate accepts a function, emission is total: there is no half-emitted fallback.
     lines = _MirPilot(emitter, fn, evidence).emit()
     return lines, "mir"

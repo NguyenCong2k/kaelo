@@ -2894,6 +2894,8 @@ class _Lowerer:
         self.owning = frozenset(typed.owning_structs) | frozenset(typed.ends)
         self.types = TypeTable(self.structs, self.enums, self.owning)
         self.closure_counter = 0
+        self.eager = True
+        self.dependencies: dict[str, tuple[str, ...]] = {}
 
     def _register_lowered(self, name: str, builder, fn) -> None:
         self.result[name] = fn
@@ -2908,9 +2910,25 @@ class _Lowerer:
                         and instr.has_receiver and instr.args:
                     self.types.collect_drops(local_types[instr.args[0]].typ, drops)
         pending.update(drops)
-        for callee in sorted(pending):
-            if callee not in self.result:
-                self.ensure(callee)
+        self.dependencies[name] = tuple(sorted(pending))
+        if self.eager:
+            for callee in self.dependencies[name]:
+                if callee not in self.result:
+                    self.ensure(callee)
+
+    def resolve_dependencies(self, name: str) -> None:
+        """Lower every callee and drop helper reachable from `name`, directly or through other helpers."""
+        todo = [name]
+        seen: set[str] = set()
+        while todo:
+            current = todo.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            for callee in self.dependencies.get(current, ()):
+                if callee not in self.result:
+                    self.ensure(callee)
+                todo.append(callee)
 
     def lower_closure(self, caller_builder, closure, params, ret_t, captures, boxed=()) -> str:
         self.closure_counter += 1
@@ -2998,8 +3016,12 @@ class LoweringSession:
         return (selected(tf.ast.requires, entry.get("requires")),
                 selected(tf.ast.ensures, entry.get("ensures")))
 
-    def lower_unverified(self, name: str, contract_policy=None):
-        """Lower `name` and its callees without verifying yet; call `verify_pending` or `discard_pending`."""
+    def lower_unverified(self, name: str, contract_policy=None, *, dependencies: bool = True):
+        """Lower `name` and its callees without verifying yet; call `verify_pending` or `discard_pending`.
+
+        With `dependencies=False` only the function itself (and closures it creates) is lowered; callees are lowered by
+        `verify_pending(resolve=True)` once a caller gate has accepted it.
+        """
         entry = contract_policy.get(name) if contract_policy else None
         new_eff = self._effective(name, entry)
         prev_eff = self._effective(name, self.lowerer.contract_policy.get(name))
@@ -3015,6 +3037,9 @@ class LoweringSession:
         else:
             self.lowerer.contract_policy[name] = entry
         self.lowerer.in_progress.discard(name)
+        previous_eager = self.lowerer.eager
+        if not dependencies:
+            self.lowerer.eager = False
         try:
             self.lowerer.ensure(name)
         except Exception:
@@ -3024,6 +3049,8 @@ class LoweringSession:
             self._pending.clear()
             self.lowerer.in_progress.clear()
             raise
+        finally:
+            self.lowerer.eager = previous_eager
         self._pending = {n for n in self.lowerer.result if n not in before or n not in self._verified}
         return self.lowerer.result[name]
 
@@ -3034,7 +3061,23 @@ class LoweringSession:
                 self.lowerer.result.pop(n, None)
         self._pending.clear()
 
-    def verify_pending(self) -> None:
+    def verify_pending(self, *, resolve: bool = False) -> None:
+        if resolve and self._pending:
+            before = set(self.lowerer.result)
+            previous_eager = self.lowerer.eager
+            self.lowerer.eager = False
+            try:
+                for root in sorted(self._pending):
+                    self.lowerer.resolve_dependencies(root)
+            except Exception:
+                for added in set(self.lowerer.result) - before:
+                    self.lowerer.result.pop(added, None)
+                    self._verified.discard(added)
+                self.lowerer.in_progress.clear()
+                raise
+            finally:
+                self.lowerer.eager = previous_eager
+            self._pending |= {n for n in self.lowerer.result if n not in self._verified}
         added = [n for n in self.lowerer.result if n in self._pending and n not in self._verified]
         if not added:
             self._pending.clear()

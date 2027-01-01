@@ -221,6 +221,37 @@ class MirPilot(unittest.TestCase):
         self.assertIn("ok", session._verified)
         self.assertIs(ok, session.lower("ok"))
 
+    def test_lowering_session_defers_callees_until_gate_accepts(self):
+        from mir.lower import LoweringSession, _Builder
+        source = "fn helper(x: int) -> int { x + 1 }\nfn caller(x: int) -> int { helper(x) + 1 }\n"
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+        fn = session.lower_unverified("caller", dependencies=False)
+        self.assertEqual(["caller"], list(session.lowerer.result))
+        self.assertEqual(("helper",), session.lowerer.dependencies["caller"])
+        self.assertEqual("caller", fn.name)
+        session.discard_pending()
+        self.assertNotIn("caller", session.lowerer.result)
+        self.assertNotIn("helper", session.lowerer.result)
+        built = []
+        original = _Builder.__init__
+
+        def counting(builder, *args, **kwargs):
+            built.append(args[1] if len(args) > 1 else kwargs.get("name"))
+            original(builder, *args, **kwargs)
+
+        _Builder.__init__ = counting
+        try:
+            session = LoweringSession(typed)
+            session.lower_unverified("caller", dependencies=False)
+            self.assertEqual(["caller"], built)
+            session.verify_pending(resolve=True)
+        finally:
+            _Builder.__init__ = original
+        self.assertEqual(["caller", "helper"], built)
+        self.assertTrue({"caller", "helper"} <= session._verified)
+
     def test_lowering_session_contract_policy_restores_default(self):
         from mir.lower import LoweringSession
         source = "fn guarded(n: int) -> int require n > 0 ensure result > n { n + 1 }\n"
