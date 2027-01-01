@@ -126,6 +126,25 @@ def _is_value(typ: str | None, typed) -> bool:
     return not typed.lies_in_memory(typ) and _is_data(typ, typed)
 
 
+def _loop_may_hoist_index(tf, loop) -> bool:
+    """Whether `codegen.clear.plan` could record an index hoist for this loop.
+
+    `clear.Look.index` only asks for an "index" attempt when an `Index` node in the loop
+    body/test is not in `tf.bounds_proven`; loops without such a node cannot produce one.
+    """
+    parts = [loop.body]
+    if isinstance(loop, WhileStmt):
+        parts.append(loop.test)
+    elif isinstance(loop, ForStmt):
+        parts.append(loop.iterable)
+    proven = tf.bounds_proven
+    for part in parts:
+        for node in walk(part):
+            if isinstance(node, Index) and node.node_id not in proven:
+                return True
+    return False
+
+
 def _precheck(emitter, tf) -> str | None:
     """Cheap source-shape gate so unsupported functions never pay for MIR lowering."""
     typed = emitter.typed
@@ -173,7 +192,7 @@ def _precheck(emitter, tf) -> str | None:
     if emitter.config.profile != "debug":
         from codegen.clear import plan as clear_plan
         for node in walk(tf.ast.body):
-            if isinstance(node, (ForStmt, WhileStmt)):
+            if isinstance(node, (ForStmt, WhileStmt)) and _loop_may_hoist_index(tf, node):
                 hoist = clear_plan(tf, typed, node, emitter.config.checked)
                 if hoist is not None and any(kind == "index" for kind, *_ in hoist.tried):
                     return "loop bounds hoist plan outside pilot"

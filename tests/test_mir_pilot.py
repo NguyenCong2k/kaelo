@@ -158,6 +158,48 @@ class MirPilot(unittest.TestCase):
         _typed, _text, old, _report = _generate(source, pilot=False)
         self.assertTrue(all(v == "pilot disabled" for v in old.pilot.values()))
 
+    def test_pilot_clear_plan_runs_only_for_unproven_index_loops(self):
+        source = "\n".join([
+            "fn while_index(v: Slice[int], n: int) -> int { var i = 0",
+            "  var s = 0",
+            "  while i < n { s += v[i]",
+            "    i += 1 }",
+            "  s }",
+            "fn proven(v: Slice[int]) -> int { var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s }",
+            "fn foreach(v: Slice[int]) -> int { var s = 0",
+            "  for x in v { s += x }",
+            "  s }",
+            "fn plain_loop(n: int) -> int { var s = 0",
+            "  for i in 0..n { s += 1 }",
+            "  s }",
+            "fn hoisted(v: Slice[int], n: int) -> int { var s = 0",
+            "  for i in 0..n { s += v[i] }",
+            "  s }",
+            "",
+        ])
+        from codegen import clear
+        real = clear.plan
+        calls = []
+
+        def spy(tf, typed, loop, checked, tracked=frozenset()):
+            calls.append(tf.ast.name)
+            return real(tf, typed, loop, checked, tracked)
+
+        clear.plan = spy
+        try:
+            _typed, _text, result, _report = _generate(source, pilot=True)
+        finally:
+            clear.plan = real
+        self.assertEqual("mir", result.pilot["proven"])
+        self.assertEqual("mir", result.pilot["foreach"])
+        self.assertEqual("mir", result.pilot["plain_loop"])
+        self.assertEqual("loop bounds hoist plan outside pilot", result.pilot["hoisted"])
+        self.assertEqual("loop bounds hoist plan outside pilot", result.pilot["while_index"])
+        # clear.plan is never paid for loops whose Index nodes are sema-proven or absent.
+        self.assertEqual({"hoisted", "while_index"}, set(calls))
+
     def test_pilot_fallback_groups_report_explicit_reasons(self):
         source = "\n".join([
             "fn plain(a: int) -> int { a + 1 }",
