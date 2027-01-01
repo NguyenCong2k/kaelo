@@ -676,3 +676,9 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 - `sema/types/contracts.py::type_digest`: ép `type_node(t).args` (TypeNode) sang `str` khi duyệt phụ thuộc kiểu — sửa crash phát hiện qua test `Writing.HOLES`/`two_versions` (type generic/`???`).
 - Test mới `test_replace_fn_contract_guard_covers_methods_generics_and_broken_old_file`: method `P.f`/generic `id` đổi contract bị từ chối, method cùng contract thay được; file cũ lỗi body (`"wrong"`) vẫn chặn xóa `require` khi thiếu flag và cho phép khi `--allow-contract-change`.
 - **Kiểm chứng**: `tests.test_tools.Writing`, `tests.test_obligations`, `tests.test_mcp.Asked.test_replace_fn_contract_guardrails`, `tests.test_tools.Commands.test_contract_hash_covers_referenced_entities` → **Ran 18 tests in 16.747s ... OK**.
+
+#### Finding 3 — generic function nhận named argument và default argument
+
+- `sema/names/instances.py`: thêm `_generic_arguments(e, fn, unit_id)` sắp đối số theo tên tham số (giữ thứ tự xuất hiện gốc để suy luận), điền default qua `_default`, kiểm tra trùng/không tồn tại/thiếu/thứ tự named giống `_arranged`; `_resolve_generic` dùng các cặp `(pattern, arg)` này để suy luận `T` (kể cả từ biểu thức default như `f()` với `x: T = 1`), sau đó đường call chung `_arranged`/`_ordered_call` vẫn thực hiện sắp xếp, chèn default và đảm bảo thứ tự đánh giá trái→phải theo mã nguồn.
+- Test mẫu mới trong `tests/samples/generic_methods.klo`: `generic_id(x: 2)`, `generic_pair(b: 2, a: 3)`, `generic_default(a: 4)` (default `b: T = 5`), và `generic_pair(b: generic_bump(mut x), a: generic_bump(mut x))` cho kết quả `21` (đánh giá đúng thứ tự nguồn).
+- **Kiểm chứng**: `tests.test_mir tests.test_mir_pilot tests.test_stdlib_parity tests.test_audit_syntax tests.test_obligations` → **Ran 68 tests in 58.902s ... OK**; `tests/run_tests.py -k generic_methods` → **4 cases, 0 failed**.

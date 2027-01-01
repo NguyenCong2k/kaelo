@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from core.tree import Call, ClosureExpr, InOutArg, Lit, TupleLit, Var
+from core.tree import Call, ClosureExpr, InOutArg, Lit, NamedArg, TupleLit, Var
 from core.diagnostics import ErrorCode
 from syntax.parser import parse_source
 from sema.common import VarInfo, _Abort, is_borrow_type, widens
@@ -83,17 +83,59 @@ class _InstancesMixin:
             self._res_err(exc, None)
         return found
 
+    def _generic_arguments(self, e: Call, fn, unit_id: str):
+        """(param, expression) pairs in source order for a template call, filling defaults and checking names."""
+        params = fn.params
+        names = [p.name.removesuffix("__given") for p in params]
+        hidden = [p.name for p in params if p.name.startswith("__")]
+        plain = [a for a in e.args if not isinstance(a, NamedArg)]
+        slots = dict.fromkeys(names)
+        short = e.name.rpartition("::")[2]
+        if len(plain) > len(names):
+            self.error(ErrorCode.E210_BAD_CALL,
+                       f"{short} expects {len(params)} argument{'s' * (len(params) != 1)} ({', '.join(names)}), got {len(e.args)}", e)
+        for name, a in zip((n for n in names if n not in hidden or len(plain) == len(names)), plain):
+            slots[name] = a
+        named_tail = e.args[len(plain):] if all(isinstance(a, NamedArg) for a in e.args[len(plain):]) else ()
+        for a in named_tail:
+            if a.name not in slots:
+                self.error(ErrorCode.E210_BAD_CALL, f"there is no parameter '{a.name}'", a,
+                           suggested_fix=f"the parameters are {', '.join(n for n in names if n not in hidden)}")
+            if slots[a.name] is not None:
+                self.error(ErrorCode.E210_BAD_CALL, f"'{a.name}' is given twice", a)
+            slots[a.name] = a.expr
+        for a in e.args:
+            if isinstance(a, NamedArg) and slots.get(a.name) is not a.expr:
+                self.error(ErrorCode.E210_BAD_CALL, "arguments with a name come after the others", a)
+        missing = [p for p in params if slots[p.name.removesuffix("__given")] is None and p.default is None]
+        if missing:
+            if any(isinstance(a, NamedArg) for a in e.args):
+                wanted = ", ".join(f"'{p.name}'" for p in missing)
+                self.error(ErrorCode.E210_BAD_CALL, f"no value for the parameter {wanted}", e)
+            self.error(ErrorCode.E210_BAD_CALL,
+                       f"{short} expects {len(params)} argument{'s' * (len(params) != 1)} ({', '.join(names)}), got {len(e.args)}", e)
+        by_name = {p.name.removesuffix("__given"): p for p in params}
+        ordered, plain_i = [], 0
+        positional = [by_name[n] for n in names if n not in hidden or len(plain) == len(names)]
+        for a in e.args:
+            if isinstance(a, NamedArg):
+                ordered.append((by_name[a.name], a.expr))
+            else:
+                ordered.append((positional[plain_i], a.expr if isinstance(a, InOutArg) else a))
+                plain_i += 1
+        supplied = {p.name for p, _a in ordered}
+        for p in params:
+            if p.name not in supplied and p.default is not None:
+                ordered.append((p, self._default(p.default, p.type, unit_id, f"{fn.name}__{p.name}", e)))
+        return ordered
+
     def _resolve_generic(self, e: Call, where, scopes, expected) -> str:
         """The instance that a call without type arguments means."""
         unit_id, name = where
         generics = self.ns.unit_by_id[unit_id].program.generics
         fn, params = generics.signature(name), generics.params(name)
-        if len(e.args) != len(fn.params):
-            wanted = ", ".join(p.name for p in fn.params)
-            self.error(ErrorCode.E210_BAD_CALL,
-                       f"{e.name.rpartition('::')[2]} expects {len(fn.params)} argument{'s' * (len(fn.params) != 1)} ({wanted}), got {len(e.args)}", e)
         found: dict[str, str] = {}
-        patterns = [(type_node(p.type), a.expr if isinstance(a, InOutArg) else a) for p, a in zip(fn.params, e.args)]
+        patterns = [(type_node(p.type), arg) for p, arg in self._generic_arguments(e, fn, unit_id)]
         later = []
         for pattern, arg in patterns:
             if isinstance(arg, ClosureExpr) or self._open_ended(arg):

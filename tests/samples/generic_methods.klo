@@ -33,3 +33,16 @@ fn t1() -> int {
   let p = swap(Pair { a: 3, b: "hello" })
   p.b + p.a.len as int
 }
+
+fn generic_id[T](x: T) -> T { x }
+fn generic_pair[A, B](a: A, b: B) -> int { a as int * 10 + b as int }
+fn generic_default[T](a: int, b: T = 5) -> int { a + b as int }
+# = 43
+fn t2() -> int {
+  generic_id(x: 2) as int + generic_pair(b: 2, a: 3) + generic_default(a: 4)
+}
+fn generic_bump(mut x: int) -> int { x += 1
+  x }
+# = 21
+fn t3() -> int { var x = 0
+  generic_pair(b: generic_bump(mut x), a: generic_bump(mut x)) }
