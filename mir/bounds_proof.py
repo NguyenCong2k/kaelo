@@ -178,6 +178,36 @@ def _is_unsigned_usize(typ: str | None) -> bool:
     return typ == "usize"
 
 
+def _const_from_at(def_at, lid: int, label: str, pos: int, depth: int = 0) -> int | None:
+    """The integer a local holds at (label, pos), from the single definition that reaches it."""
+    if depth > 8:
+        return None
+    one = def_at(lid, label, pos)
+    if one is None:
+        return None
+    dlabel, dpos, instr = one
+    if isinstance(instr, Const) and type(instr.value) is int:
+        return instr.value
+    if isinstance(instr, (Copy, Alias)):
+        return _const_from_at(def_at, instr.source, dlabel, dpos, depth + 1)
+    return None
+
+
+def _origin_from_at(def_at, lid: int, kinds, label: str, pos: int, depth: int = 0):
+    """The defining instruction of `kinds` that a local holds at (label, pos), through copies and aliases."""
+    if depth > 32:
+        return None
+    one = def_at(lid, label, pos)
+    if one is None:
+        return None
+    dlabel, dpos, instr = one
+    if isinstance(instr, kinds):
+        return instr
+    if isinstance(instr, (Copy, Alias)):
+        return _origin_from_at(def_at, instr.source, kinds, dlabel, dpos, depth + 1)
+    return None
+
+
 def _shape_error(facts: dict[str, object]) -> str | None:
     status = facts.get("status")
     if status == "unproven":
@@ -209,6 +239,7 @@ class _Analysis:
         _ANALYSIS_BUILDS += 1
         self._keep = (fn.locals, fn.blocks, fn.params, fn.entry)
         self.fn = fn
+        self.params = frozenset(fn.params)
         self.locals = fn.local_map()
         self.blocks = fn.block_map()
         self.order = [b.label for b in fn.blocks]
@@ -244,7 +275,8 @@ class _Analysis:
                     self.dom[label] = new
                     changed = True
         self._origin_cache: dict[int, int | None] = {}
-        self._const_cache: dict[int, int | None] = {}
+        self._origin_at_cache: dict[tuple[int, str, int], int | None] = {}
+        self._const_at_cache: dict[tuple[int, str, int], int | None] = {}
         self._closure_cache: dict[int, set[int]] = {}
         self._length_locals_cache: dict[int, set[int]] = {}
         self._certified: dict[tuple, str | None] = {}
@@ -267,6 +299,19 @@ class _Analysis:
         defs = self.defs.get(lid, [])
         return defs[0] if len(defs) == 1 else None
 
+    def at_def(self, lid: int, label: str, pos: int):
+        """The single write that gives `lid` its value at (label, pos), or None when that value is not determined there."""
+        defs = self.defs.get(lid, [])
+        if len(defs) != 1:
+            return None
+        one = defs[0]
+        dlabel, dpos, _instr = one
+        if not self.dominates(dlabel, label):
+            return None
+        if dlabel == label and dpos >= pos:
+            return None
+        return one
+
     def origin(self, lid: int, depth: int = 0) -> int | None:
         if lid in self._origin_cache:
             return self._origin_cache[lid]
@@ -274,30 +319,40 @@ class _Analysis:
             return None
         defs = self.defs.get(lid, [])
         if len(defs) == 0:
-            result = lid
-        elif len(defs) == 1 and isinstance(defs[0][2], (Copy, Alias)):
+            result = None if lid not in self.params else lid
+        elif len(defs) == 1 and isinstance(defs[0][2], (Copy, Alias)) and lid not in self.params:
             result = self.origin(defs[0][2].source, depth + 1)
         else:
             result = None
         self._origin_cache[lid] = result
         return result
 
-    def const_int(self, lid: int, depth: int = 0) -> int | None:
-        if lid in self._const_cache:
-            return self._const_cache[lid]
+    def origin_at(self, lid: int, label: str, pos: int, depth: int = 0) -> int | None:
+        key = (lid, label, pos)
+        if key in self._origin_at_cache:
+            return self._origin_at_cache[key]
+        if depth > 32:
+            return None
+        defs = self.defs.get(lid, [])
+        if not defs:
+            result = lid if lid in self.params else None
+        else:
+            one = self.at_def(lid, label, pos)
+            if one is not None and isinstance(one[2], (Copy, Alias)):
+                result = self.origin_at(one[2].source, one[0], one[1], depth + 1)
+            else:
+                result = None
+        self._origin_at_cache[key] = result
+        return result
+
+    def const_int_at(self, lid: int, label: str, pos: int, depth: int = 0) -> int | None:
+        key = (lid, label, pos)
+        if key in self._const_at_cache:
+            return self._const_at_cache[key]
         if depth > 8:
             return None
-        one = self.single_def(lid)
-        if one is None:
-            return None
-        instr = one[2]
-        if isinstance(instr, Const) and type(instr.value) is int:
-            result = instr.value
-        elif isinstance(instr, (Copy, Alias)):
-            result = self.const_int(instr.source, depth + 1)
-        else:
-            result = None
-        self._const_cache[lid] = result
+        result = _const_from_at(self.at_def, lid, label, pos)
+        self._const_at_cache[key] = result
         return result
 
     def closure(self, root: int) -> set[int]:
@@ -309,10 +364,10 @@ class _Analysis:
         if root not in self._length_locals_cache:
             out = set()
             for block in self.fn.blocks:
-                for instr in block.instructions:
+                for pos, instr in enumerate(block.instructions):
                     if isinstance(instr, Builtin) and instr.kind == "lib_len" and instr.has_receiver \
                             and len(instr.args) == 1 and instr.result_typ == "usize" \
-                            and instr.dest is not None and self.origin(instr.args[0]) == root:
+                            and instr.dest is not None and self.origin_at(instr.args[0], block.label, pos) == root:
                         out.add(instr.dest)
             self._length_locals_cache[root] = out
         return self._length_locals_cache[root]
@@ -370,11 +425,14 @@ class _Proof:
             return None, f"{where}: local {lid} has {len(defs)} definitions"
         return defs[0], None
 
-    def _const_int(self, lid: int, depth: int = 0) -> int | None:
-        return self.an.const_int(lid, depth)
+    def _const_int_at(self, lid: int, label: str, pos: int) -> int | None:
+        return self.an.const_int_at(lid, label, pos)
 
     def _origin(self, lid: int, depth: int = 0) -> int | None:
         return self.an.origin(lid, depth)
+
+    def _origin_at(self, lid: int, label: str, pos: int) -> int | None:
+        return self.an.origin_at(lid, label, pos)
 
     def _closure(self, root: int) -> set[int]:
         return self.an.closure(root)
@@ -423,7 +481,7 @@ class _Proof:
         if not isinstance(instr, Builtin) or instr.kind != "lib_len" or not instr.has_receiver \
                 or len(instr.args) != 1 or instr.result_typ != "usize":
             return None, "length local is not a lib_len result"
-        root = self._origin(instr.args[0])
+        root = self._origin_at(instr.args[0], one[0], one[1])
         if root is None:
             return None, "length receiver has no stable origin"
         typ = self.locals[root].typ
@@ -460,7 +518,7 @@ class _Proof:
             if left is None:
                 return None
             if instr.op == "/":
-                k = self._const_int(instr.right)
+                k = self._const_int_at(instr.right, block, pos)
                 if k is None or k < 1:
                     return None
             return "derived_upper_bound"
@@ -549,7 +607,7 @@ class _Proof:
             idx = instr.args[1]
             if self.locals[idx].typ != "usize":
                 return "index local is not usize"
-            root = self._origin(recv)
+            root = self._origin_at(recv, block_label, pos)
             if root is None:
                 return "receiver has no stable sequence origin"
             errors: list[str] = []
@@ -563,7 +621,7 @@ class _Proof:
                 init_writes, update_writes, other_writes = [], [], []
                 for wblock, wpos, winstr in self.defs.get(loop_var, []):
                     if self.dominates(wblock, cond_label) and wblock != cond_label:
-                        if isinstance(winstr, Copy) and self._const_int(winstr.source) == 0 \
+                        if isinstance(winstr, Copy) and self._const_int_at(winstr.source, wblock, wpos) == 0 \
                                 and winstr.source != loop_var:
                             init_writes.append((wblock, wpos, winstr))
                             continue
@@ -577,7 +635,7 @@ class _Proof:
                             if sblock == wblock and spos < wpos and isinstance(sinstr, Binary) \
                                     and sinstr.op == "+" and sinstr.typ == "usize" \
                                     and sinstr.left == loop_var \
-                                    and self._const_int(sinstr.right) == 1 \
+                                    and self._const_int_at(sinstr.right, sblock, spos) == 1 \
                                     and op_block not in self.an.reachable_without(wblock, cond_label):
                                 update_writes.append((wblock, wpos, winstr))
                                 continue
@@ -619,12 +677,12 @@ def site_ops(fn, site: int) -> list[tuple[str, int, object]]:
     return out
 
 
-def _site_instructions(fn, site: int, kinds) -> list[object]:
+def _site_instructions(fn, site: int, kinds) -> list[tuple[str, int, object]]:
     out = []
     for block in fn.blocks:
-        for instr in block.instructions:
+        for pos, instr in enumerate(block.instructions):
             if isinstance(instr, kinds) and getattr(instr, "site", None) == site:
-                out.append(instr)
+                out.append((block.label, pos, instr))
     return out
 
 
@@ -673,39 +731,30 @@ def _arith_safe(instr, guard: str, const_of) -> bool:
 
 
 def _check_const_arith(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
-    candidates = [ins for ins in _site_instructions(fn, site, (Binary, Unary))
+    candidates = [(label, pos, ins) for label, pos, ins in _site_instructions(fn, site, (Binary, Unary))
                   if ins.op == facts.get("op") and ins.typ == facts.get("typ")]
     if len(candidates) != 1:
         return "arithmetic certificate site does not match exactly one MIR instruction"
-    if not _arith_safe(candidates[0], facts.get("guard"), analysis.const_int):
+    label, pos, ins = candidates[0]
+    if not _arith_safe(ins, facts.get("guard"), lambda lid: analysis.const_int_at(lid, label, pos)):
         return "MIR CFG does not prove the claimed arithmetic guard"
     return None
 
 
 def _check_fnref(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
-    invokes = [ins for ins in _site_instructions(fn, site, (Invoke,))]
+    invokes = _site_instructions(fn, site, (Invoke,))
     if not invokes:
         return "null-guard certificate has no Invoke instruction at this site"
     from mir.ir import FnRef
-    for inv in invokes:
-        target = _origin_instruction(analysis, inv.func, (FnRef,))
+    for label, pos, inv in invokes:
+        target = _origin_instruction_at(analysis, inv.func, (FnRef,), label, pos)
         if target is None or target.callee != facts.get("callee"):
             return "MIR CFG does not prove the function pointer is a non-null FnRef of this callee"
     return None
 
 
-def _origin_instruction(analysis: _Analysis, lid: int, kinds, depth: int = 0):
-    if depth > 32:
-        return None
-    defs = analysis.defs.get(lid, [])
-    if len(defs) != 1:
-        return None
-    instr = defs[0][2]
-    if isinstance(instr, kinds):
-        return instr
-    if isinstance(instr, (Copy, Alias)):
-        return _origin_instruction(analysis, instr.source, kinds, depth + 1)
-    return None
+def _origin_instruction_at(analysis: _Analysis, lid: int, kinds, label: str, pos: int):
+    return _origin_from_at(analysis.at_def, lid, kinds, label, pos)
 
 
 _LOCAL_FIELDS = frozenset({"dest", "source", "left", "right", "operand", "func", "local", "obj"})
@@ -740,14 +789,17 @@ def _vec_literal_length(fn, site_instr, defs_of) -> int | None:
 
     def root_of(lid):
         seen = set()
+        use_pos = site_pos
         while lid not in seen:
             seen.add(lid)
             defs = defs_of(lid)
             if len(defs) != 1:
                 return None
             _label, dpos, ins = defs[0]
+            if not 0 <= dpos < use_pos:
+                return None
             if isinstance(ins, (Alias, Move)):
-                lid = ins.source
+                lid, use_pos = ins.source, dpos
                 continue
             if isinstance(ins, Builtin) and ins.kind == "vec_new" and ins.dest == lid and ins.result_typ:
                 return lid, dpos, ins
@@ -806,11 +858,11 @@ def _check_vec_literal(fn, site: int, facts: dict, analysis: _Analysis) -> str |
     ops = site_ops(fn, site)
     if not ops:
         return "vec-literal certificate has no check site instruction"
-    for _label, _pos, instr in ops:
+    for label, pos, instr in ops:
         length = _vec_literal_length(fn, instr, lambda lid: analysis.defs.get(lid, []))
         if length is None:
             return "MIR CFG does not prove the vector literal length at this check site"
-        index = analysis.const_int(instr.args[1])
+        index = analysis.const_int_at(instr.args[1], label, pos)
         if index is None or index != facts.get("index") or length != facts.get("length"):
             return "vec-literal certificate does not match the constant length/index"
         if not 0 <= index < length:
@@ -822,8 +874,8 @@ def _check_const_slice(fn, site: int, facts: dict, analysis: _Analysis) -> str |
     ops = site_ops(fn, site)
     if not ops:
         return "slice-guard certificate has no check site instruction"
-    for _block, _pos, instr in ops:
-        seq = _origin_instruction(analysis, instr.args[0], (Builtin,))
+    for label, pos, instr in ops:
+        seq = _origin_instruction_at(analysis, instr.args[0], (Builtin,), label, pos)
         if seq is None or seq.kind not in ("__const_seq", "array_of"):
             return "slice-guard receiver is not a constant sequence in the MIR CFG"
         if seq.kind == "__const_seq":
@@ -836,7 +888,7 @@ def _check_const_slice(fn, site: int, facts: dict, analysis: _Analysis) -> str |
             meta_len = dict(seq.meta).get("len")
             if meta_len is not None and meta_len != length:
                 return "constant array metadata length does not match its type"
-        index = analysis.const_int(instr.args[1])
+        index = analysis.const_int_at(instr.args[1], label, pos)
         if length != facts.get("length") or index is None or index != facts.get("index"):
             return "slice-guard certificate does not match the constant sequence/index"
         if not 0 <= index < length:
@@ -905,43 +957,6 @@ def validate_evidence(fn, evidence: dict[int, dict[str, object]]) -> None:
                 raise ValueError(f"check_evidence for node {site}: {problem}")
 
 
-def _scan_defs(fn) -> dict[int, list[object]]:
-    defs: dict[int, list[object]] = {}
-    for block in fn.blocks:
-        for instr in block.instructions:
-            for lid in _writes(instr):
-                defs.setdefault(lid, []).append(instr)
-    return defs
-
-
-def _const_from_defs(defs, lid: int, depth: int = 0) -> int | None:
-    if depth > 16:
-        return None
-    ds = defs.get(lid, [])
-    if len(ds) != 1:
-        return None
-    instr = ds[0]
-    if isinstance(instr, Const) and type(instr.value) is int:
-        return instr.value
-    if isinstance(instr, (Copy, Alias)):
-        return _const_from_defs(defs, instr.source, depth + 1)
-    return None
-
-
-def _origin_from_defs(defs, lid: int, kinds, depth: int = 0):
-    if depth > 16:
-        return None
-    ds = defs.get(lid, [])
-    if len(ds) != 1:
-        return None
-    instr = ds[0]
-    if isinstance(instr, kinds):
-        return instr
-    if isinstance(instr, (Copy, Alias)):
-        return _origin_from_defs(defs, instr.source, kinds, depth + 1)
-    return None
-
-
 def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]], ...]:
     """Derive certificates for statically safe arithmetic/null/slice guards.
 
@@ -949,15 +964,28 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
     re-checks each one through the versioned rule registry before trusting it.
     """
     from mir.ir import FnRef
-    defs = _scan_defs(fn)
-    const_of = lambda lid: _const_from_defs(defs, lid)
-    pos_defs: dict[int, list] = {}
-    if len(fn.blocks) == 1:
-        b = fn.blocks[0]
-        for pos, ins in enumerate(b.instructions):
+    defs: dict[int, list] = {}
+    for block in fn.blocks:
+        for pos, ins in enumerate(block.instructions):
             for lid in _writes(ins):
-                pos_defs.setdefault(lid, []).append((b.label, pos, ins))
-    defs_pos = lambda lid: pos_defs.get(lid, [])
+                defs.setdefault(lid, []).append((block.label, pos, ins))
+    analysis = None
+
+    def dominates(outer: str, inner: str) -> bool:
+        nonlocal analysis
+        if analysis is None:
+            analysis = _analysis_for(fn)
+        return analysis.dominates(outer, inner)
+
+    def def_at(lid: int, label: str, pos: int):
+        ds = defs.get(lid, [])
+        if len(ds) != 1:
+            return None
+        one = ds[0]
+        if one[0] == label:
+            return one if one[1] < pos else None
+        return one if dominates(one[0], label) else None
+
     found: dict[int, dict[str, object] | None] = {}
 
     def propose(site: int, facts: dict[str, object]) -> None:
@@ -966,8 +994,15 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
         else:
             found[site] = facts
 
+    single_block = len(fn.blocks) == 1
+    defs_pos = lambda lid: defs.get(lid, []) if single_block else []
     for block in fn.blocks:
-        for instr in block.instructions:
+        for pos, instr in enumerate(block.instructions):
+            label = block.label
+
+            def const_of(lid, label=label, pos=pos):
+                return _const_from_at(def_at, lid, label, pos)
+
             if isinstance(instr, Binary) and instr.site is not None:
                 op = instr.op
                 guard = ("overflow" if op in ("+", "-", "*")
@@ -985,7 +1020,7 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
                         "rule_version": 1, "guard": "overflow", "op": "-", "typ": instr.typ,
                     })
             elif isinstance(instr, Invoke) and instr.site is not None:
-                target = _origin_from_defs(defs, instr.func, (FnRef,))
+                target = _origin_from_at(def_at, instr.func, (FnRef,), label, pos)
                 if target is not None:
                     propose(instr.site, {
                         "status": "proven_sema", "rule": "fnref_nonnull",
@@ -995,7 +1030,7 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
                 site = dict(instr.meta).get("check_site")
                 if type(site) is not int or len(instr.args) < 2:
                     continue
-                seq = _origin_from_defs(defs, instr.args[0], (Builtin,))
+                seq = _origin_from_at(def_at, instr.args[0], (Builtin,), label, pos)
                 if seq is not None and seq.kind in ("__const_seq", "array_of"):
                     if seq.kind == "__const_seq":
                         length = len(seq.args)
@@ -1005,7 +1040,7 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
                     rule = "const_slice_guard"
                     if type(length) is not int:
                         continue
-                elif pos_defs:
+                elif single_block:
                     length = _vec_literal_length(fn, instr, defs_pos)
                     rule = "vec_literal_guard"
                     if length is None:

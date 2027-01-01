@@ -1018,6 +1018,82 @@ class Decisions(unittest.TestCase):
         with self.assertRaises(MirVerifyError):
             verify_program(MirProgram((bad,), prog.structs, prog.enums, prog.owning))
 
+    def test_bounds_proof_respects_parameter_values_and_definition_order(self):
+        from mir import MirProgram, MirVerifyError, lower_program, verify_program
+        from mir.bounds_proof import certified_site, validate_evidence
+        from mir.ir import Binary, Builtin
+        source = _source(
+            "fn reassigned(mut i: usize) -> int {",
+            "  let a: [int; 2] = [8, 9]",
+            "  let r = a[i]",
+            "  i = 0",
+            "  r",
+            "}",
+            "fn conditional(mut i: usize, c: bool) -> int {",
+            "  let a: [int; 2] = [8, 9]",
+            "  if c { i = 0 }",
+            "  a[i]",
+            "}",
+            "fn later_sequence(mut a: [int; 2]) -> int {",
+            "  let r = a[0]",
+            "  a = [1, 2]",
+            "  r",
+            "}",
+            "fn arith(mut x: i32) -> i32 {",
+            "  let y = x + 1",
+            "  x = 0",
+            "  y",
+            "}",
+            "fn divi(mut x: i32) -> i32 {",
+            "  let y = 100 / x",
+            "  x = 2",
+            "  y",
+            "}",
+            "fn good(mut i: usize) -> int {",
+            "  i = 0",
+            "  let a: [int; 2] = [8, 9]",
+            "  a[i]",
+            "}",
+            "fn div_good(mut x: i32) -> i32 {",
+            "  x = 2",
+            "  100 / x",
+            "}",
+        )
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["reassigned", "conditional", "later_sequence", "arith", "divi", "good", "div_good"]
+        program = lower_program(typed, names)
+        bad_arith = {
+            "arith": {"guard": "overflow", "op": "+", "typ": "i32"},
+            "divi": {"guard": "div", "op": "/", "typ": "i32"},
+        }
+        for name in ("reassigned", "conditional", "later_sequence", "arith", "divi"):
+            fn = program.function(name)
+            self.assertFalse(any(dict(pairs).get("status") == "proven_sema" for _site, pairs in fn.check_evidence), name)
+            if name in bad_arith:
+                instruction = next(ins for block in fn.blocks for ins in block.instructions
+                                   if isinstance(ins, Binary) and ins.site is not None)
+                site = instruction.site
+                facts = {"status": "proven_sema", "rule": "const_arith_safe", "rule_version": 1, **bad_arith[name]}
+            else:
+                instruction = next(ins for block in fn.blocks for ins in block.instructions
+                                   if isinstance(ins, Builtin) and dict(ins.meta).get("check_site") is not None)
+                site = dict(instruction.meta)["check_site"]
+                facts = {"status": "proven_sema", "rule": "const_slice_guard", "rule_version": 1, "index": 0, "length": 2}
+            self.assertFalse(certified_site(fn, site, facts), name)
+            with self.assertRaises(ValueError):
+                validate_evidence(fn, {site: facts})
+            tampered = dataclasses.replace(fn, check_evidence=((site, tuple(sorted(facts.items()))),))
+            with self.assertRaises(MirVerifyError):
+                verify_program(MirProgram((tampered,), program.structs, program.enums, program.owning))
+        for name, rule in (("good", "const_slice_guard"), ("div_good", "const_arith_safe")):
+            fn = program.function(name)
+            site, pairs = fn.check_evidence[0]
+            facts = dict(pairs)
+            self.assertEqual((facts["status"], facts["rule"]), ("proven_sema", rule), name)
+            self.assertTrue(certified_site(fn, site, facts), name)
+        verify_program(program)
+
     def test_cert_note_contains_build_decisions(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-decisions-cert-") as tmp:
             folder = Path(tmp)
