@@ -28,7 +28,9 @@ def _intrinsics() -> str:
     out += [f"declare {t} @llvm.abs.{t}({t}, i1 immarg)" for t in ("i32", "i64")]
     out += [f"declare {t} @llvm.{name}.{t}({t}, {t})" for t in ("i32", "i64") for name in ("smin", "smax", "umax", "uadd.sat")]
     out += [f"declare {t} @llvm.{name}.{t}({t}, i1 immarg)" for t, name in (("i64", "cttz"), ("i64", "ctlz"), ("i128", "ctlz"))]
-    out += ["declare i64 @llvm.ctpop.i64(i64)", "declare void @llvm.trap()", "declare i1 @llvm.expect.i1(i1, i1)", *(f"declare void @llvm.{name}.p0.p0.i64(ptr, ptr, i64, i1 immarg)" for name in ("memmove", "memcpy"))]
+    out += ["declare i64 @llvm.ctpop.i64(i64)", "declare void @llvm.trap()", "declare i1 @llvm.expect.i1(i1, i1)",
+            "declare void @llvm.dbg.declare(metadata, metadata, metadata)",
+            *(f"declare void @llvm.{name}.p0.p0.i64(ptr, ptr, i64, i1 immarg)" for name in ("memmove", "memcpy"))]
     out += [f"declare {{ i{n}, i1 }} @llvm.{op}.with.overflow.i{n}(i{n}, i{n})" for n in (8, 16, 32, 64, 128)
             for op in ("sadd", "ssub", "smul", "uadd", "usub", "umul")]
     return "\n".join(out)

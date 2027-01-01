@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -638,6 +639,38 @@ class MirPilot(unittest.TestCase):
         self.assertIn("!llvm.dbg.cu", text)
         # The debug location attached to the contract comparison points at the clause line (1).
         self.assertIn("line: 1, column:", text)
+        # Lexical block scope, parameter/local variable metadata and dbg.declare intrinsics.
+        self.assertIn("distinct !DILexicalBlock", text)
+        self.assertIn('!DILocalVariable(name: "n", arg: 1', text)
+        self.assertIn("@llvm.dbg.declare", text)
+        block = re.search(r"^!(\d+) = distinct !DILexicalBlock\(", text, re.M)
+        self.assertIsNotNone(block)
+        self.assertRegex(text, rf"!DILocation\([^)]*scope: !{block.group(1)}\)")
+        rich = "\n".join([
+            "struct P { x: int",
+            "  y: int }",
+            "fn work(n: int) -> int { var p = P { x: n, y: 2 }",
+            "  var a: [int; 2] = [p.x, p.y]",
+            "  let m = a[0] + a[1]",
+            "  p.x = m",
+            "  p.x + n }",
+            "fn main() -> int { work(2) }",
+            "",
+        ])
+        _t, rtext, rresult, _r = _generate(rich, pilot=True, profile="debug")
+        self.assertEqual("mir", rresult.pilot["work"])
+        for name in ('"n", arg: 1', '"p"', '"a"', '"m"'):
+            self.assertIn(f"!DILocalVariable(name: {name}", rtext)
+        self.assertGreaterEqual(rtext.count("@llvm.dbg.declare"), 4)
+        for debug in (True,):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(rich, f"dbgmeta_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], "debug build with variable metadata")
 
     def test_pilot_internal_scalar_calls_match_ast(self):
         source = "\n".join([

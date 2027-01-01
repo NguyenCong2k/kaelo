@@ -576,6 +576,7 @@ class _MirPilot:
         self.slot = {loc.id: f"%ml{loc.id}" for loc in fn.locals}
         self._certified: dict[int, bool] = {}
         self.dbg_sp: int | None = None
+        self.dbg_scope: int | None = None
         self._cur_node = emitter.fn
 
     # ---- helpers ----
@@ -583,7 +584,8 @@ class _MirPilot:
         if (self.em.debug_info is not None and self.dbg_sp is not None
                 and "!dbg !" not in line and not line.endswith(":")):
             node = self._cur_node if self._cur_node is not None else self.em.fn
-            loc = self.em.debug_info.location(self.dbg_sp, getattr(node, "span", None))
+            scope = self.dbg_scope if self.dbg_scope is not None else self.dbg_sp
+            loc = self.em.debug_info.location(scope, getattr(node, "span", None))
             line = f"{line}, !dbg !{loc}"
         self.out.append("  " + line)
 
@@ -809,6 +811,7 @@ def _emit_function(p: _MirPilot) -> list[str]:
         fn_sp = getattr(em.fn, "span", None)
         p.dbg_sp = em.debug_info.add_subprogram(
             fn.name, sym.lstrip("@"), getattr(fn_sp, "file", None), getattr(fn_sp, "line", 1))
+        p.dbg_scope = em.debug_info.add_lexical_block(p.dbg_sp, getattr(fn_sp, "line", 1))
         dbg_hdr = f" !dbg !{p.dbg_sp}"
     out = [
         f"; function {em.canonical} (MIR pilot)",
@@ -834,6 +837,9 @@ def _emit_function(p: _MirPilot) -> list[str]:
             for loc in fn.locals:
                 if p._mem(loc.typ):
                     p.line(f"store ptr {p.slot[loc.id]}_d, ptr {p.slot[loc.id]}, align 8")
+            if em.debug_info is not None and p.dbg_scope is not None:
+                for line in _debug_local_declarations(p):
+                    p.line(line)
             for i, pid in enumerate(fn.params):
                 loc = p.locals[pid]
                 mode = modes[i] if i < len(modes) else ""
@@ -865,6 +871,40 @@ def _emit_function(p: _MirPilot) -> list[str]:
             p._cur_node = p.node_for(block.terminator.site)
         _emit_term(p, block.terminator)
     out.append("}")
+    return out
+
+
+def _debug_local_declarations(p: _MirPilot) -> list[str]:
+    """DILocalVariable + llvm.dbg.declare for named parameters and let locals of the function."""
+    em = p.em
+    dbg = em.debug_info
+    if dbg is None or p.dbg_scope is None:
+        return []
+    modes = p.fn.param_modes or ("",) * len(p.fn.params)
+    param_modes = {pid: (modes[i] if i < len(modes) else "")
+                   for i, pid in enumerate(p.fn.params)}
+    out = []
+    for loc in p.fn.locals:
+        if loc.kind not in ("param", "let") or loc.name.startswith("_"):
+            continue
+        if _is_slice(loc.typ):
+            continue  # slice views use two non-contiguous allocas (ptr + len)
+        if loc.id in param_modes and param_modes[loc.id] == "inout" and p._mem(loc.typ):
+            continue  # bound directly to the caller's storage
+        node = p.nodes.get(loc.source_node) if loc.source_node is not None else None
+        span = getattr(node, "span", None) or getattr(em.fn, "span", None)
+        line = getattr(span, "line", 1) or 1
+        if _is_int(loc.typ):
+            bits, encoding = int_bits(loc.typ), (7 if is_unsigned(loc.typ) else 5)
+        elif loc.typ == "bool":
+            bits, encoding = 8, 2
+        else:
+            size, _align = em.elem_size_align(loc.typ)
+            bits, encoding = max(8, size * 8), 7
+        type_id = dbg.add_basic_type(loc.typ, bits, encoding)
+        var_id = dbg.add_variable(p.dbg_scope, loc.name, line, type_id, arg=loc.id in param_modes)
+        ptr = f"{p.slot[loc.id]}_d" if p._mem(loc.typ) else p.slot[loc.id]
+        out.append(dbg.declare_line(ptr, var_id))
     return out
 
 

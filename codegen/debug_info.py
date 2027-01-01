@@ -18,6 +18,9 @@ class DebugInfoBuilder:
         self._nodes: list[tuple[int, str]] = []
         self._files: dict[str, int] = {}
         self._locs: dict[tuple[int, int, int], int] = {}
+        self._scope_file: dict[int, int] = {}
+        self._types: dict[tuple[str, int, int], int] = {}
+        self._expr_id: int | None = None
 
         # Reserve !0 for DICompileUnit and !1 for root DIFile
         self.cu_id = self._alloc_id()
@@ -65,7 +68,40 @@ class DebugInfoBuilder:
             f'scope: !{fid}, file: !{fid}, line: {ln}, type: !{self.subroutine_ty_id}, '
             f'scopeLine: {ln}, spFlags: DISPFlagDefinition, unit: !{self.cu_id})'
         )
-        return self._add_node(body)
+        sid = self._add_node(body)
+        self._scope_file[sid] = fid
+        return sid
+
+    def add_lexical_block(self, parent_id: int, line: int, column: int = 1) -> int:
+        """A lexical block scope under a subprogram/block (function body scope)."""
+        fid = self._scope_file.get(parent_id, self.root_file_id)
+        ln, col = max(1, int(line or 1)), max(1, int(column or 1))
+        nid = self._add_node(
+            f"distinct !DILexicalBlock(scope: !{parent_id}, file: !{fid}, line: {ln}, column: {col})")
+        self._scope_file[nid] = fid
+        return nid
+
+    def add_basic_type(self, name: str, bits: int, encoding: int) -> int:
+        """DIBasicType node: encoding 2=boolean, 4=float, 5=signed, 7=unsigned."""
+        key = (name, max(1, int(bits)), int(encoding))
+        if key not in self._types:
+            self._types[key] = self._add_node(
+                f'!DIBasicType(name: "{_esc(name)}", size: {key[1]}, encoding: {key[2]})')
+        return self._types[key]
+
+    def add_variable(self, scope_id: int, name: str, line: int, type_id: int, *, arg: bool = False) -> int:
+        fid = self._scope_file.get(scope_id, self.root_file_id)
+        ln = max(1, int(line or 1))
+        arg_field = ", arg: 1" if arg else ""
+        return self._add_node(
+            f'!DILocalVariable(name: "{_esc(name)}"{arg_field}, scope: !{scope_id}, '
+            f'file: !{fid}, line: {ln}, type: !{type_id})')
+
+    def declare_line(self, ptr_name: str, var_id: int) -> str:
+        if self._expr_id is None:
+            self._expr_id = self._add_node("!DIExpression()")
+        return (f"call void @llvm.dbg.declare(metadata ptr {ptr_name}, "
+                f"metadata !{var_id}, metadata !{self._expr_id})")
 
     def location(self, sp_id: int, span) -> int:
         line = max(1, int(getattr(span, "line", 1) or 1)) if span is not None else 1
