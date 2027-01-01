@@ -8,6 +8,7 @@ from pathlib import Path
 from core.tree import replace
 from sema.facts.effects import reached, what_runs
 from sema.names.prelude import of_library
+from sema.types.contracts import contract_hash
 from sema.types.holes import holes_of
 from sema.owners.ownership import whole_copies
 from tools.front import Front
@@ -76,7 +77,7 @@ def examine_with_state(file, project=None, include_dirs=(), copies=False, rememb
                 if any(fp is p and f.certain for fp, f in wrong.get(n, ())):
                     imported_broken.append({"file": checked.typed.functions[n].ast.span.file, "function": n, **told(n, kind, i, p)})
     result = {"ok": not broken and not holes, "broken": broken, "file": checked.path, "source_revision": revision, "holes": holes, "functions": [
-        {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": tf.contract_hash,
+        {"name": n, "pub": tf.is_pub, "signature": tf.signature_text, "contract_hash": contract_hash(checked.typed, tf),
          "require": list(tf.requires),
          "ensure": [told(n, "ensure", i, p) for i, p in enumerate(promises[n][0])],
          "calls": [told(n, "calls", i, p) for i, p in enumerate(promises[n][1])]} for n, tf in own],

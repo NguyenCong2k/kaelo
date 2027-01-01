@@ -10,6 +10,7 @@ from core.diagnostics import Diagnostic, ErrorCode
 from core.tree import AssignStmt, Binary, BreakStmt, Field, ForStmt, IfStmt, Index, Lit, RangeExpr, ReturnStmt, Var, WhileStmt, walk, replace
 from core.types import slice_elem
 from sema import check_program
+from sema.types.contracts import contract_hash
 from syntax.display import plain_name
 from tools import autotest
 from tools.front import Front
@@ -23,7 +24,8 @@ def contract(ns) -> int:
     checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
     own = {n: tf for n, tf in checked.own_functions() if not tf.ast.name == "main"}
     chosen = {n: checked.typed.functions[n] for n in [checked.function_named(ns.fn)]} if ns.fn is not None else own
-    found = hashlib.sha256("\n".join(f"{n}={tf.contract_hash}" for n, tf in sorted(chosen.items())).encode()).hexdigest()
+    hashes = {n: contract_hash(checked.typed, tf) for n, tf in chosen.items()}
+    found = hashlib.sha256("\n".join(f"{n}={hashes[n]}" for n in sorted(chosen)).encode()).hexdigest()
     wrong, reports = [], []
     if ns.expect and ns.expect.lower() != found:
         wrong.append(Diagnostic(ErrorCode.E218_CONTRACT_HASH_MISMATCH, f"the contracts are not what they were: {found}, not {ns.expect.lower()}",
@@ -33,7 +35,7 @@ def contract(ns) -> int:
         if tf.ast.ensures:
             reports.append(strength(checked, name, tf, ns.cases))
     if ns.json_mode:
-        print_json({"ok": not wrong, "file": checked.path, "contract_hash": found, "functions": {n: tf.contract_hash for n, tf in chosen.items()},
+        print_json({"ok": not wrong, "file": checked.path, "contract_hash": found, "functions": hashes,
                     "strength": reports, "diagnostics": [d.to_dict() for d in wrong]})
         return 1 if wrong else 0
     print(f"contracts: {found}")

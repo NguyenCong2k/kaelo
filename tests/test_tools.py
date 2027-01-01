@@ -718,6 +718,23 @@ fn main() {
         self.write("u.klo", saving.read_text().replace("uses fs", "uses fs, env"))
         self.assertIn("E218", kaelo("contract", saving, "--expect", known).stdout)
 
+    def test_a_contract_is_what_it_means(self):
+        """The number also changes with a function or a constant that a promise names, and with nothing else."""
+        text = ("const MOST = 10\nfn step() -> int { 1 }\nfn limit() -> int { 9 + step() }\nfn twice(g: fn() -> int) -> int { g() * 2 }\nfn other() -> int { 1 }\n"
+                "fn f(x: int) -> int\n  ensure result <= limit() and result <= MOST and result <= twice(limit)\n{ if x > 10 { 10 } else { x } }\n"
+                "fn main() { print(f(1), other()) }\n")
+        source = self.write("s.klo", text)
+        known = self.json("contract", source, "--fn", "f")["contract_hash"]
+        for old, new in (("MOST = 10", "MOST = 1000"), ("{ 9 + step() }", "{ 999 + step() }"), ("fn step() -> int { 1 }", "fn step() -> int { 991 }"), ("g() * 2", "g() * 3")):
+            self.write("s.klo", text.replace(old, new))
+            self.assertIn("E218", kaelo("contract", source, "--fn", "f", "--expect", known).stdout, new)
+        for old, new in (("fn other() -> int { 1 }", "fn other() -> int { 2 }"), ("const MOST", "# moved\nfn before(v: [int]) -> [int] { v.map(|x| x + 1) }\nconst MOST")):
+            self.write("s.klo", text.replace(old, new))
+            self.assertEqual(kaelo("contract", source, "--fn", "f", "--expect", known).returncode, 0, new)
+        self.write("s.klo", text)
+        first, again = (self.json("check", source)["functions"] for _ in range(2))  # the second time from memory
+        self.assertEqual([f["contract_hash"] for f in first], [f["contract_hash"] for f in again])
+
     def test_a_contract_tries_methods_and_loops(self):
         source = self.write("m.klo", '''struct Counter {
   n: int

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from functools import cached_property, lru_cache
+from functools import lru_cache
 from typing import Any, Callable, NamedTuple
 
 from core.config import BuildConfig
@@ -190,12 +190,6 @@ class TypedFunction(_Sealed):
             object.__setattr__(self, name, frozenset(getattr(self, name)))
         object.__setattr__(self, "_sealed", True)
         return self
-
-    @cached_property
-    def contract_hash(self) -> str:
-        """Changes when the name, the types or the promises do."""
-        from sema.types.contracts import compute_contract_hash
-        return compute_contract_hash(self.ast)
 
     def call_site(self, call, callee: str, require_id: int) -> CallSite:
         return CallSite(self.canonical_name or self.ast.name, call.node_id, call.span.line, callee, require_id)

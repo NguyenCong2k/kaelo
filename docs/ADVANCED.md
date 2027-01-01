@@ -248,7 +248,7 @@ test_before_release = true
 
 - `kaelo test --parity` runs the tests in the debug build and in the finished one.
 - `kaelo test --strict` counts everything that looks doubtful as a failure.
-- `kaelo contract file.klo` breaks each function on purpose, and looks whether its `ensure` notices. It prints a number; `--expect NUMBER` fails if somebody has quietly changed the contracts.
+- `kaelo contract file.klo` breaks each function on purpose, and looks whether its `ensure` notices. It prints a number; `--expect NUMBER` fails if somebody has quietly changed the contracts, or a function or constant that they use.
 - `kaelo check --copies` shows where a whole list or text is copied.
 
 ## An AI that asks the compiler

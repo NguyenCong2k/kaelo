@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from core.kept import compiler, digest, load, save
-from core.tree import Call, MethodCall, walk
+from core.tree import Call, MethodCall, Var, walk
 from sema.facts.effects import calls, reached, what_runs, _ended, _touches, _uses
 
 WORD, LINE = re.compile(r"[^\W\d]\w*"), re.compile("\n")
@@ -102,7 +102,7 @@ class Memory:
                 else:
                     heads.setdefault(fn.name, []).append(head)
                 for x in walk((*fn.requires, *fn.ensures)):
-                    if isinstance(x, (Call, MethodCall)):
+                    if isinstance(x, (Call, MethodCall, Var)):  # `ap(one, a)`: `one` is followed, too
                         asked.add(x.name.rpartition("::")[2])
                 self.texts[name] = text[start:end]
                 rest += _code(BEFORE.sub("", text[at:start]))

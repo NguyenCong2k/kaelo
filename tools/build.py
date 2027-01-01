@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.diagnostics import Diagnostic, ErrorCode
+from sema.types.contracts import contract_hash
 from sema.types.holes import holes_of
 from tools.bindgen import generate_bindings
 from tools.cert_note import sources, write
@@ -64,7 +65,7 @@ def build(ns) -> int:
         "ok": True, "file": front.path, "out": str(out), "emit": kind, "profile": profile, "target": target, "cpu": made["cpu"],
         "heap_stats": heap_stats, **made,
         "gpu": context.metadata.get("gpu_info"), "extensions": {"active": [e.name for e in checked.active], "hook_trace": context.hook_trace},
-        "functions": [{"name": n, "signature": f.signature_text, "contract_hash": f.contract_hash} for n, f in checked.own_functions()],
+        "functions": [{"name": n, "signature": f.signature_text, "contract_hash": contract_hash(checked.typed, f)} for n, f in checked.own_functions()],
         "diagnostics": [],
     }
     if ns.cert:
