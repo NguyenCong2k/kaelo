@@ -1094,6 +1094,29 @@ class Decisions(unittest.TestCase):
             self.assertTrue(certified_site(fn, site, facts), name)
         verify_program(program)
 
+    def test_contract_facts_share_one_mir_lowering_session(self):
+        from mir import lower as lower_mod
+        from tools.prove import Prover
+        count = 7
+        source = _source("fn f0() -> int { 1 }", *(f"fn f{i}() -> int {{ f{i - 1}() + 1 }}" for i in range(1, count)))
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        built = []
+        original = lower_mod._Builder.__init__
+
+        def counting(builder, *args, **kwargs):
+            built.append(args[1] if len(args) > 1 else kwargs.get("name"))
+            original(builder, *args, **kwargs)
+
+        lower_mod._Builder.__init__ = counting
+        try:
+            prover = Prover(typed)
+            for i in range(count):
+                self.assertIsNotNone(prover.mir_contract_facts(f"f{i}"), i)
+        finally:
+            lower_mod._Builder.__init__ = original
+        self.assertEqual(sorted(built), sorted(f"f{i}" for i in range(count)))
+
     def test_cert_note_contains_build_decisions(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-decisions-cert-") as tmp:
             folder = Path(tmp)

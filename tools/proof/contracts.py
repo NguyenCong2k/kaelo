@@ -21,6 +21,7 @@ class Prover:
         self._indirect_req_sigs = None
         self._mir_facts = {}
         self._mir_call_results = {}
+        self._mir_session = None
 
     def mir_call_matches(self, name: str, site) -> bool | None:
         """Whether MIR facts confirm the direct call site `site` of `name` names the same callee."""
@@ -44,13 +45,15 @@ class Prover:
             if tf is not None and not of_library(tf.ast.span):
                 try:
                     from mir.ir import MirError
-                    from mir.lower import lower_program
+                    from mir.lower import LoweringSession
                     from mir.facts import function_facts
                 except Exception:
                     MirError = ()
                 if MirError:
                     try:
-                        facts = function_facts(lower_program(self.typed, [name]).function(name))
+                        if self._mir_session is None:
+                            self._mir_session = LoweringSession(self.typed)
+                        facts = function_facts(self._mir_session.lower(name))
                     except (MirError, KeyError):
                         facts = None
             self._mir_facts[name] = facts
