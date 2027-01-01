@@ -483,3 +483,7 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
   - sinh IR Python: pilot **416.04 ms / 0.23 MB**, `ir_chars=37379`, **11 hàm `mir`**, 1 fallback (`main: entry point or synthetic function`), `analysis_builds=3`, cache `functions=3/certificates=3/builds=12`; AST **342.04 ms / 0.16 MB**, `ir_chars=30801`, 0 analysis build;
   - native clang: debug pilot **706.14 ms** vs AST 612.85 ms; release pilot **489.03 ms** vs AST 485.33 ms; chạy exe median 5 lần: debug 15.15 vs 16.88 ms, release 14.74 vs 15.79 ms; kết quả native cả bốn lượt khớp `[74, "", ""]`.
 - **Trung thực**: pilot vẫn chậm hơn AST khoảng 74 ms Python (~21.6%) trên chương trình nhỏ dù đã phủ 11/12 hàm (chỉ `main` còn fallback có lý do); phần lớn chênh lệch đến từ lowering + verify + emitter chứ không phải thời gian chạy native. Số là đo một lần trên một máy; chưa có RSS đa máy hay benchmark compile-time diện rộng.
+
+### Xác nhận full gate sau Giai đoạn 9
+
+- `python -B tests/run_tests.py -j 4` (Python 3.13, Clang/LLD 23.1.7, GPU Intel Arc qua OpenCL): **1531 cases in 456 jobs, 0 jobs failed, 691s**.
