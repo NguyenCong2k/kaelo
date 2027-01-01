@@ -12,16 +12,12 @@ class _ArgumentMixin:
         return info.type if info else None
 
     # ---- arguments ----
-    def _arranged(self, args, params, node, entry):
-        """Arguments in parameter order, with names resolved and missing ones filled in; `params` are the last ones of the function `entry`."""
-        if len(args) == len(params) and not any(isinstance(a, NamedArg) for a in args):
-            return args
-        names = [p.name.removesuffix("__given") for p in params]
+    def _place_arguments(self, args, names, hidden):
+        """Slots by parameter name, from positional and named arguments; None if there are more positional arguments than names."""
         slots = dict.fromkeys(names)
         plain = [a for a in args if not isinstance(a, NamedArg)]
-        hidden = [p.name for p in params if p.name.startswith("__")]
         if len(plain) > len(names):
-            return args
+            return None
         for name, a in zip((n for n in names if n not in hidden or len(plain) == len(names)), plain):
             slots[name] = a
         for a in args[len(plain):] if all(isinstance(a, NamedArg) for a in args[len(plain):]) else ():
@@ -34,6 +30,17 @@ class _ArgumentMixin:
         for a in args:
             if isinstance(a, NamedArg) and slots.get(a.name) is not a.expr:
                 self.error(ErrorCode.E210_BAD_CALL, "arguments with a name come after the others", a)
+        return slots
+
+    def _arranged(self, args, params, node, entry):
+        """Arguments in parameter order, with names resolved and missing ones filled in; `params` are the last ones of the function `entry`."""
+        if len(args) == len(params) and not any(isinstance(a, NamedArg) for a in args):
+            return args
+        names = [p.name.removesuffix("__given") for p in params]
+        hidden = [p.name for p in params if p.name.startswith("__")]
+        slots = self._place_arguments(args, names, hidden)
+        if slots is None:
+            return args
         for n, p, typ in zip(names, params, entry["param_types"][-len(params):]):
             if slots[n] is None and p.default is not None:
                 slots[n] = self._default(p.default, typ, entry["module_id"], f"{entry['ast'].name}__{n}", node)
@@ -44,18 +51,19 @@ class _ArgumentMixin:
             return args
         return tuple(slots.values())
 
-    def _ordered_call(self, e, ordered, *, receiver=None, receiver_place=False):
+    def _ordered_call(self, e, ordered, *, receiver=None, receiver_place=False, expected=None):
         """Named arguments evaluate once in source order, then pass in parameter order."""
         if not any(isinstance(a, NamedArg) for a in e.args):
             return None
         raws = [a.expr if isinstance(a, NamedArg) else a for a in e.args]
+        types = {id(arg): typ for arg, typ in zip(ordered, expected or ())}
         lets: list = []
         repl: dict[int, object] = {}
         new_receiver = receiver
         if receiver is not None:
             if receiver_place:
                 new_receiver = self._fixed(receiver, lets, raws)
-            elif not isinstance(receiver, (Var, Lit)):
+            elif not isinstance(receiver, Lit) and (not isinstance(receiver, Var) or self._changed_by(raws, receiver)):
                 name, let = self._bind(receiver, "self", receiver)
                 lets.append(let)
                 new_receiver = self._var(receiver, name)
@@ -68,7 +76,7 @@ class _ArgumentMixin:
             elif isinstance(raw, Lit) or isinstance(raw, Var) and not self._changed_by(later, raw):
                 continue
             else:
-                name, let = self._bind(raw, "arg", raw)
+                name, let = self._bind(raw, "arg", raw, typ=types.get(id(raw)))
                 lets.append(let)
                 repl[id(raw)] = self._var(raw, name)
         new_args = tuple(repl.get(id(arg), arg) for arg in ordered)

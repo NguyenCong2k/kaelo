@@ -44,6 +44,43 @@ class AuditSyntax(unittest.TestCase):
         self.assertEqual(("ok", 21), ast)
         self.assertEqual(21, mir_value)
 
+    def test_named_argument_keeps_receiver_evaluation_order(self):
+        source = (
+            "struct P { x: int\n"
+            "  fn read(a: int) -> int { self.x * 10 + a }\n"
+            "}\n"
+            "fn bump(mut p: P) -> int { p.x += 1\n p.x }\n"
+            "fn f() -> int {\n"
+            "  var p = P { x: 2 }\n"
+            "  let plain = p.read(bump(mut p))\n"
+            "  var q = P { x: 2 }\n"
+            "  plain * 1000 + q.read(a: bump(mut q))\n"
+            "}\n"
+        )
+        errors, ast, mir_value = _run(source)
+        self.assertEqual([], [d.message for d in errors])
+        self.assertEqual(("ok", 23 * 1000 + 23), ast)
+        self.assertEqual(23 * 1000 + 23, mir_value)
+
+    def test_named_arguments_keep_parameter_types_and_generic_mut(self):
+        cases = {
+            "typed_literals": (
+                "fn take(x: i32, a: [int; 2]) -> int { x as int + a[0] * 10 + a[1] * 100 }\n"
+                "fn f() -> int { take(x: 1 + 1, a: [2, 3]) }\n",
+                322,
+            ),
+            "generic_named_mut": (
+                "fn inc[T](mut x: int, v: T) -> int { x += 1\n x }\n"
+                "fn f() -> int { var y = 1\n inc(v: 3, x: mut y) + y }\n",
+                4,
+            ),
+        }
+        for name, (source, expected) in cases.items():
+            errors, ast, mir_value = _run(source)
+            self.assertEqual([], [d.message for d in errors], name)
+            self.assertEqual(("ok", expected), ast, name)
+            self.assertEqual(expected, mir_value, name)
+
     def test_main_wrapper_has_unique_node_ids(self):
         from core.tree import walk
         from syntax.parser import parse_source

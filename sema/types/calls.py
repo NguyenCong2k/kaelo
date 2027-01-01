@@ -514,7 +514,8 @@ class _CallsMixin:
                 return self._on_named_receiver(e, scopes, in_old)
             args = self._arranged(e.args, entry["ast"].params[1:], e, entry)
             if args is not e.args:
-                ordered = self._ordered_call(e, args, receiver=e.obj, receiver_place=mode == "inout")
+                ordered = self._ordered_call(e, args, receiver=e.obj, receiver_place=mode == "inout",
+                                             expected=entry["param_types"][1:])
                 if ordered is not None:
                     lets, new_args, new_obj = ordered
                     call = self._new(e, MethodCall, obj=new_obj, name=e.name, args=new_args,
@@ -731,7 +732,7 @@ class _CallsMixin:
         args = self._arranged(e.args, entry["ast"].params, e, entry)
         if args is not e.args:
             name = f"{self.ns.tag(entry['module_id'])}::{entry['ast'].name}" if generic and "::" not in e.name else e.name
-            ordered = self._ordered_call(e, args)
+            ordered = self._ordered_call(e, args, expected=entry["param_types"])
             if ordered is not None:
                 lets, new_args, _receiver = ordered
                 call = self._new(e, Call, name=name, args=new_args)

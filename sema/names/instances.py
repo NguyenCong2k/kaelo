@@ -89,24 +89,11 @@ class _InstancesMixin:
         names = [p.name.removesuffix("__given") for p in params]
         hidden = [p.name for p in params if p.name.startswith("__")]
         plain = [a for a in e.args if not isinstance(a, NamedArg)]
-        slots = dict.fromkeys(names)
         short = e.name.rpartition("::")[2]
         if len(plain) > len(names):
             self.error(ErrorCode.E210_BAD_CALL,
                        f"{short} expects {len(params)} argument{'s' * (len(params) != 1)} ({', '.join(names)}), got {len(e.args)}", e)
-        for name, a in zip((n for n in names if n not in hidden or len(plain) == len(names)), plain):
-            slots[name] = a
-        named_tail = e.args[len(plain):] if all(isinstance(a, NamedArg) for a in e.args[len(plain):]) else ()
-        for a in named_tail:
-            if a.name not in slots:
-                self.error(ErrorCode.E210_BAD_CALL, f"there is no parameter '{a.name}'", a,
-                           suggested_fix=f"the parameters are {', '.join(n for n in names if n not in hidden)}")
-            if slots[a.name] is not None:
-                self.error(ErrorCode.E210_BAD_CALL, f"'{a.name}' is given twice", a)
-            slots[a.name] = a.expr
-        for a in e.args:
-            if isinstance(a, NamedArg) and slots.get(a.name) is not a.expr:
-                self.error(ErrorCode.E210_BAD_CALL, "arguments with a name come after the others", a)
+        slots = self._place_arguments(e.args, names, hidden)
         missing = [p for p in params if slots[p.name.removesuffix("__given")] is None and p.default is None]
         if missing:
             if any(isinstance(a, NamedArg) for a in e.args):
@@ -118,10 +105,13 @@ class _InstancesMixin:
         ordered, plain_i = [], 0
         positional = [by_name[n] for n in names if n not in hidden or len(plain) == len(names)]
         for a in e.args:
+            expr = a.expr if isinstance(a, NamedArg) else a
+            if isinstance(expr, InOutArg):
+                expr = expr.expr
             if isinstance(a, NamedArg):
-                ordered.append((by_name[a.name], a.expr))
+                ordered.append((by_name[a.name], expr))
             else:
-                ordered.append((positional[plain_i], a.expr if isinstance(a, InOutArg) else a))
+                ordered.append((positional[plain_i], expr))
                 plain_i += 1
         supplied = {p.name for p, _a in ordered}
         for p in params:
