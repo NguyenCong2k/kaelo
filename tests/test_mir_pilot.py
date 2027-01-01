@@ -230,7 +230,14 @@ class MirPilot(unittest.TestCase):
             _t, _text, _r, pilot_report = _generate(source, pilot=True, profile=profile)
             ast_checks = [c for c in ast_report["checks"] if c["function"] in ("read_at", "sum_slice")]
             pilot_checks = [c for c in pilot_report["checks"] if c["function"] in ("read_at", "sum_slice")]
-            self.assertEqual(ast_checks, pilot_checks, profile)
+            keys = ("id", "kind", "function", "line", "text", "sema_proof", "outcome", "reason", "proof")
+            self.assertEqual([{k: c[k] for k in keys} for c in ast_checks],
+                             [{k: c[k] for k in keys} for c in pilot_checks], profile)
+            # AST codegen is the legacy path (MIR certificate not applicable); the pilot reports
+            # the independent certificate separately from the sema claim.
+            self.assertTrue(all(c["mir_certificate"] == "not_applicable" for c in ast_checks), profile)
+            self.assertEqual({"certified", "not_certified"},
+                             {c["mir_certificate"] for c in pilot_checks}, profile)
 
     def test_cli_json_reports_mir_pilot_paths_and_switch(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-pilot-json-") as tmp:

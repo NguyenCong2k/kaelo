@@ -1,6 +1,7 @@
 """Stage 3: check decisions are recorded from the actual build and compared conservatively."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -303,7 +304,103 @@ class Decisions(unittest.TestCase):
         pilot.evidence = {site: dict(full_fake)}
         pilot._certified = {}
         pilot.em = SimpleNamespace(profile="release")
-        self.assertEqual((True, "kept_unproven"), pilot._bounds(site))
+        self.assertEqual((True, "kept_unproven", "not_certified"), pilot._bounds(site))
+
+    def test_debug_to_debug_losing_proof_is_not_reported_unchanged(self):
+        from core.decisions import compare_reports
+        loop = _source(
+            "fn f(v: Slice[int]) -> int {",
+            "  var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s",
+            "}",
+            "fn main() -> int { f([1, 2, 3]) }",
+        )
+        changed_bound = _source(
+            "fn f(v: Slice[int], n: usize) -> int {",
+            "  var s = 0",
+            "  for i in 0..n { s += v[i] }",
+            "  s",
+            "}",
+            "fn main() -> int { f([1, 2, 3], 3) }",
+        )
+        _t, _text, _r, before = _generate(loop, profile="debug")
+        _t, _text, _r, after = _generate(changed_bound, profile="debug")
+        a, b = self._checks(before, "bounds")[0], self._checks(after, "bounds")[0]
+        self.assertEqual(("kept", "debug_profile"), (a["outcome"], a["reason"]))
+        self.assertEqual(("kept", "debug_profile"), (b["outcome"], b["reason"]))
+        self.assertEqual(("proven", "certified", "proven"),
+                         (a["sema_proof"], a["mir_certificate"], a["proof"]))
+        self.assertEqual(("unproven", "not_certified", "unproven"),
+                         (b["sema_proof"], b["mir_certificate"], b["proof"]))
+        compared = compare_reports(before, after)
+        self.assertEqual(0, compared["unchanged"])
+        self.assertEqual(["proof_lost"], [c["classification"] for c in compared["changes"]])
+        self.assertEqual(("proven", "unproven"),
+                         (compared["changes"][0]["before"]["proof"],
+                          compared["changes"][0]["after"]["proof"]))
+
+    def test_report_separates_sema_proof_mir_certificate_and_decision(self):
+        # Transitive a.len == b.len and b.len == c.len: sema records the chain, the independent
+        # MIR checker does not certify it, so the pilot keeps the runtime bounds check and the
+        # report must say so instead of claiming a plain proven check.
+        source = _source(
+            "fn f(a: Slice[int], b: Slice[int], c: Slice[int]) -> int {",
+            "  var s = 0",
+            "  if a.len == b.len {",
+            "    if b.len == c.len {",
+            "      for i in 0..a.len { s += c[i] }",
+            "    }",
+            "  }",
+            "  s",
+            "}",
+            "fn main() -> int { f([1, 2], [3, 4], [5, 6]) }",
+        )
+        _typed, text, result, report = _generate(source, profile="release")
+        self.assertEqual("mir", result.pilot["f"])
+        entry = self._checks(report, "bounds")[0]
+        self.assertEqual("proven", entry["sema_proof"])
+        self.assertEqual("not_certified", entry["mir_certificate"])
+        self.assertEqual("sema_only", entry["proof"])
+        self.assertEqual(("kept", "kept_unproven"), (entry["outcome"], entry["reason"]))
+        self.assertIn("mir:certificate=not_certified", entry["dependencies"])
+        self.assertIn("icmp uge i64", text)  # the runtime check is really present
+        _t, _text, _res, debug_report = _generate(source, profile="debug")
+        debug_entry = self._checks(debug_report, "bounds")[0]
+        self.assertEqual(("proven", "not_certified", "sema_only"),
+                         (debug_entry["sema_proof"], debug_entry["mir_certificate"],
+                          debug_entry["proof"]))
+        self.assertEqual(("kept", "debug_profile"),
+                         (debug_entry["outcome"], debug_entry["reason"]))
+
+    def test_cfg_analysis_and_certificates_are_shared_for_unchanged_mir(self):
+        from mir import MirProgram, lower_program, verify_program
+        from mir import bounds_proof
+        source = _source(
+            "fn f(v: Slice[int]) -> int {",
+            "  var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s",
+            "}",
+        )
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        bounds_proof.clear_analysis_cache()
+        before_builds = bounds_proof.analysis_cache_info()["builds"]
+        program = lower_program(typed, ["f"])  # lowering filter + verifier share one analysis
+        after_lower = bounds_proof.analysis_cache_info()["builds"]
+        self.assertEqual(1, after_lower - before_builds)
+        fn = program.function("f")
+        site = fn.check_evidence[0][0]
+        facts = dict(fn.check_evidence[0][1])
+        for _ in range(5):
+            self.assertTrue(bounds_proof.certified_site(fn, site, facts))
+        verify_program(MirProgram(program.functions, program.structs, program.enums, program.owning))
+        self.assertEqual(after_lower, bounds_proof.analysis_cache_info()["builds"])
+        # Changing the CFG produces a new analysis; changing only evidence metadata reuses it.
+        different = dataclasses.replace(fn, check_evidence=((site, tuple(sorted(facts.items()))),))
+        self.assertTrue(bounds_proof.certified_site(different, site, facts))
+        self.assertEqual(after_lower, bounds_proof.analysis_cache_info()["builds"])
 
     def test_cli_build_records_decisions_and_decisions_command_compares(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-decisions-") as tmp:

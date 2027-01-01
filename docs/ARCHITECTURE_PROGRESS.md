@@ -210,3 +210,27 @@ Trạng thái: **đã hoàn tất trong phạm vi nhóm hàm thí điểm; phầ
 - `python -B -m unittest tests.test_mir tests.test_architecture tests.test_obligations` → `Ran 43 tests in 27.663s ... OK` (kiểm tra checker không từ chối chương trình MIR hợp lệ).
 - `python -B -m unittest tests.test_mir_parity` → `Ran 3 tests in 25.073s ... OK`.
 - `python -B tests/run_tests.py -k mir -j 2` → `32 cases in 32 jobs, 0 jobs failed, 81s`.
+
+## Bổ sung kiểm toán sau `a293077`: báo cáo và dùng chung phân tích CFG
+
+### 1. Debug → Debug mất chứng minh không còn bị báo `unchanged`
+
+- `core/decisions.py::compare_reports` tính `_proof_state` và `_proof_signature` (gồm proof state, `sema_proof`, `mir_certificate`, facts `sema_*`) **trước khi** kết luận không thay đổi; chỉ tính `unchanged` khi cả quyết định `(outcome, reason)` lẫn chữ ký bằng chứng giữ nguyên.
+- Ví dụ `for i in 0..v.len` → `for i in 0..n` ở cả hai bản Debug: hai bản đều `kept/debug_profile`, nhưng báo cáo trước `sema_proof=proven, mir_certificate=certified, proof=proven` và sau `unproven, not_certified, unproven`; kết quả so sánh là `1 changed`, `proof_lost`, `unchanged=0` (không còn bỏ sót).
+
+### 2. Tách sema proof / MIR certificate / quyết định sinh mã
+
+- Mỗi mục trong `check_decisions` có ba trường riêng: `sema_proof`, `mir_certificate`, `proof` (hiệu lực thực tế), bên cạnh `outcome`/`reason` của codegen.
+- Với `a.len == b.len` và `b.len == c.len`: sema ghi `sema_proof=proven`, MIR checker không chứng nhận được chuỗi bắc cầu nên `filter_proven_evidence` hạ xuống unproven; pilot giữ kiểm tra runtime và báo `mir_certificate=not_certified`, `proof=sema_only`, `outcome=kept`, `reason=kept_unproven` (debug: `kept/debug_profile`); IR release thực sự có `icmp uge i64` giữ kiểm tra. Không còn báo `proven` cho trường hợp này.
+- AST codegen dự phòng báo `mir_certificate=not_applicable` (MIR certificate không tham gia đường AST); test `test_pilot_decision_report_matches_ast_for_covered_checks` chỉ so các trường quyết định/sema/proof trùng nhau, còn chứng nhận MIR phải khác nhau (`not_applicable` so với `certified`/`not_certified`).
+- So sánh có thêm phân loại `mir_certification_lost`, `mir_certification_gained`, `sema_proof_gained_not_certified`; đổi debug↔release vẫn `configuration_changed`; mất proof thật vẫn `proof_lost`.
+
+### 3. Dùng chung phân tích CFG và đo chi phí
+
+- `mir/bounds_proof.py` tách `_Analysis` (locals/defs/reachable/dominators/preds, cache origin/const/closure/length locals) khỏi `_Proof`; cache LRU theo khóa `(id(locals), id(blocks), entry, params)` giữ tham chiếu mạnh để không tái dùng id, nên thay đổi CFG tạo phân tích mới còn đổi metadata bằng chứng (cùng blocks/locals) dùng lại phân tích cũ.
+- Cache kết quả chứng nhận theo `(site, facts)`; `filter_proven_evidence`, `validate_evidence` và pilot `certified_site` dùng chung cache này. Test `test_cfg_analysis_and_certificates_are_shared_for_unchanged_mir`: hàm có bằng chứng trải qua lowering → verifier → gọi `certified_site` lặp lại → `validate_evidence` lại → `verify_program` chỉ tạo đúng **1** phân tích; đổi metadata bằng chứng không tạo thêm; đổi CFG tạo phân tích mới.
+- Đo trên hàm 12 điểm kiểm tra (`v[i]` lặp 12 lần trong vòng lặp): một lần dựng phân tích cho cả 12 site; `validate_evidence(12 site)` lạnh 0.916 ms/lần, ấm 0.105 ms/lần (~8.7×); `certified_site` ổn định ~0.008 ms/lần khi ấm (một lần đo trên máy hiện tại, chỉ để so sánh tương đối).
+- Kiểm chứng sau sửa:
+  - `python -B -m unittest tests.test_decisions tests.test_mir_pilot` → `Ran 16 tests in 32.554s ... OK` (gồm test mới cho Debug→Debug mất proof, tách sema/MIR/decision, cache analysis).
+  - `python -B -m unittest tests.test_decisions tests.test_architecture tests.test_obligations` → `Ran 35 tests in 33.705s ... OK`.
+  - `python -B tests/run_tests.py -k mir -j 2` → `34 cases in 34 jobs, 0 jobs failed, 82s` (gồm test_mir, test_mir_parity, test_mir_pilot).

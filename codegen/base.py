@@ -533,11 +533,20 @@ class BaseMixin:
             ]
             if plan_reason:
                 dependencies.append(f"plan:{plan_reason}")
+            if plan_reason in ("proven_at_all_callers", "no_unproven_callers"):
+                sema_proof = "proven"
+            elif plan_reason in ("unproven_call_site", "address_taken_indirect_call",
+                                 "entry_point_main", "library_export_public", "export_c_entry"):
+                sema_proof = "unproven"
+            else:
+                sema_proof = "not_evaluated"
             log.record(identity, "require", self.canonical, clause.span.line, text,
-                       outcome, reason, evidence=evidence, dependencies=tuple(dependencies))
+                       outcome, reason, evidence=evidence, dependencies=tuple(dependencies),
+                       sema_proof=sema_proof, mir_certificate="not_applicable", proof=sema_proof)
 
     def record_bounds_decision(self, e, outcome: str, reason: str, *, extra: dict | None = None,
-                               deps: tuple[str, ...] = ()) -> None:
+                               deps: tuple[str, ...] = (), sema_proof: str | None = None,
+                               mir_certificate: str | None = None, proof: str | None = None) -> None:
         """Record what this build does with one Index bounds check at the site that lowered it."""
         log = getattr(self.result, "decision_log", None)
         if log is None:
@@ -557,11 +566,25 @@ class BaseMixin:
             evidence[f"sema_{key}"] = facts[key]
         if extra:
             evidence.update(extra)
+        if sema_proof is None:
+            sema_proof = "proven" if facts else "unproven"
+        if mir_certificate is None:
+            mir_certificate = "not_applicable"
+        if proof is None:
+            if mir_certificate == "certified":
+                proof = "proven"
+            elif mir_certificate == "not_certified":
+                proof = "sema_only" if sema_proof == "proven" else "unproven"
+            else:
+                proof = "proven" if sema_proof == "proven" else "unproven"
         dependencies = ["rule:bounds-pilot-v1", f"config:profile={self.profile}",
                         f"config:checked={self.checked}", *deps]
+        if mir_certificate != "not_applicable":
+            dependencies.append(f"mir:certificate={mir_certificate}")
         dependencies += [f"sema:{key}={facts[key]}" for key in sorted(facts)]
         log.record(identity, "bounds", self.canonical, e.span.line, text,
-                   outcome, reason, evidence=evidence, dependencies=tuple(dependencies))
+                   outcome, reason, evidence=evidence, dependencies=tuple(dependencies),
+                   sema_proof=sema_proof, mir_certificate=mir_certificate, proof=proof)
 
     def _emit_requires(self):
         for i in self.contract_plan.checked_requires(self.typed, self.tf, self.config):

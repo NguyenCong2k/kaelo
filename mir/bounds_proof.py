@@ -8,8 +8,15 @@ proved equal by a dominating equality branch on stable sequences), the index
 expression bounded by that counter (itself or a copy / `>>` / `&` / `/k` on it),
 and no length-changing operation on the sequence in between.  If any step cannot
 be checked, the claim is rejected (verifier) or downgraded to unproven (lowering).
+
+CFG facts (local map, definitions, reachability, dominators, predecessor sets) are
+built once per unchanged `(locals, blocks, entry, params)` shape and shared between
+lowering, the verifier and the LLVM pilot; per-site certificate results are cached
+with the same key, so repeated checks on unchanged MIR do no extra CFG work.
 """
 from __future__ import annotations
+
+from collections import OrderedDict
 
 from core.types import slice_elem, vec_elem
 from mir.ir import (
@@ -22,6 +29,8 @@ PROVEN_FACTS = frozenset({
 })
 UNPROVEN_FACTS = frozenset({"status", "rule", "reason"})
 _SAFE_VEC_KINDS = frozenset({"lib_len", "__getitem", "__setitem", "__iter_item"})
+_ANALYSIS_LIMIT = 64
+_ANALYSIS_BUILDS = 0
 
 
 def _writes(instr) -> set[int]:
@@ -31,8 +40,6 @@ def _writes(instr) -> set[int]:
         out.add(dest)
     if isinstance(instr, Call):
         out.update(lid for _i, lid in instr.inout)
-    if isinstance(instr, Invoke):
-        pass
     return out
 
 
@@ -43,40 +50,6 @@ def _successors(block) -> tuple[str, ...]:
     if isinstance(term, Branch):
         return (term.then_target, term.else_target)
     return ()
-
-
-def _reachable(fn, start: str, skip: str | None = None) -> set[str]:
-    blocks = fn.block_map()
-    seen: set[str] = set()
-    todo = [start]
-    while todo:
-        label = todo.pop()
-        if label in seen or label == skip:
-            continue
-        seen.add(label)
-        todo.extend(_successors(blocks[label]))
-    return seen
-
-
-def _dominators(fn, reachable: set[str]) -> dict[str, set[str]]:
-    blocks = fn.block_map()
-    preds: dict[str, set[str]] = {label: set() for label in blocks}
-    for label in reachable:
-        for target in _successors(blocks[label]):
-            if target in preds:
-                preds[target].add(label)
-    dom = {label: (set(reachable) if label != fn.entry else {fn.entry}) for label in reachable}
-    changed = True
-    while changed:
-        changed = False
-        for label in reachable - {fn.entry}:
-            incoming = [dom[p] for p in preds[label] if p in reachable]
-            new = set.intersection(*incoming) if incoming else set()
-            new.add(label)
-            if new != dom[label]:
-                dom[label] = new
-                changed = True
-    return dom
 
 
 def _array_elem(typ: str | None) -> bool:
@@ -118,35 +91,164 @@ def _shape_error(facts: dict[str, object]) -> str | None:
     return None
 
 
-class _Proof:
-    def __init__(self, fn, ops, facts):
+class _Analysis:
+    """CFG facts for one unchanged function shape; cached and shared."""
+
+    def __init__(self, fn):
+        global _ANALYSIS_BUILDS
+        _ANALYSIS_BUILDS += 1
+        self._keep = (fn.locals, fn.blocks, fn.params, fn.entry)
         self.fn = fn
-        self.ops = ops
-        self.facts = facts
         self.locals = fn.local_map()
         self.blocks = fn.block_map()
         self.order = [b.label for b in fn.blocks]
-        self.block_at = {label: i for i, label in enumerate(self.order)}
-        self.instr_at: dict[tuple[str, int], object] = {}
         self.defs: dict[int, list[tuple[str, int, object]]] = {}
         for block in fn.blocks:
             for pos, instr in enumerate(block.instructions):
-                self.instr_at[(block.label, pos)] = instr
                 for lid in _writes(instr):
                     self.defs.setdefault(lid, []).append((block.label, pos, instr))
-        self.reachable = _reachable(fn, fn.entry)
-        self.dom = _dominators(fn, self.reachable)
+        self.reachable: set[str] = set()
+        todo = [fn.entry]
+        while todo:
+            label = todo.pop()
+            if label in self.reachable or label not in self.blocks:
+                continue
+            self.reachable.add(label)
+            todo.extend(_successors(self.blocks[label]))
+        self.preds: dict[str, set[str]] = {label: set() for label in self.blocks}
+        for label in self.reachable:
+            for target in _successors(self.blocks[label]):
+                if target in self.preds:
+                    self.preds[target].add(label)
+        self.dom: dict[str, set[str]] = {
+            label: (set(self.reachable) if label != fn.entry else {fn.entry}) for label in self.reachable
+        }
+        changed = True
+        while changed:
+            changed = False
+            for label in self.reachable - {fn.entry}:
+                incoming = [self.dom[p] for p in self.preds[label] if p in self.reachable]
+                new = set.intersection(*incoming) if incoming else set()
+                new.add(label)
+                if new != self.dom[label]:
+                    self.dom[label] = new
+                    changed = True
+        self._origin_cache: dict[int, int | None] = {}
+        self._const_cache: dict[int, int | None] = {}
+        self._closure_cache: dict[int, set[int]] = {}
+        self._length_locals_cache: dict[int, set[int]] = {}
+        self._certified: dict[tuple, str | None] = {}
 
     def dominates(self, outer: str, inner: str) -> bool:
         return inner in self.reachable and outer in self.dom.get(inner, set())
 
-    def _preds(self) -> dict[str, set[str]]:
-        preds: dict[str, set[str]] = {label: set() for label in self.blocks}
-        for label in self.reachable:
-            for target in _successors(self.blocks[label]):
-                if target in preds:
-                    preds[target].add(label)
-        return preds
+    def reachable_without(self, start: str, skip: str) -> set[str]:
+        seen: set[str] = set()
+        todo = [start]
+        while todo:
+            label = todo.pop()
+            if label in seen or label == skip or label not in self.blocks:
+                continue
+            seen.add(label)
+            todo.extend(_successors(self.blocks[label]))
+        return seen
+
+    def single_def(self, lid: int):
+        defs = self.defs.get(lid, [])
+        return defs[0] if len(defs) == 1 else None
+
+    def origin(self, lid: int, depth: int = 0) -> int | None:
+        if lid in self._origin_cache:
+            return self._origin_cache[lid]
+        if depth > 32:
+            return None
+        defs = self.defs.get(lid, [])
+        if len(defs) == 0:
+            result = lid
+        elif len(defs) == 1 and isinstance(defs[0][2], (Copy, Alias)):
+            result = self.origin(defs[0][2].source, depth + 1)
+        else:
+            result = None
+        self._origin_cache[lid] = result
+        return result
+
+    def const_int(self, lid: int, depth: int = 0) -> int | None:
+        if lid in self._const_cache:
+            return self._const_cache[lid]
+        if depth > 8:
+            return None
+        one = self.single_def(lid)
+        if one is None:
+            return None
+        instr = one[2]
+        if isinstance(instr, Const) and type(instr.value) is int:
+            result = instr.value
+        elif isinstance(instr, (Copy, Alias)):
+            result = self.const_int(instr.source, depth + 1)
+        else:
+            result = None
+        self._const_cache[lid] = result
+        return result
+
+    def closure(self, root: int) -> set[int]:
+        if root not in self._closure_cache:
+            self._closure_cache[root] = {lid for lid in self.locals if self.origin(lid) == root}
+        return self._closure_cache[root]
+
+    def length_locals(self, root: int) -> set[int]:
+        if root not in self._length_locals_cache:
+            out = set()
+            for block in self.fn.blocks:
+                for instr in block.instructions:
+                    if isinstance(instr, Builtin) and instr.kind == "lib_len" and instr.has_receiver \
+                            and len(instr.args) == 1 and instr.result_typ == "usize" \
+                            and instr.dest is not None and self.origin(instr.args[0]) == root:
+                        out.add(instr.dest)
+            self._length_locals_cache[root] = out
+        return self._length_locals_cache[root]
+
+
+_ANALYSIS_CACHE: "OrderedDict[tuple, _Analysis]" = OrderedDict()
+
+
+def _analysis_for(fn) -> _Analysis:
+    key = (id(fn.locals), id(fn.blocks), fn.entry, fn.params)
+    found = _ANALYSIS_CACHE.get(key)
+    if found is not None:
+        _ANALYSIS_CACHE.move_to_end(key)
+        return found
+    analysis = _Analysis(fn)
+    _ANALYSIS_CACHE[key] = analysis
+    while len(_ANALYSIS_CACHE) > _ANALYSIS_LIMIT:
+        _ANALYSIS_CACHE.popitem(last=False)
+    return analysis
+
+
+def analysis_cache_info() -> dict:
+    """Small diagnostic hook for tests/benchmarks: cached entries and certificate results."""
+    return {"functions": len(_ANALYSIS_CACHE),
+            "certificates": sum(len(a._certified) for a in _ANALYSIS_CACHE.values()),
+            "builds": _ANALYSIS_BUILDS}
+
+
+def clear_analysis_cache() -> None:
+    _ANALYSIS_CACHE.clear()
+
+
+class _Proof:
+    def __init__(self, fn, ops, facts, analysis: _Analysis | None = None):
+        self.fn = fn
+        self.ops = ops
+        self.facts = facts
+        self.an = analysis or _analysis_for(fn)
+        self.locals = self.an.locals
+        self.blocks = self.an.blocks
+        self.order = self.an.order
+        self.defs = self.an.defs
+        self.reachable = self.an.reachable
+
+    def dominates(self, outer: str, inner: str) -> bool:
+        return self.an.dominates(outer, inner)
 
     def _single_def(self, lid: int, *, where: str):
         defs = self.defs.get(lid, [])
@@ -155,34 +257,13 @@ class _Proof:
         return defs[0], None
 
     def _const_int(self, lid: int, depth: int = 0) -> int | None:
-        if depth > 8:
-            return None
-        one, err = self._single_def(lid, where="constant")
-        if err:
-            return None
-        instr = one[2]
-        if isinstance(instr, Const) and type(instr.value) is int:
-            return instr.value
-        if isinstance(instr, (Copy, Alias)):
-            return self._const_int(instr.source, depth + 1)
-        return None
+        return self.an.const_int(lid, depth)
 
     def _origin(self, lid: int, depth: int = 0) -> int | None:
-        if depth > 32:
-            return None
-        defs = self.defs.get(lid, [])
-        if len(defs) == 0:
-            return lid
-        if len(defs) != 1:
-            return None
-        instr = defs[0][2]
-        if isinstance(instr, (Copy, Alias)):
-            origin = self._origin(instr.source, depth + 1)
-            return origin
-        return lid
+        return self.an.origin(lid, depth)
 
     def _closure(self, root: int) -> set[int]:
-        return {lid for lid in self.locals if self._origin(lid) == root}
+        return self.an.closure(root)
 
     def _stable_sequence(self, root: int, facts_errors: list[str]) -> bool:
         typ = self.locals[root].typ
@@ -190,7 +271,6 @@ class _Proof:
             facts_errors.append(f"sequence root {root} has non-sequence type {typ}")
             return False
         closure = self._closure(root)
-        # Every local in the alias/copy closure must have at most its one definition.
         root_defs = self.defs.get(root, [])
         if root in self.fn.params and root_defs:
             facts_errors.append(f"sequence parameter {root} is reassigned")
@@ -209,9 +289,7 @@ class _Proof:
             if not isinstance(instr, (Copy, Alias)):
                 facts_errors.append(f"alias local {lid} is not a copy/alias")
                 return False
-        is_vec = vec_elem(typ) is not None
-        if is_vec:
-            # A Vec may change length through a call or a length-changing builtin on any alias.
+        if vec_elem(typ) is not None:
             for block in self.fn.blocks:
                 for instr in block.instructions:
                     if isinstance(instr, (Call, Invoke)):
@@ -221,8 +299,6 @@ class _Proof:
                         if instr.kind not in _SAFE_VEC_KINDS:
                             facts_errors.append(f"Vec length may change through builtin {instr.kind}")
                             return False
-        # Slice and Array lengths are fixed; any Move/Copy/Drop of a closure member outside its
-        # own alias definition is already rejected above (except root definitions).
         return True
 
     def _length_of(self, lid: int) -> tuple[int | None, str | None]:
@@ -233,8 +309,7 @@ class _Proof:
         if not isinstance(instr, Builtin) or instr.kind != "lib_len" or not instr.has_receiver \
                 or len(instr.args) != 1 or instr.result_typ != "usize":
             return None, "length local is not a lib_len result"
-        recv = instr.args[0]
-        root = self._origin(recv)
+        root = self._origin(instr.args[0])
         if root is None:
             return None, "length receiver has no stable origin"
         typ = self.locals[root].typ
@@ -243,14 +318,7 @@ class _Proof:
         return root, None
 
     def _length_locals(self, root: int) -> set[int]:
-        out = set()
-        for block in self.fn.blocks:
-            for instr in block.instructions:
-                if isinstance(instr, Builtin) and instr.kind == "lib_len" and instr.has_receiver \
-                        and len(instr.args) == 1 and instr.result_typ == "usize" \
-                        and instr.dest is not None and self._origin(instr.args[0]) == root:
-                    out.add(instr.dest)
-        return out
+        return self.an.length_locals(root)
 
     def _index_bound(self, lid: int, loop_var: int, op_block: str, op_pos: int,
                      true_target: str, seen: set[int]) -> str | None:
@@ -286,7 +354,7 @@ class _Proof:
 
     def _loop_condition(self, op_block: str):
         """Find a dominating `<` loop-condition branch whose true branch reaches the op."""
-        preds = self._preds()
+        preds = self.an.preds
         for label in self.order:
             if label not in self.reachable:
                 continue
@@ -301,10 +369,9 @@ class _Proof:
                 continue
             if not preds.get(true_target) or not preds[true_target] <= {label}:
                 continue
-            # The false branch must not reach the op without re-entering the condition.
-            if op_block in _reachable(self.fn, term.else_target, skip=label):
+            if op_block in self.an.reachable_without(term.else_target, label):
                 continue
-            cond = self._single_def_pure(term.condition)
+            cond = self.an.single_def(term.condition)
             if cond is None:
                 continue
             cblock, cpos, cinstr = cond
@@ -316,10 +383,7 @@ class _Proof:
             yield label, term, cinstr
 
     def _single_def_pure(self, lid: int):
-        defs = self.defs.get(lid, [])
-        if len(defs) != 1:
-            return None
-        return defs[0]
+        return self.an.single_def(lid)
 
     def _equality_proved(self, root_a: int, root_b: int, condition_block: str,
                          errors: list[str]) -> bool:
@@ -333,7 +397,7 @@ class _Proof:
         len_b = self._length_locals(root_b)
         if not len_a or not len_b:
             return False
-        preds = self._preds()
+        preds = self.an.preds
         for label in self.order:
             if label not in self.reachable or not self.dominates(label, condition_block):
                 continue
@@ -346,9 +410,9 @@ class _Proof:
                 continue
             if not preds.get(true_target) or not preds[true_target] <= {label}:
                 continue
-            if condition_block in _reachable(self.fn, term.else_target, skip=label):
+            if condition_block in self.an.reachable_without(term.else_target, label):
                 continue
-            cond = self._single_def_pure(term.condition)
+            cond = self.an.single_def(term.condition)
             if cond is None or cond[0] != label:
                 continue
             cinstr = cond[2]
@@ -364,7 +428,6 @@ class _Proof:
         facts = self.facts
         if not self.ops:
             return "proven evidence has no check site instruction"
-        # Every operation sharing this check site must satisfy the same proof.
         any_ok = False
         for block_label, pos, instr in self.ops:
             op_block = block_label
@@ -381,11 +444,8 @@ class _Proof:
             matched = None
             for cond_label, term, cinstr in self._loop_condition(op_block):
                 loop_var, length_local = cinstr.left, cinstr.right
-                if self.locals[loop_var].typ != "usize":
-                    continue
                 if loop_var not in self.locals or not _is_unsigned_usize(self.locals[loop_var].typ):
                     continue
-                # The loop counter starts at 0 and is only advanced by +1 after the body.
                 init_writes, update_writes, other_writes = [], [], []
                 for wblock, wpos, winstr in self.defs.get(loop_var, []):
                     if self.dominates(wblock, cond_label) and wblock != cond_label:
@@ -404,18 +464,14 @@ class _Proof:
                                     and sinstr.op == "+" and sinstr.typ == "usize" \
                                     and sinstr.left == loop_var \
                                     and self._const_int(sinstr.right) == 1 \
-                                    and op_block not in _reachable(self.fn, wblock, skip=cond_label):
+                                    and op_block not in self.an.reachable_without(wblock, cond_label):
                                 update_writes.append((wblock, wpos, winstr))
                                 continue
                     other_writes.append((wblock, wpos, winstr))
                 if other_writes or len(init_writes) != 1 or len(update_writes) > 1:
                     continue
-                # Length local must be a single lib_len definition dominating the condition.
                 len_def = self._single_def_pure(length_local)
-                if len_def is None:
-                    continue
-                lblock = len_def[0]
-                if not self.dominates(lblock, cond_label):
+                if len_def is None or not self.dominates(len_def[0], cond_label):
                     continue
                 len_root, len_err = self._length_of(length_local)
                 if len_err is not None or len_root is None:
@@ -449,27 +505,42 @@ def site_ops(fn, site: int) -> list[tuple[str, int, object]]:
     return out
 
 
+def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:
+    if _shape_error(facts) is not None:
+        return _shape_error(facts)
+    if facts.get("status") != "proven_sema":
+        return "evidence is not a proven certificate"
+    analysis = _analysis_for(fn)
+    key = (site, tuple(sorted(facts.items())))
+    if key in analysis._certified:
+        return analysis._certified[key]
+    ops = site_ops(fn, site)
+    if not ops:
+        problem = "proven evidence has no check site instruction"
+    else:
+        problem = _Proof(fn, ops, facts, analysis).prove()
+    analysis._certified[key] = problem
+    return problem
+
+
 def certified_site(fn, site: int, facts: dict[str, object]) -> bool:
     """True only when `facts` is a complete, independently checked certificate for `site`."""
-    if _shape_error(facts) is not None:
-        return False
     if facts.get("status") != "proven_sema":
         return False
-    ops = site_ops(fn, site)
-    return _Proof(fn, ops, facts).prove() is None
+    if _shape_error(facts) is not None:
+        return False
+    return _proof_problem(fn, site, facts) is None
 
 
 def validate_evidence(fn, evidence: dict[int, dict[str, object]]) -> None:
     """Raise ValueError on malformed or unproven claims; used by the MIR verifier."""
+    _analysis_for(fn)
     for site, facts in evidence.items():
         error = _shape_error(facts)
         if error is not None:
             raise ValueError(f"check_evidence for node {site}: {error}")
         if facts.get("status") == "proven_sema":
-            ops = site_ops(fn, site)
-            if not ops:
-                raise ValueError(f"check_evidence for node {site}: proven evidence has no check site instruction")
-            problem = _Proof(fn, ops, facts).prove()
+            problem = _proof_problem(fn, site, facts)
             if problem is not None:
                 raise ValueError(f"check_evidence for node {site}: {problem}")
 
@@ -478,10 +549,10 @@ def filter_proven_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...
     """Keep only certificates independently proved from the MIR CFG; downgrade the rest safely."""
     if not fn.check_evidence:
         return fn.check_evidence
-    out = []
+    scripts = []
     for site, pairs in fn.check_evidence:
         facts = dict(pairs)
         if facts.get("status") == "proven_sema" and not certified_site(fn, site, facts):
             facts = {"status": "unproven", "rule": "none", "reason": "sema_proof_not_certified_in_mir"}
-        out.append((site, tuple((k, facts[k]) for k in sorted(facts))))
-    return tuple(out)
+        scripts.append((site, tuple((k, facts[k]) for k in sorted(facts))))
+    return tuple(scripts)

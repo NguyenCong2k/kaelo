@@ -291,19 +291,23 @@ class _MirPilot:
         op = "sext" if not is_unsigned(typ) else "zext"
         return self.let(f"{op} i{bits} {value} to i64")
 
-    def _bounds(self, site: int) -> tuple[bool, str]:
+    def _bounds(self, site: int) -> tuple[bool, str, str]:
         facts = self.evidence[site]
-        if self.em.profile == "debug":
-            return True, "debug_profile"
+        certified = False
         if facts.get("status") == "proven_sema":
             if site not in self._certified:
                 from mir.bounds_proof import certified_site
                 self._certified[site] = certified_site(self.fn, site, facts)
-            if self._certified[site]:
-                return False, "sema_bounds_proven"
-            # Never trust an uncertified claim: keep the runtime check.
-            return True, "kept_unproven"
-        return True, "kept_unproven"
+            certified = self._certified[site]
+        # The certificate status is recorded even in debug so reports can distinguish sema
+        # claims from MIR certification without being confused by the debug keep-all policy.
+        certificate = "certified" if certified else "not_certified"
+        if self.em.profile == "debug":
+            return True, "debug_profile", certificate
+        if certified:
+            return False, "sema_bounds_proven", certificate
+        # Never trust an uncertified claim: keep the runtime check.
+        return True, "kept_unproven", certificate
 
     # ---- emission ----
     def emit(self) -> list[str]:
@@ -483,12 +487,13 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         node = p.nodes.get(site)
         if not isinstance(node, Index):
             raise _PilotUnsupported("bounds check_site is not an Index node")
-        check, reason = p._bounds(site)
+        check, reason, certificate = p._bounds(site)
         if check:
             bad = p.let(f"icmp uge i64 {idx}, {length}", "oob")
             p.guard(bad, "index out of bounds", node)
         extra = {"in_clear_plan": 0} if em.profile != "debug" and check else None
-        em.record_bounds_decision(node, "removed" if not check else "kept", reason, extra=extra)
+        em.record_bounds_decision(node, "removed" if not check else "kept", reason,
+                                  extra=extra, mir_certificate=certificate)
         elem_typ = slice_elem(recv_typ)
         ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
         if instr.kind == "__getitem":
