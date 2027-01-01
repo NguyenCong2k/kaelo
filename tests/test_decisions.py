@@ -22,7 +22,7 @@ def _source(*lines: str) -> str:
 
 
 def _generate(source: str, *, profile: str = "release", keep_contracts: bool = False,
-              fast: bool = False):
+              fast: bool = False, mir_pilot: bool = True):
     from codegen import generate
     from core.config import BuildConfig, ContractPlan
     from tools.compile import plan_contracts
@@ -31,7 +31,8 @@ def _generate(source: str, *, profile: str = "release", keep_contracts: bool = F
     assert not errors, [d.message for d in errors]
     target = "win64" if os.name == "nt" else "linux64"
     cfg = BuildConfig(target=target, profile=profile, keep_contracts=keep_contracts,
-                      checked=(profile == "debug" or not fast), clang_flags=())
+                      checked=(profile == "debug" or not fast), clang_flags=(),
+                      mir_pilot=mir_pilot)
     if profile == "debug":
         plan = ContractPlan()
     else:
@@ -447,6 +448,204 @@ class Decisions(unittest.TestCase):
         self.assertEqual(1, len(compared["unmatched_before"]))
         self.assertEqual(1, len(compared["unmatched_after"]))
         self.assertIn("unmatched", compared["unmatched_before"][0]["note"])
+
+    def test_compare_reports_backend_switch_is_not_certificate_loss(self):
+        """Switching MIR codegen <-> AST fallback must not claim MIR certification loss/gain."""
+        import copy
+        from core.decisions import compare_reports
+
+        slice_loop = _source(
+            "fn f(v: Slice[int]) -> int {",
+            "  var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s",
+            "}",
+        )
+        for source in (slice_loop, _source(
+                "fn f(a: Slice[int], b: Slice[int], c: Slice[int]) -> int {",
+                "  var s = 0",
+                "  if a.len == b.len {",
+                "    if b.len == c.len {",
+                "      for i in 0..a.len { s += c[i] }",
+                "    }",
+                "  }",
+                "  s",
+                "}",)):
+            _t, _text, mir_result, mir_report = _generate(source, mir_pilot=True)
+            _t, _text, ast_result, ast_report = _generate(source, mir_pilot=False)
+            mir_entry = self._checks(mir_report, "bounds")[0]
+            ast_entry = self._checks(ast_report, "bounds")[0]
+            self.assertEqual("not_applicable", ast_entry["mir_certificate"])
+            self.assertNotEqual("not_applicable", mir_entry["mir_certificate"])
+            for before, after, label in ((ast_report, mir_report, "ast->mir"),
+                                         (mir_report, ast_report, "mir->ast")):
+                compared = compare_reports(before, after)
+                self.assertEqual(["backend_changed"],
+                                 [c["classification"] for c in compared["changes"]], label)
+                self.assertEqual(0, compared["unchanged"], label)
+                self.assertNotIn("mir_certification_lost",
+                                 [c["classification"] for c in compared["changes"]], label)
+                self.assertNotIn("mir_certification_gained",
+                                 [c["classification"] for c in compared["changes"]], label)
+                change = compared["changes"][0]
+                self.assertIn("backend", change["causes"], label)
+                self.assertNotIn("evidence", change["causes"], label)
+                self.assertIn("not_applicable", change["detail"], label)
+
+        # With BOTH sides on the MIR path, certified -> not_certified is a real certificate loss.
+        _t, _text, _r, mir_report = _generate(slice_loop, mir_pilot=True)
+        certified = copy.deepcopy(self._checks(mir_report, "bounds")[0])
+        self.assertEqual(("certified", "proven"), (certified["mir_certificate"], certified["proof"]))
+        lost_entry = dict(certified, mir_certificate="not_certified", proof="sema_only",
+                          outcome="kept", reason="kept_unproven")
+        report_before = {"checks": [certified]}
+        report_after = {"checks": [lost_entry]}
+        lost = compare_reports(report_before, report_after)
+        self.assertEqual(["mir_certification_lost"],
+                         [c["classification"] for c in lost["changes"]])
+        self.assertNotIn("evidence", lost["changes"][0]["causes"])
+        self.assertNotIn("backend", lost["changes"][0]["causes"])
+        gained = compare_reports(report_after, report_before)
+        self.assertEqual(["mir_certification_gained"],
+                         [c["classification"] for c in gained["changes"]])
+        # Both sides AST (not_applicable): dropping the sema proof is proof_lost, never a MIR loss.
+        _t, _text, _r, ast_loop = _generate(slice_loop, mir_pilot=False)
+        _t, _text, _r, ast_mutated_source = _generate(self.MUTATED_LENGTH, mir_pilot=False)
+        ast_kept = self._checks(ast_loop, "bounds")[0]
+        ast_lost = self._checks(ast_mutated_source, "bounds")[0]
+        self.assertEqual(("not_applicable", "not_applicable"),
+                         (ast_kept["mir_certificate"], ast_lost["mir_certificate"]))
+        both_ast = compare_reports({"checks": [ast_kept]}, {"checks": [ast_lost]})
+        self.assertEqual(["proof_lost"],
+                         [c["classification"] for c in both_ast["changes"]])
+        self.assertIn("evidence", both_ast["changes"][0]["causes"])
+
+    def test_validate_evidence_skips_cfg_analysis_without_certificates(self):
+        """validate_evidence must build CFG analysis only when a proven certificate needs it."""
+        import dataclasses
+        from mir import MirProgram, lower_program, verify_program
+        from mir import bounds_proof
+
+        read_src = "fn read(v: Slice[int], i: usize) -> int { v[i] }\n"
+        typed, errors = check(read_src)
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["read"])
+        fn = program.function("read")
+        evidence = {site: dict(pairs) for site, pairs in fn.check_evidence}
+        self.assertTrue(evidence)
+        self.assertTrue(all(f["status"] == "unproven" for f in evidence.values()))
+        bounds_proof.clear_analysis_cache()
+        before = bounds_proof.analysis_cache_info()["builds"]
+        bounds_proof.validate_evidence(fn, evidence)
+        bounds_proof.validate_evidence(fn, {})
+        verify_program(MirProgram(program.functions, program.structs, program.enums, program.owning))
+        self.assertEqual(before, bounds_proof.analysis_cache_info()["builds"],
+                         "unproven evidence must not construct CFG analysis")
+
+        loop_src = _source(
+            "fn f(v: Slice[int]) -> int {",
+            "  var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s",
+            "}",
+        )
+        ltyped, errors = check(loop_src)
+        self.assertEqual([], [d.message for d in errors])
+        bounds_proof.clear_analysis_cache()
+        lprogram = lower_program(ltyped, ["f"])
+        lfn = lprogram.function("f")
+        lfacts = dict(lfn.check_evidence[0][1])
+        self.assertEqual("proven_sema", lfacts["status"])
+        levidence = {site: dict(pairs) for site, pairs in lfn.check_evidence}
+        # Lowering already cached the analysis for this exact shape; validating the same MIR reuses it.
+        builds = bounds_proof.analysis_cache_info()["builds"]
+        bounds_proof.validate_evidence(lfn, levidence)
+        self.assertEqual(builds, bounds_proof.analysis_cache_info()["builds"])
+        # A brand new shape builds exactly one analysis when a proven certificate needs checking.
+        lprogram2 = lower_program(ltyped, ["f"])
+        lfn2 = lprogram2.function("f")
+        fresh = dataclasses.replace(lfn2, blocks=tuple(lfn2.blocks))
+        frevidence = {site: dict(pairs) for site, pairs in fresh.check_evidence}
+        bounds_proof.clear_analysis_cache()
+        before = bounds_proof.analysis_cache_info()["builds"]
+        bounds_proof.validate_evidence(fresh, frevidence)
+        self.assertEqual(before + 1, bounds_proof.analysis_cache_info()["builds"])
+        bounds_proof.validate_evidence(fresh, frevidence)
+        self.assertEqual(before + 1, bounds_proof.analysis_cache_info()["builds"])
+        # Changing CFG changes the cache key: old analysis not reused, proof no longer valid.
+        changed_blocks = tuple(
+            dataclasses.replace(b, instructions=tuple(
+                dataclasses.replace(ins, op="==") if getattr(ins, "op", None) == "<" else ins
+                for ins in b.instructions))
+            if b.label == "for_cond" else b for b in fresh.blocks)
+        weakened = dataclasses.replace(fresh, blocks=changed_blocks)
+        with self.assertRaises(ValueError):
+            bounds_proof.validate_evidence(weakened, frevidence)
+        self.assertEqual(before + 2, bounds_proof.analysis_cache_info()["builds"])
+
+    def test_decision_report_fields_and_rule_registry(self):
+        """Phase 6: rule/version, assumptions, dependencies, source_span and scope are recorded."""
+        from mir import bounds_proof
+
+        self.assertIn("loop_range_bounds", bounds_proof.supported_rules())
+        self.assertIn(1, bounds_proof.supported_rules()["loop_range_bounds"])
+        _t, _text, _r, mir_report = _generate(self.LOOP)
+        require_entry = self._checks(mir_report, "require") if self._checks(mir_report, "require") else None
+        # LOOP has no require; generate SOURCE_A with --keep-contracts for require fields.
+        _t, _text, _r, req_report = _generate(self.SOURCE_A, keep_contracts=True)
+        req = self._checks(req_report, "require")[0]
+        self.assertEqual("require_plan", req["rule"])
+        self.assertEqual(1, req["rule_version"])
+        self.assertEqual("function", req["scope"])
+        self.assertIn("rule:require-plan-v1", req["dependencies"])
+        self.assertEqual({"function": "positive", "line": req["line"], "text": req["text"]},
+                         req["source_span"])
+        self.assertTrue(req["assumptions"])
+        # Bounds evidence record on an eligible slice loop has loop scope and certificate rule fields.
+        slice_loop = _source(
+            "fn f(v: Slice[int]) -> int {",
+            "  var s = 0",
+            "  for i in 0..v.len { s += v[i] }",
+            "  s",
+            "}",
+        )
+        _t, _text, _r, loop_report = _generate(slice_loop)
+        entry = self._checks(loop_report, "bounds")[0]
+        self.assertEqual(("loop_range_bounds", 1, "loop"),
+                         (entry["rule"], entry["rule_version"], entry["scope"]))
+        self.assertIn("sema_loop_range=0..<len", entry["assumptions"])
+        self.assertIn("sema:rule=loop_range_bounds", entry["dependencies"])
+        self.assertEqual(entry["id"], entry["obligation_id"])
+        self.assertIn("|v1", entry["obligation_id"])
+        self.assertTrue(entry["source_span"]["function"])
+        # Unknown rule / version / deleted rule are rejected by the verifier.
+        from mir import MirProgram, lower_program, verify_program
+        styped, errors = check(slice_loop)
+        self.assertEqual([], [d.message for d in errors])
+        prog = lower_program(styped, ["f"])
+        fn = prog.function("f")
+        site, pairs = fn.check_evidence[0]
+        facts = dict(pairs)
+        for label, mutated in (
+                ("unknown rule", dict(facts, rule="magic_rule")),
+                ("future version", dict(facts, rule_version=2)),
+                ("deleted loop_var", {k: v for k, v in facts.items() if k != "loop_var"}),
+                ("bool version", dict(facts, rule_version=True))):
+            bad = dataclasses.replace(fn, check_evidence=((site, tuple(sorted(mutated.items()))),))
+            with self.assertRaises(Exception):
+                verify_program(MirProgram((bad,), prog.structs, prog.enums, prog.owning))
+        # Writing an alias local twice invalidates length stability.
+        body = next(b for b in fn.blocks if b.label == "for_body")
+        alias_idx = next(i for i, ins in enumerate(body.instructions)
+                         if type(ins).__name__ == "Alias")
+        alias_ins = body.instructions[alias_idx]
+        blocks = tuple(dataclasses.replace(
+            b, instructions=b.instructions[:alias_idx + 1] + (alias_ins,) + b.instructions[alias_idx + 1:])
+            if b.label == "for_body" else b for b in fn.blocks)
+        alias_bad = dataclasses.replace(fn, blocks=blocks)
+        bad_prog = MirProgram((alias_bad,), prog.structs, prog.enums, prog.owning)
+        with self.assertRaises(Exception):
+            verify_program(bad_prog)
 
     def test_cert_note_contains_build_decisions(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-decisions-cert-") as tmp:

@@ -235,3 +235,32 @@ Trạng thái: **đã hoàn tất trong phạm vi nhóm hàm thí điểm; phầ
   - `python -B -m unittest tests.test_decisions tests.test_mir_pilot` → `Ran 16 tests in 32.554s ... OK` (gồm test mới cho Debug→Debug mất proof, tách sema/MIR/decision, cache analysis).
   - `python -B -m unittest tests.test_decisions tests.test_architecture tests.test_obligations` → `Ran 35 tests in 33.705s ... OK`.
   - `python -B tests/run_tests.py -k mir -j 2` → `34 cases in 34 jobs, 0 jobs failed, 82s` (gồm test_mir, test_mir_parity, test_mir_pilot).
+
+## Giai ?o?n 6 ? Ho?n thi?n b?ng ch?ng v? b?o c?o quy?t ??nh
+
+Tr?ng th?i: **?? ho?n t?t v? nghi?m thu c?c b?** (bao g?m hai ph?t hi?n ki?m to?n t?i `3819840`).
+
+### Quy?t ??nh k? thu?t
+
+- **H?p ??ng b?ng ch?ng chung**: th?m `core/evidence.py` (`Evidence`, `RULE_VERSIONS`, `span`, `assumptions_from_facts`) l?m d?ng chu?n cho b?ng ch?ng/quy?t ??nh; `mir/bounds_proof.py` c? registry `CERTIFICATE_RULES` theo rule + version (`loop_range_bounds` v1), ki?m shape c?a t?ng rule v? dispatch checker ??c l?p theo `(rule, rule_version)`; rule/version l? b? t? ch?i.
+- **Tr??ng b?o c?o t?ch bi?t**: m?i record trong `check_decisions` c? `rule`, `rule_version`, `assumptions`, `dependencies`, `source_span` (`function`/`line`/`text`), `scope` (`function`/`loop`/`branch`), b?n c?nh `sema_proof` / `mir_certificate` / `proof` / `outcome`; `obligation_id` ?n ??nh g?m slot c?u tr?c + hash v?n b?n + version (`|v1`); `_summary` c?a so s?nh c?ng mang c?c tr??ng n?y.
+- **S?a ki?m to?n 1 ? chuy?n backend MIR ? AST fallback**: `compare_reports` t?ch 3 tr?c `backend` / `evidence` / `policy` (tr??ng `causes`), th?m ph?n lo?i `backend_changed`. Khi m?t b?n c? `mir_certificate=not_applicable` (AST fallback) th? kh?ng bao gi? b?o `mir_certification_lost`/`gained`; ch? b?o c?c ph?n lo?i ?? khi c? hai b?n ??u ch?y MIR. ??i backend k?m ??i policy ? `configuration_changed` (kh?ng ph?i m?t ch?ng ch? MIR); ??i b?ng ch?ng sema th?t v?n `proof_lost`/`proof_gained`/`proof_source_changed`.
+- **S?a ki?m to?n 2 ? `validate_evidence` kh?ng d?ng CFG v? ?i?u ki?n**: b? `_analysis_for(fn)` kh?i ??u `validate_evidence`; CFG analysis ch? ???c d?ng trong `_proof_problem` khi g?p certificate `proven_sema`. Cache ph?n t?ch d?ng chung theo kh?a `(id(locals), id(blocks), entry, params)`; test x?c nh?n kh?ng d?ng analysis cho evidence r?ng/unproven, d?ng l?i cache cho c?ng shape, t?o analysis m?i v? t? ch?i khi CFG ??i (k? c? alias ghi hai l?n).
+- **Ki?m ch?ng ti?u c?c**: rule l?, version t??ng lai/bool, thi?u `loop_var`, s?a CFG (??i `<` th?nh `==`), ch?p ch?ng ch? sang site kh?c, th?m `v.push` ??i ?? d?i, alias local ghi hai l?n ? t?t c? b? verifier t? ch?i ho?c b? `filter_proven_evidence` h? xu?ng `unproven` v? gi? ki?m tra runtime.
+
+### T?p thay ??i ch?nh
+
+- `core/evidence.py` (m?i), `core/decisions.py`, `mir/bounds_proof.py`, `tests/test_decisions.py`, `bench/phase6_evidence_bench.py` (m?i), `ARCHITECTURE.md`, `docs/ARCHITECTURE_PROGRESS.md`.
+
+### B?ng ch?ng ki?m ch?ng
+
+- `python -B -m unittest tests.test_decisions` ? `Ran 14 tests ... OK` (g?m backend switch AST?MIR, mirror certified loss/gain only both-MIR, validate_evidence lazy CFG, fields/rule registry, negative alias/version/rule/CFG tests).
+- `python -B -m unittest tests.test_mir tests.test_decisions tests.test_mir_pilot tests.test_architecture tests.test_obligations` ? `Ran 62 tests in 58.114s ... OK`.
+- Benchmark `python -B bench/phase6_evidence_bench.py`:
+  - kh?ng c? evidence: `validate_evidence({})` 0.0005 ms, unproven 0.0014 ms, `verify_program` d?ng **0** analysis (???ng c? ?p d?ng analysis 0.0134 ms ? nhanh h?n ~10? v? kh?ng c?n CFG work);
+  - c? evidence (12 site trong 1 v?ng l?p): cold `validate_evidence` 1.1182 ms d?ng ??ng **1** analysis; warm 0.0892 ms; `certified_site` 12 site 0.1104 ms (d?ng chung cache).
+
+### Ghi nh?n gi?i h?n
+
+- Registry hi?n c? m?t rule certificate ho?n ch?nh (`loop_range_bounds` v1); c?c lo?i b?ng ch?ng kh?c (overflow/shift/div/null/slice guard) ?? c? khung `Evidence`/rule version nh?ng ch?a c? producer/checker ri?ng trong giai ?o?n n?y.
+- `assumptions` hi?n l? c?c fact c?a ch?ng ch? (v? d? `sema_loop_range=0..<len`); v?i require l? c?c `plan_*` fact khi c?.

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from hashlib import blake2b
 
+from core.evidence import assumptions_from_facts, rule_version_for, span
 from core.tree import Node
 
 DECISION_RULE_VERSION = 1
@@ -49,11 +50,11 @@ def structural_slots(tf) -> dict[int, str]:
 
 
 def require_id(function: str, index: int, text: str, slot: str) -> str:
-    return f"{function}|require|{index}|{_hash(text)}|{slot}"
+    return f"{function}|require|{index}|{_hash(text)}|{slot}|v{DECISION_RULE_VERSION}"
 
 
 def bounds_id(function: str, slot: str, text: str) -> str:
-    return f"{function}|bounds|{slot}|{_hash(text)}"
+    return f"{function}|bounds|{slot}|{_hash(text)}|v{DECISION_RULE_VERSION}"
 
 
 # Human explanations for built builds; the code strings are the stable part.
@@ -109,7 +110,10 @@ class DecisionLog:
     def record(self, identity: str, kind: str, function: str, line: int, text: str,
                outcome: str, reason: str, *, evidence: dict | None = None,
                dependencies: tuple[str, ...] = (), sema_proof: str | None = None,
-               mir_certificate: str | None = None, proof: str | None = None) -> None:
+               mir_certificate: str | None = None, proof: str | None = None,
+               rule: str | None = None, rule_version: int | None = None,
+               assumptions: tuple[str, ...] | None = None,
+               source_span: dict | None = None, scope: str | None = None) -> None:
         meanings = REQUIRE_REASONS if kind == "require" else BOUNDS_REASONS
         explanation = meanings.get(reason, reason)
         entry = self._by_id.get(identity)
@@ -120,15 +124,42 @@ class DecisionLog:
             mir_certificate = "not_applicable"
         if proof is None:
             proof = _derive_proof(kind, sema_proof, mir_certificate)
+        raw_rule = evidence.get("sema_rule")
+        if rule is None:
+            rule = (str(raw_rule) if kind == "bounds" and raw_rule and raw_rule != "none"
+                    else ("bounds_check" if kind == "bounds" else "require_plan"))
+        if rule_version is None:
+            raw_version = evidence.get("sema_rule_version")
+            rule_version = rule_version_for(
+                rule, int(raw_version) if isinstance(raw_version, int) else None)
+        if assumptions is None:
+            config_keys = {"profile", "keep_contracts", "check_entry_contracts", "checked_build"}
+            assumptions = assumptions_from_facts(
+                {k: v for k, v in evidence.items() if k not in config_keys})
+        if source_span is None:
+            source_span = dict(span(function, line, text))
+        if scope is None:
+            if kind == "bounds" and evidence.get("sema_rule") == "loop_range_bounds":
+                scope = "loop"
+            elif kind == "bounds" and (evidence.get("clear_plan") or evidence.get("in_clear_plan")):
+                scope = "loop"
+            else:
+                scope = "function"
         if entry is None:
             entry = {
-                "id": identity, "kind": kind, "function": function, "line": line, "text": text,
+                "id": identity, "obligation_id": identity,
+                "kind": kind, "function": function, "line": line, "text": text,
                 "sema_proof": sema_proof, "mir_certificate": mir_certificate, "proof": proof,
+                "rule": str(rule), "rule_version": int(rule_version),
+                "assumptions": list(assumptions), "scope": scope,
+                "source_span": dict(source_span or {}),
                 "outcome": outcome, "reason": reason, "explanation": explanation,
                 "evidence": {}, "dependencies": [],
             }
             self._by_id[identity] = entry
             self._seen[identity] = []
+        else:
+            entry["assumptions"] = sorted(set(entry.get("assumptions", ())) | set(assumptions))
         self._seen[identity].append((outcome, reason, explanation, evidence))
         # Merge evidence deterministically; later identical keys keep the first value.
         for key, value in sorted((evidence or {}).items()):
@@ -198,7 +229,11 @@ def _summary(entry: dict | None) -> dict | None:
     return {"line": entry.get("line"), "outcome": entry.get("outcome"), "reason": entry.get("reason"),
             "explanation": entry.get("explanation"),
             "sema_proof": entry.get("sema_proof"), "mir_certificate": entry.get("mir_certificate"),
-            "proof": _proof_state(entry)}
+            "proof": _proof_state(entry), "rule": entry.get("rule"),
+            "rule_version": entry.get("rule_version"), "scope": entry.get("scope"),
+            "assumptions": entry.get("assumptions", []),
+            "source_span": entry.get("source_span", {}),
+            "dependencies": entry.get("dependencies", [])}
 
 
 _REQUIRE_NOT_PROVEN = frozenset({
@@ -241,23 +276,49 @@ def _proof_state(entry: dict) -> str:
     return _derive_sema_proof("require", entry.get("reason", ""), entry.get("evidence", {}))
 
 
-def _proof_signature(entry: dict) -> tuple:
+def _sema_evidence(entry: dict) -> tuple:
     evidence = entry.get("evidence", {}) or {}
-    sema = tuple(sorted((str(k), str(v)) for k, v in evidence.items() if str(k).startswith("sema_")))
-    return (_proof_state(entry), entry.get("sema_proof"), entry.get("mir_certificate"), sema)
+    return tuple(sorted((str(k), str(v)) for k, v in evidence.items()
+                        if str(k).startswith(("sema_", "plan_"))))
+
+
+def _evidence_signature(entry: dict) -> tuple:
+    """Evidence/proof facts independent of the codegen backend and build policy."""
+    return (entry.get("sema_proof"), _sema_evidence(entry))
+
+
+def _mir_applicable(entry: dict) -> bool:
+    return entry.get("mir_certificate", "not_applicable") != "not_applicable"
+
+
+def _proof_signature(entry: dict) -> tuple:
+    return (_proof_state(entry), entry.get("mir_certificate"), _evidence_signature(entry))
 
 
 def compare_reports(before: dict, after: dict) -> dict:
-    """Compare two decision reports by stable identity without promoting uncertainty to proof."""
+    """Compare two decision reports by stable identity without promoting uncertainty to proof.
+
+    Three axes are kept apart: backend (AST fallback has ``mir_certificate =
+    not_applicable``; MIR codegen is applicable), evidence (sema/plan facts and
+    proof state) and policy (configuration reasons/outcomes).  Switching
+    backends therefore never reports ``mir_certification_lost``/``gained``
+    when one side did not run MIR certification at all.
+    """
     old = {entry["id"]: entry for entry in before.get("checks", ())}
     new = {entry["id"]: entry for entry in after.get("checks", ())}
     changes = []
     unchanged = 0
+    config_reasons = CONFIG_REASONS | {"debug_profile"}
     for identity in sorted(set(old) & set(new)):
         a, b = old[identity], new[identity]
         ao, bo = a.get("outcome"), b.get("outcome")
         ar, br = a.get("reason"), b.get("reason")
         pa, pb = _proof_state(a), _proof_state(b)
+        ma, mb = a.get("mir_certificate", "not_applicable"), b.get("mir_certificate", "not_applicable")
+        mir_a, mir_b = _mir_applicable(a), _mir_applicable(b)
+        backend_changed = mir_a != mir_b
+        evidence_changed = _evidence_signature(a) != _evidence_signature(b)
+        policy_changed = (ao, ar) != (bo, br) and (ar in config_reasons or br in config_reasons)
         signature_changed = _proof_signature(a) != _proof_signature(b)
         # A check can be kept/removed by the same build policy while a proof quietly disappears
         # (for example Debug -> Debug changing `0..v.len` into `0..n`).  Proof state must be
@@ -265,8 +326,26 @@ def compare_reports(before: dict, after: dict) -> dict:
         if (ao, ar) == (bo, br) and not signature_changed:
             unchanged += 1
             continue
+        causes = []
+        if backend_changed:
+            causes.append("backend")
+        if evidence_changed:
+            causes.append("evidence")
+        if policy_changed:
+            causes.append("policy")
         config_involved = ar in CONFIG_REASONS or br in CONFIG_REASONS
-        if pa == "proven" and pb == "unproven":
+        # Backend-only changes: the same sema evidence is emitted by the AST fallback
+        # (MIR certificate not applicable) and by MIR codegen (certified/not_certified).
+        if backend_changed and not evidence_changed and not policy_changed:
+            classification = "backend_changed"
+            detail = ("backend changed between AST fallback (mir_certificate=not_applicable) and MIR "
+                      f"codegen ({ma} -> {mb}); the sema evidence is unchanged, so MIR certification "
+                      "was neither lost nor gained")
+        elif backend_changed and not evidence_changed and policy_changed:
+            classification = "configuration_changed"
+            detail = ("the build policy changed the outcome; the backend also changed between AST fallback "
+                      "(MIR certificate not applicable) and MIR codegen, which is not a MIR certificate loss")
+        elif pa == "proven" and pb == "unproven":
             if bo == "conditional_fast_path":
                 classification = "proof_lost_on_fast_path"
                 detail = "the proof no longer holds on the fast path; a fallback check remains"
@@ -278,12 +357,22 @@ def compare_reports(before: dict, after: dict) -> dict:
             classification = "proof_lost"
             detail = "the sema proof claim no longer holds; the run-time check is kept"
         elif pa == "proven" and pb == "sema_only":
-            classification = "mir_certification_lost"
-            detail = ("sema still claims a proof, but MIR no longer certifies it from the CFG; "
-                      "the run-time check is kept")
+            if mir_a and mir_b:
+                classification = "mir_certification_lost"
+                detail = ("sema still claims a proof, but MIR no longer certifies it from the CFG; "
+                          "the run-time check is kept")
+            else:
+                classification = "proof_source_changed"
+                detail = ("the effective proof changed together with the backend/evidence; MIR "
+                          "certification is not applicable on the AST side")
         elif pa == "sema_only" and pb == "proven":
-            classification = "mir_certification_gained"
-            detail = "MIR now certifies the sema proof claim from the CFG"
+            if mir_a and mir_b:
+                classification = "mir_certification_gained"
+                detail = "MIR now certifies the sema proof claim from the CFG"
+            else:
+                classification = "proof_source_changed"
+                detail = ("the effective proof changed together with the backend/evidence; MIR "
+                          "certification is not applicable on the AST side")
         elif pa == "unproven" and pb == "proven":
             classification = "proof_gained"
             detail = "a verified proof now exists where the previous build had none"
@@ -291,17 +380,26 @@ def compare_reports(before: dict, after: dict) -> dict:
             classification = "sema_proof_gained_not_certified"
             detail = "sema now claims a proof, but MIR does not certify it; the run-time check is kept"
         elif pa == "proven" and pb == "proven":
-            if signature_changed and ar == br and ao == bo:
+            if evidence_changed and ar == br and ao == bo:
                 classification = "proof_source_changed"
-                detail = "the proof remains available, but its evidence or certificate changed"
+                detail = "the proof remains available, but its evidence changed"
             elif ao == "removed" and bo == "removed":
-                classification = "proof_source_changed" if ar != br else "decision_changed"
-                detail = ("the check stays removed, but a different proof rule justifies it"
-                          if ar != br else "both builds remove the check for the same proof")
+                if evidence_changed and ar != br:
+                    classification = "proof_source_changed"
+                    detail = "the check stays removed, but a different proof rule justifies it"
+                elif policy_changed:
+                    classification = "configuration_changed"
+                    detail = "the proof is unchanged; only the build policy changed the reason"
+                else:
+                    classification = "decision_changed"
+                    detail = "both builds remove the check for the same proof"
             elif ao != bo and (config_involved or "debug_profile" in (ar, br)):
                 classification = "configuration_changed"
                 detail = ("the proof is unchanged; only the build policy decides whether the check is kept "
                           "(for example debug keeps all checks, release omits proven checks)")
+            elif ao == bo and evidence_changed:
+                classification = "proof_source_changed"
+                detail = "the proof state is unchanged, but its evidence changed"
             elif ao == bo:
                 classification = "reason_changed"
                 detail = "the proof is unchanged and the same policy is used, but the reason text differs"
@@ -323,7 +421,7 @@ def compare_reports(before: dict, after: dict) -> dict:
             elif ao == bo and (ar in CONFIG_REASONS or br in CONFIG_REASONS) and ar != br:
                 classification = "configuration_changed"
                 detail = "the build configuration changed which policy reason applies"
-            elif ao == bo and ar == br and signature_changed:
+            elif evidence_changed:
                 classification = "proof_source_changed"
                 detail = "the proof status is unchanged, but the evidence details changed"
             elif ao == bo:
@@ -340,13 +438,14 @@ def compare_reports(before: dict, after: dict) -> dict:
             elif ao == "removed" and bo == "kept" and ar in CONFIG_REASONS:
                 classification = "enabled_by_configuration"
                 detail = "the check is kept because of the build configuration"
-            elif ao == "removed" and bo == "removed" and (ar in PROVEN_REASONS and br in PROVEN_REASONS):
+            elif ao == "removed" and bo == "removed" and (ar in PROVEN_REASONS and br in PROVEN_REASONS) \
+                    and (evidence_changed or ar != br):
                 classification = "proof_source_changed"
                 detail = "the check stays removed, but a different proof rule justifies it"
             elif (ar in CONFIG_REASONS) != (br in CONFIG_REASONS) and ao == bo == "removed":
                 classification = "configuration_changed"
                 detail = "whether the check is omitted because of configuration changed"
-            elif ao == bo and ar == br and signature_changed:
+            elif evidence_changed:
                 classification = "proof_source_changed"
                 detail = "the proof status is unchanged, but the evidence details changed"
             elif ao == bo:
@@ -358,7 +457,7 @@ def compare_reports(before: dict, after: dict) -> dict:
         changes.append({
             "id": identity, "function": a.get("function"), "kind": a.get("kind"),
             "line": b.get("line", a.get("line")), "text": b.get("text", a.get("text")),
-            "classification": classification, "detail": detail,
+            "classification": classification, "detail": detail, "causes": causes,
             "before": _summary(a), "after": _summary(b),
         })
     unmatched_before = [

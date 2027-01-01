@@ -33,6 +33,39 @@ _ANALYSIS_LIMIT = 64
 _ANALYSIS_BUILDS = 0
 
 
+def _loop_range_shape(facts: dict[str, object]) -> str | None:
+    if set(facts) != PROVEN_FACTS:
+        missing = sorted(PROVEN_FACTS - set(facts))
+        extra = sorted(set(facts) - PROVEN_FACTS)
+        return f"proven evidence is not a complete certificate (missing {missing}, extra {extra})"
+    if facts.get("loop_range") != "0..<len":
+        return "proven evidence has an unsupported loop range"
+    for key in ("loop_var", "index_expr", "sequence"):
+        if not isinstance(facts.get(key), str) or not facts.get(key):
+            return f"proven evidence has malformed {key}"
+    if facts.get("index_relation") not in ("direct", "derived_upper_bound"):
+        return "proven evidence has malformed index_relation"
+    if facts.get("length_relation") not in ("same_sequence", "equal_length_chain"):
+        return "proven evidence has malformed length_relation"
+    return None
+
+
+# Versioned certificate registry: every evidence rule declares supported
+# versions, its required field shape and the independent CFG checker used to
+# re-derive it.  Adding a new evidence kind is one entry here plus its checker
+# (Phase 6 unified evidence contract).
+CERTIFICATE_RULES = {
+    "loop_range_bounds": {
+        "versions": (1,),
+        "shape": _loop_range_shape,
+    },
+}
+
+
+def supported_rules() -> dict[str, tuple[int, ...]]:
+    return {rule: tuple(spec["versions"]) for rule, spec in CERTIFICATE_RULES.items()}
+
+
 def _writes(instr) -> set[int]:
     out: set[int] = set()
     dest = getattr(instr, "dest", None)
@@ -73,22 +106,18 @@ def _shape_error(facts: dict[str, object]) -> str | None:
         return None
     if status != "proven_sema":
         return f"unknown evidence status {status!r}"
-    if set(facts) != PROVEN_FACTS:
-        missing = sorted(PROVEN_FACTS - set(facts))
-        extra = sorted(set(facts) - PROVEN_FACTS)
-        return f"proven evidence is not a complete certificate (missing {missing}, extra {extra})"
-    if facts.get("rule") != "loop_range_bounds" or facts.get("rule_version") != 1:
+    core = {"status", "rule", "rule_version"}
+    if not core <= set(facts):
+        missing = sorted(core - set(facts))
+        return f"proven evidence is not a complete certificate (missing {missing})"
+    rule = facts.get("rule")
+    spec = CERTIFICATE_RULES.get(rule)
+    if spec is None:
         return "proven evidence names an unsupported rule or rule version"
-    if facts.get("loop_range") != "0..<len":
-        return "proven evidence has an unsupported loop range"
-    for key in ("loop_var", "index_expr", "sequence"):
-        if not isinstance(facts.get(key), str) or not facts.get(key):
-            return f"proven evidence has malformed {key}"
-    if facts.get("index_relation") not in ("direct", "derived_upper_bound"):
-        return "proven evidence has malformed index_relation"
-    if facts.get("length_relation") not in ("same_sequence", "equal_length_chain"):
-        return "proven evidence has malformed length_relation"
-    return None
+    version = facts.get("rule_version")
+    if type(version) is not int or version not in spec["versions"]:
+        return "proven evidence names an unsupported rule or rule version"
+    return spec["shape"](facts)
 
 
 class _Analysis:
@@ -518,7 +547,12 @@ def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:
     if not ops:
         problem = "proven evidence has no check site instruction"
     else:
-        problem = _Proof(fn, ops, facts, analysis).prove()
+        rule = facts.get("rule")
+        version = facts.get("rule_version")
+        if (rule, version) != ("loop_range_bounds", 1):
+            problem = f"no independent checker for rule {rule!r} version {version!r}"
+        else:
+            problem = _Proof(fn, ops, facts, analysis).prove()
     analysis._certified[key] = problem
     return problem
 
@@ -533,8 +567,12 @@ def certified_site(fn, site: int, facts: dict[str, object]) -> bool:
 
 
 def validate_evidence(fn, evidence: dict[int, dict[str, object]]) -> None:
-    """Raise ValueError on malformed or unproven claims; used by the MIR verifier."""
-    _analysis_for(fn)
+    """Raise ValueError on malformed or unproven claims; used by the MIR verifier.
+
+    CFG analysis is built lazily only for a ``proven_sema`` certificate, so
+    functions without evidence (or with only unproven evidence) pay no CFG
+    proof cost during verification (audit finding at 3819840).
+    """
     for site, facts in evidence.items():
         error = _shape_error(facts)
         if error is not None:
