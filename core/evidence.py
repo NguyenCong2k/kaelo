@@ -20,6 +20,9 @@ RULE_VERSIONS = {
     "ensure_plan": 1,
     "bounds_check": 1,
     "loop_range_bounds": 1,
+    "const_arith_safe": 1,
+    "fnref_nonnull": 1,
+    "const_slice_guard": 1,
     "vec_literal_guard": 1,
 }
 
@@ -31,11 +34,11 @@ EVIDENCE_KINDS = frozenset({
     "null_guard", "slice_guard",
 })
 EVIDENCE_RULE_KINDS = {
-    "loop_range_bounds": "bounds",
-    "const_arith_safe": "overflow/shift/div",
-    "fnref_nonnull": "null_guard",
-    "const_slice_guard": "slice_guard",
-    "vec_literal_guard": "slice_guard",
+    "loop_range_bounds": ("bounds",),
+    "const_arith_safe": ("overflow", "shift", "div"),
+    "fnref_nonnull": ("null_guard",),
+    "const_slice_guard": ("slice_guard",),
+    "vec_literal_guard": ("slice_guard",),
 }
 
 

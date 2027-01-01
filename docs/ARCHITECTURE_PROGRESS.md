@@ -647,3 +647,12 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
   - GĐ9: enum payload union mới kiểm metadata IR + build/run, chưa có test lldb `frame variable`; debugger coverage vẫn là mức tối thiểu.
   - GĐ11: incremental object/build cache (tách khỏi runtime) chưa triển khai, mới có benchmark compile-time; đo vẫn một máy, dao động lớn.
   - Test: các test nặng còn lại là oracle/integration có chủ đích (`Guides`, `test_random_loops`, `test_loops`, `BrokenText`, `MemoryTest`...); không tìm thấy method test trùng thân chính xác, nên muốn nhanh hơn nữa phải giảm độ phủ oracle hoặc cơ chế cache build — chưa làm.
+
+### Sửa các finding kiểm toán sau `944761f`
+
+#### Finding 4 + 6 — `array_of.meta["len"]` và đồng bộ registry evidence
+
+- `mir/builtins.py::validate_builtin`: `array_of` từ chối `meta["len"]` không phải int hoặc khác số phần tử của `result_typ` (`Array[T,N]`).
+- `mir/bounds_proof.py::_check_const_slice` và `static_guard_evidence`: với `array_of`, độ dài lấy từ `result_typ` + `len(args)` (không tin `meta["len"]`); nếu `meta["len"]` có mặt và lệch thì certificate bị từ chối / producer không đề xuất. Tampering `meta["len"]=3` trên `Array[i64,2]` giờ làm `certified_site` False và `verify_function` ném `MirVerifyError`.
+- `core/evidence.py`: `RULE_VERSIONS` bổ sung `const_arith_safe`, `fnref_nonnull`, `const_slice_guard`; `EVIDENCE_RULE_KINDS` đổi giá trị sang tuple kind hợp lệ (`const_arith_safe` → `("overflow","shift","div")`, các rule khác 1 phần tử) để mọi phần tử nằm trong `EVIDENCE_KINDS`.
+- Test mới `test_array_of_metadata_and_evidence_registry_stay_consistent` kiểm registry khớp `bounds_proof.supported_rules()`, `validate_builtin` từ chối meta lệch, certificate gốc True, tampered meta False + verifier từ chối. `tests.test_decisions tests.test_mir tests.test_architecture tests.test_obligations` → **Ran 64 tests in 14.659s ... OK**.

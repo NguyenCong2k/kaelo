@@ -389,6 +389,9 @@ def validate_builtin(kind, types: TypeTable, has_receiver: bool, arg_types: tupl
             a = rest()
             if len(a) != count:
                 bad(f"array literal takes {count} items, got {len(a)}")
+            meta_len = meta.get("len")
+            if meta_len is not None and (type(meta_len) is not int or meta_len != count):
+                bad(f"array metadata length {meta_len!r} does not match {count}")
             for i, t in enumerate(a):
                 if t != elem:
                     bad(f"item {i} has type {t}, expected {elem}")

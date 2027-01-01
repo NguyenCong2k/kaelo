@@ -755,6 +755,43 @@ class Decisions(unittest.TestCase):
         self.assertIs(False, tampered.mir_call_matches("main", call.call_site))
         self.assertEqual(clean_call.obligation_id, call.obligation_id)
 
+    def test_array_of_metadata_and_evidence_registry_stay_consistent(self):
+        import dataclasses
+        from core.evidence import EVIDENCE_KINDS, EVIDENCE_RULE_KINDS, RULE_VERSIONS, rule_version_for
+        from mir import lower_program, verify_function
+        from mir import bounds_proof
+        from mir.builtins import validate_builtin
+        from mir.bounds_proof import certified_site
+        from mir.ir import Builtin
+        self.assertEqual(set(EVIDENCE_RULE_KINDS), set(bounds_proof.supported_rules()))
+        for rule, kinds in EVIDENCE_RULE_KINDS.items():
+            self.assertTrue(set(kinds) <= EVIDENCE_KINDS, rule)
+            self.assertIn(RULE_VERSIONS[rule], bounds_proof.supported_rules()[rule], rule)
+            self.assertEqual(RULE_VERSIONS[rule], rule_version_for(rule))
+        typed, errors = check("fn f() -> int { let a: [int; 2] = [1, 2]\n a[1] }\n")
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["f"])
+        fn = program.function("f")
+        site, pairs = fn.check_evidence[0]
+        facts = dict(pairs)
+        self.assertEqual(("const_slice_guard", 1, 2), (facts["rule"], facts["index"], facts["length"]))
+        self.assertTrue(certified_site(fn, site, facts))
+        self.assertIsNone(validate_builtin("array_of", program.type_table(), False, ("i64", "i64"),
+                                           "Array[i64,2]", {"elem": "i64", "len": 2}))
+        self.assertIn("metadata length", validate_builtin("array_of", program.type_table(), False, ("i64", "i64"),
+                                                          "Array[i64,2]", {"elem": "i64", "len": 3}))
+        block = fn.blocks[0]
+        arr = next(ins for ins in block.instructions if isinstance(ins, Builtin) and ins.kind == "array_of")
+        bad_meta = tuple((k, 3 if k == "len" else v) for k, v in arr.meta)
+        instructions = tuple(dataclasses.replace(ins, meta=bad_meta) if ins is arr else ins
+                             for ins in block.instructions)
+        tampered = dataclasses.replace(fn, blocks=(dataclasses.replace(block, instructions=instructions),))
+        self.assertFalse(certified_site(tampered, site, facts))
+        self.assertFalse(certified_site(tampered, site, {**facts, "length": 3}))
+        with self.assertRaises(Exception) as raised:
+            verify_function(tampered, {tampered.name: tampered}, program.type_table())
+        self.assertIn("metadata length", str(raised.exception))
+
     def test_vec_literal_guard_certificate_is_independent_and_rejects_tampering(self):
         from mir import MirProgram, lower_program, verify_program
         from mir import bounds_proof

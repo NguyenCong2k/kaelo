@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections import OrderedDict
 
 from core.layout import INT_TYPES
-from core.types import slice_elem, vec_elem
+from core.types import array_parts, slice_elem, vec_elem
 from sema.common import int_bits, int_range, is_unsigned
 from mir.ir import (
     Alias, Binary, Branch, Builtin, Call, Compare, Const, Copy, Invoke, Jump, Move, Return, Trap, Unary, Unreachable,
@@ -829,9 +829,13 @@ def _check_const_slice(fn, site: int, facts: dict, analysis: _Analysis) -> str |
         if seq.kind == "__const_seq":
             length = len(seq.args)
         else:
-            length = dict(seq.meta).get("len")
-            if type(length) is not int:
-                return "constant array length is missing"
+            ap = array_parts(seq.result_typ or "")
+            if ap is None or ap[1] != len(seq.args):
+                return "constant array length does not match its type"
+            length = ap[1]
+            meta_len = dict(seq.meta).get("len")
+            if meta_len is not None and meta_len != length:
+                return "constant array metadata length does not match its type"
         index = analysis.const_int(instr.args[1])
         if length != facts.get("length") or index is None or index != facts.get("index"):
             return "slice-guard certificate does not match the constant sequence/index"
@@ -993,8 +997,11 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
                     continue
                 seq = _origin_from_defs(defs, instr.args[0], (Builtin,))
                 if seq is not None and seq.kind in ("__const_seq", "array_of"):
-                    length = (len(seq.args) if seq.kind == "__const_seq"
-                              else dict(seq.meta).get("len"))
+                    if seq.kind == "__const_seq":
+                        length = len(seq.args)
+                    else:
+                        ap = array_parts(seq.result_typ or "")
+                        length = ap[1] if ap is not None and ap[1] == len(seq.args) else None
                     rule = "const_slice_guard"
                     if type(length) is not int:
                         continue
