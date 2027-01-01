@@ -373,10 +373,8 @@ def _gate_scalar(instr):
     return None
 
 
-def _gate_builtin(ctx: _Gate, instr):
-    from mir.ir import Builtin
-    typed, locals_, evidence, data_type, memory_type = ctx.typed, ctx.locals, ctx.evidence, ctx.data_type, ctx.memory_type
-    p_dest_mismatch = ctx.p_dest_mismatch
+def _gate_builtin_slice(ctx: _Gate, instr):
+    typed, locals_, memory_type = ctx.typed, ctx.locals, ctx.memory_type
     if instr.kind == "slice_view":
         if typed is None:
             return "slice_view requires a typed program"
@@ -502,6 +500,11 @@ def _gate_builtin(ctx: _Gate, instr):
                for lid in instr.args):
             return "array_of element type"
         return None
+
+
+def _gate_builtin_index(ctx: _Gate, instr):
+    locals_, evidence, data_type, memory_type = ctx.locals, ctx.evidence, ctx.data_type, ctx.memory_type
+    p_dest_mismatch = ctx.p_dest_mismatch
     if instr.kind not in ("lib_len", "__getitem", "__setitem"):
         return f"builtin {instr.kind}"
     if not instr.has_receiver or not instr.args:
@@ -548,6 +551,16 @@ def _gate_builtin(ctx: _Gate, instr):
         elif instr.result_typ != recv.typ or instr.dest is None:
             return "__setitem result outside pilot"
     return None
+
+
+def _gate_builtin(ctx: _Gate, instr):
+    if instr.kind in ("slice_view", "slice_first", "slice_last", "__iter_item", "vec_sort",
+                      "slice_fill", "slice_swap", "slice_copy_from_slice", "array_of"):
+        return _gate_builtin_slice(ctx, instr)
+    if instr.kind in ("lib_len", "__getitem", "__setitem"):
+        return _gate_builtin_index(ctx, instr)
+    return f"builtin {instr.kind}"
+
 
 
 _GATE_HANDLERS = {}
@@ -1472,218 +1485,243 @@ def _emit_values(p: _MirPilot, instr) -> None:
         return
 
 
-def _emit_builtin(p: _MirPilot, instr) -> None:
+def _emit_builtin_sort_fill(p: _MirPilot, instr) -> None:
     from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
-
     em = p.em
-    if isinstance(instr, Builtin):
-        if instr.kind == "vec_sort":
-            recv = instr.args[0]
-            recv_typ = p.locals[recv].typ
-            elem, count = array_parts(recv_typ)
-            from codegen.glue import sort_numbers_kind
-            kind = sort_numbers_kind(elem)
-            p.line(f"call void @sort_numbers(ptr {p.addr(recv)}, i64 {count}, i32 {kind})")
-            return
-        if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
-            recv = instr.args[0]
-            recv_typ = p.locals[recv].typ
-            elem = slice_elem(recv_typ)
-            ptr, length = p._slice_of(recv)
-            site = dict(instr.meta).get("site")
-            node = p.node_for(site) if site is not None else p.em.fn
-            if instr.kind == "slice_fill":
-                val = p._load(instr.args[1])
-                p.line("store i64 0, ptr %mloop, align 8")
-                l_cond, l_body, l_done = p.label("fillc"), p.label("fillb"), p.label("filld")
-                p.line(f"br label %{l_cond}")
-                p.out.append(f"{l_cond}:")
-                idx = p.let("load i64, ptr %mloop, align 8", "fidx")
-                cmp = p.let(f"icmp ult i64 {idx}, {length}", "fcmp")
-                p.line(f"br i1 {cmp}, label %{l_body}, label %{l_done}")
-                p.out.append(f"{l_body}:")
-                eptr = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {idx}", "fep")
-                p.line(f"store {em.ll_type(elem)} {val}, ptr {eptr}, align {em.align_of(elem)}")
-                nxt = p.let(f"add i64 {idx}, 1", "fnxt")
-                p.line(f"store i64 {nxt}, ptr %mloop, align 8")
-                p.line(f"br label %{l_cond}")
-                p.out.append(f"{l_done}:")
-                return
-            if instr.kind == "slice_swap":
-                i_idx = p._to_i64(p._load(instr.args[1]), p.locals[instr.args[1]].typ)
-                j_idx = p._to_i64(p._load(instr.args[2]), p.locals[instr.args[2]].typ)
-                o1 = p.let(f"icmp uge i64 {i_idx}, {length}", "sw1")
-                o2 = p.let(f"icmp uge i64 {j_idx}, {length}", "sw2")
-                bad = p.let(f"or i1 {o1}, {o2}", "swbad")
-                em.record_builtin_guard_decision(node, "slice_swap", mir_certificate="not_certified")
-                p.guard(bad, "index out of bounds", node)
-                p1 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {i_idx}", "swp1")
-                p2 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {j_idx}", "swp2")
-                v1 = p.let(f"load {em.ll_type(elem)}, ptr {p1}, align {em.align_of(elem)}", "swv1")
-                v2 = p.let(f"load {em.ll_type(elem)}, ptr {p2}, align {em.align_of(elem)}", "swv2")
-                p.line(f"store {em.ll_type(elem)} {v2}, ptr {p1}, align {em.align_of(elem)}")
-                p.line(f"store {em.ll_type(elem)} {v1}, ptr {p2}, align {em.align_of(elem)}")
-                return
-            other = instr.args[1]
-            sptr, slen = p._slice_of(other)
-            eq = p.let(f"icmp eq i64 {length}, {slen}", "cpeq")
-            bad = p.let(f"xor i1 {eq}, true", "cpbad")
-            em.record_builtin_guard_decision(node, "slice_copy_from_slice", mir_certificate="not_certified")
-            p.guard(bad, "slice bounds mismatch", node)
-            esz, _align = em.elem_size_align(elem)
-            nbytes = p.let(f"mul i64 {length}, {esz}", "cpbytes")
-            p.line(f"call void @llvm.memmove.p0.p0.i64(ptr {ptr}, ptr {sptr}, i64 {nbytes}, i1 false)")
-            return
-        if instr.kind in ("slice_first", "slice_last"):
-            recv = instr.args[0]
-            recv_typ = p.locals[recv].typ
-            dynamic_len = _is_slice(recv_typ) or _is_vec(recv_typ)
-            if _is_slice(recv_typ):
-                base_ptr, length = p._slice_of(recv)
-                elem_typ = slice_elem(recv_typ)
-            elif _is_vec(recv_typ):
-                base_ptr, length = p._vec_of(recv)
-                elem_typ = vec_elem(recv_typ)
-            else:
-                elem_typ, count = array_parts(recv_typ)
-                arr_ty = em.ll_type(recv_typ)
-                base_ptr, length = p.addr(recv), str(count)
-            opt = instr.result_typ
-            ot = em.ll_type(opt)
-            out_base = p.slot[instr.dest]
-            variants = em.enums[opt]
-            some_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "Some")
-            none_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "None")
-            empty = p.let(f"icmp eq i64 {length}, 0", "isemp")
-            l_none, l_some, l_done = p.label("onone"), p.label("osome"), p.label("oend")
-            p.line(f"br i1 {empty}, label %{l_none}, label %{l_some}")
-            p.out.append(f"{l_none}:")
-            p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
-            p.line(f"store i32 {none_idx}, ptr {out_base}, align 4")
-            p.line(f"br label %{l_done}")
-            p.out.append(f"{l_some}:")
-            p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
-            p.line(f"store i32 {some_idx}, ptr {out_base}, align 4")
-            if dynamic_len:
-                if instr.kind == "slice_first":
-                    eptr = base_ptr
-                else:
-                    last = p.let(f"sub i64 {length}, 1", "lasti")
-                    eptr = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {base_ptr}, i64 {last}", "lastp")
-            else:
-                idx = "0" if instr.kind == "slice_first" else str(count - 1)
-                eptr = p.let(f"getelementptr inbounds {arr_ty}, ptr {base_ptr}, i64 0, i64 {idx}", "felem")
-            payload = p.let(f"getelementptr inbounds {ot}, ptr {out_base}, i32 0, i32 1", "opay")
-            if p._mem(elem_typ):
-                p._memcpy(payload, eptr, elem_typ)
-            else:
-                et = em.ll_type(elem_typ)
-                v = p.let(f"load {et}, ptr {eptr}, align {em.align_of(elem_typ)}", "eval")
-                p.line(f"store {et} {v}, ptr {payload}, align {em.align_of(elem_typ)}")
-            p.line(f"br label %{l_done}")
-            p.out.append(f"{l_done}:")
-            return
-        if instr.kind == "slice_view":
-            recv = instr.args[0]
-            recv_typ = p.locals[recv].typ
-            full = bool(dict(instr.meta).get("full"))
-            if _is_slice(recv_typ):
-                base, length = p._slice_of(recv)
-                elem = slice_elem(recv_typ)
-            elif _is_vec(recv_typ):
-                base, length = p._vec_of(recv)
-                elem = vec_elem(recv_typ)
-            else:
-                elem, count = array_parts(recv_typ)
-                arr_ty = em.ll_type(recv_typ)
-                base = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 0", "slv")
-                length = str(count)
-            if full:
-                p._store_slice(instr.dest, base, length)
-                return
-            lo = p._to_i64(p._load(instr.args[1]), p.locals[instr.args[1]].typ)
-            hi = p._to_i64(p._load(instr.args[2]), p.locals[instr.args[2]].typ)
-            ok1 = p.let(f"icmp ule i64 {lo}, {hi}", "slok1")
-            ok2 = p.let(f"icmp ule i64 {hi}, {length}", "slok2")
-            ok = p.let(f"and i1 {ok1}, {ok2}", "slok")
-            bad = p.let(f"xor i1 {ok}, true", "slbad")
-            site = dict(instr.meta).get("site")
-            node = p.node_for(site) if site is not None else p.em.fn
-            em.record_builtin_guard_decision(node, "slice_view", mir_certificate="not_certified")
-            p.guard(bad, "slice bounds out of range", node)
-            sp = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {base}, i64 {lo}", "sptr")
-            ln = p.let(f"sub i64 {hi}, {lo}", "slen")
-            p._store_slice(instr.dest, sp, ln)
-            return
-        if instr.kind == "array_of":
-            elem, count = array_parts(instr.result_typ)
-            arr_ty = em.ll_type(instr.result_typ)
-            base = p.addr(instr.dest)
-            for i, lid in enumerate(instr.args):
-                eptr = p.let(f"getelementptr inbounds {arr_ty}, ptr {base}, i64 0, i64 {i}", "gepa")
-                p._store_at(lid, eptr, elem)
-            return
+    if instr.kind == "vec_sort":
         recv = instr.args[0]
         recv_typ = p.locals[recv].typ
-        is_arr = p._mem(recv_typ) and array_parts(recv_typ) is not None
-        if is_arr:
+        elem, count = array_parts(recv_typ)
+        from codegen.glue import sort_numbers_kind
+        kind = sort_numbers_kind(elem)
+        p.line(f"call void @sort_numbers(ptr {p.addr(recv)}, i64 {count}, i32 {kind})")
+        return
+    if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
+        recv = instr.args[0]
+        recv_typ = p.locals[recv].typ
+        elem = slice_elem(recv_typ)
+        ptr, length = p._slice_of(recv)
+        site = dict(instr.meta).get("site")
+        node = p.node_for(site) if site is not None else p.em.fn
+        if instr.kind == "slice_fill":
+            val = p._load(instr.args[1])
+            p.line("store i64 0, ptr %mloop, align 8")
+            l_cond, l_body, l_done = p.label("fillc"), p.label("fillb"), p.label("filld")
+            p.line(f"br label %{l_cond}")
+            p.out.append(f"{l_cond}:")
+            idx = p.let("load i64, ptr %mloop, align 8", "fidx")
+            cmp = p.let(f"icmp ult i64 {idx}, {length}", "fcmp")
+            p.line(f"br i1 {cmp}, label %{l_body}, label %{l_done}")
+            p.out.append(f"{l_body}:")
+            eptr = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {idx}", "fep")
+            p.line(f"store {em.ll_type(elem)} {val}, ptr {eptr}, align {em.align_of(elem)}")
+            nxt = p.let(f"add i64 {idx}, 1", "fnxt")
+            p.line(f"store i64 {nxt}, ptr %mloop, align 8")
+            p.line(f"br label %{l_cond}")
+            p.out.append(f"{l_done}:")
+            return
+        if instr.kind == "slice_swap":
+            i_idx = p._to_i64(p._load(instr.args[1]), p.locals[instr.args[1]].typ)
+            j_idx = p._to_i64(p._load(instr.args[2]), p.locals[instr.args[2]].typ)
+            o1 = p.let(f"icmp uge i64 {i_idx}, {length}", "sw1")
+            o2 = p.let(f"icmp uge i64 {j_idx}, {length}", "sw2")
+            bad = p.let(f"or i1 {o1}, {o2}", "swbad")
+            em.record_builtin_guard_decision(node, "slice_swap", mir_certificate="not_certified")
+            p.guard(bad, "index out of bounds", node)
+            p1 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {i_idx}", "swp1")
+            p2 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {j_idx}", "swp2")
+            v1 = p.let(f"load {em.ll_type(elem)}, ptr {p1}, align {em.align_of(elem)}", "swv1")
+            v2 = p.let(f"load {em.ll_type(elem)}, ptr {p2}, align {em.align_of(elem)}", "swv2")
+            p.line(f"store {em.ll_type(elem)} {v2}, ptr {p1}, align {em.align_of(elem)}")
+            p.line(f"store {em.ll_type(elem)} {v1}, ptr {p2}, align {em.align_of(elem)}")
+            return
+        other = instr.args[1]
+        sptr, slen = p._slice_of(other)
+        eq = p.let(f"icmp eq i64 {length}, {slen}", "cpeq")
+        bad = p.let(f"xor i1 {eq}, true", "cpbad")
+        em.record_builtin_guard_decision(node, "slice_copy_from_slice", mir_certificate="not_certified")
+        p.guard(bad, "slice bounds mismatch", node)
+        esz, _align = em.elem_size_align(elem)
+        nbytes = p.let(f"mul i64 {length}, {esz}", "cpbytes")
+        p.line(f"call void @llvm.memmove.p0.p0.i64(ptr {ptr}, ptr {sptr}, i64 {nbytes}, i1 false)")
+        return
+
+
+def _emit_builtin_slice_read(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+    em = p.em
+    if instr.kind in ("slice_first", "slice_last"):
+        recv = instr.args[0]
+        recv_typ = p.locals[recv].typ
+        dynamic_len = _is_slice(recv_typ) or _is_vec(recv_typ)
+        if _is_slice(recv_typ):
+            base_ptr, length = p._slice_of(recv)
+            elem_typ = slice_elem(recv_typ)
+        elif _is_vec(recv_typ):
+            base_ptr, length = p._vec_of(recv)
+            elem_typ = vec_elem(recv_typ)
+        else:
             elem_typ, count = array_parts(recv_typ)
             arr_ty = em.ll_type(recv_typ)
-            ptr, length = p.addr(recv), str(count)
-        elif _is_vec(recv_typ):
-            elem_typ = vec_elem(recv_typ)
-            arr_ty = None
-            ptr, length = p._vec_of(recv)
+            base_ptr, length = p.addr(recv), str(count)
+        opt = instr.result_typ
+        ot = em.ll_type(opt)
+        out_base = p.slot[instr.dest]
+        variants = em.enums[opt]
+        some_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "Some")
+        none_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "None")
+        empty = p.let(f"icmp eq i64 {length}, 0", "isemp")
+        l_none, l_some, l_done = p.label("onone"), p.label("osome"), p.label("oend")
+        p.line(f"br i1 {empty}, label %{l_none}, label %{l_some}")
+        p.out.append(f"{l_none}:")
+        p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
+        p.line(f"store i32 {none_idx}, ptr {out_base}, align 4")
+        p.line(f"br label %{l_done}")
+        p.out.append(f"{l_some}:")
+        p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
+        p.line(f"store i32 {some_idx}, ptr {out_base}, align 4")
+        if dynamic_len:
+            if instr.kind == "slice_first":
+                eptr = base_ptr
+            else:
+                last = p.let(f"sub i64 {length}, 1", "lasti")
+                eptr = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {base_ptr}, i64 {last}", "lastp")
         else:
-            elem_typ = slice_elem(recv_typ)
-            arr_ty = None
-            ptr, length = p._slice_of(recv)
-        if instr.kind == "lib_len":
-            p._store(instr.dest, length)
-            return
-        idx_t = p.locals[instr.args[1]].typ
-        idx = p._to_i64(p._load(instr.args[1]), idx_t)
-        if instr.kind == "__iter_item":
-            if is_arr:
-                ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 {idx}", "gep")
-            else:
-                ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
-            p._receive_ptr(instr.dest, ptr_to, elem_typ)
-            return
-        meta = dict(instr.meta)
-        site = meta["check_site"]
-        node = p.nodes.get(site)
-        if not isinstance(node, Index):
-            raise _PilotUnsupported("bounds check_site is not an Index node")
-        check, reason, certificate = p._bounds(site)
-        if check:
-            bad = p.let(f"icmp uge i64 {idx}, {length}", "oob")
-            p.guard(bad, "index out of bounds", node)
-        extra = {"in_clear_plan": 0} if em.profile != "debug" and check else None
-        em.record_bounds_decision(node, "removed" if not check else "kept", reason,
-                                  extra=extra, mir_certificate=certificate)
-        if is_arr:
-            if instr.kind == "__setitem":
-                p._memcpy(p.addr(instr.dest), p.addr(recv), recv_typ)
-                base = p.addr(instr.dest)
-            else:
-                base = p.addr(recv)
-            ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {base}, i64 0, i64 {idx}", "gep")
-            if instr.kind == "__getitem":
-                p._receive_ptr(instr.dest, ptr_to, elem_typ)
-            else:
-                p._store_at(instr.args[2], ptr_to, elem_typ)
-            return
-        ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
-        if instr.kind == "__getitem":
-            loaded = p.let(f"load {em.ll_type(elem_typ)}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
-            p._store(instr.dest, loaded)
+            idx = "0" if instr.kind == "slice_first" else str(count - 1)
+            eptr = p.let(f"getelementptr inbounds {arr_ty}, ptr {base_ptr}, i64 0, i64 {idx}", "felem")
+        payload = p.let(f"getelementptr inbounds {ot}, ptr {out_base}, i32 0, i32 1", "opay")
+        if p._mem(elem_typ):
+            p._memcpy(payload, eptr, elem_typ)
         else:
-            value = p._load(instr.args[2])
-            p.line(f"store {em.ll_type(elem_typ)} {value}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
-            if instr.dest is not None:
-                raise _PilotUnsupported("__setitem result outside pilot")
+            et = em.ll_type(elem_typ)
+            v = p.let(f"load {et}, ptr {eptr}, align {em.align_of(elem_typ)}", "eval")
+            p.line(f"store {et} {v}, ptr {payload}, align {em.align_of(elem_typ)}")
+        p.line(f"br label %{l_done}")
+        p.out.append(f"{l_done}:")
         return
+    if instr.kind == "slice_view":
+        recv = instr.args[0]
+        recv_typ = p.locals[recv].typ
+        full = bool(dict(instr.meta).get("full"))
+        if _is_slice(recv_typ):
+            base, length = p._slice_of(recv)
+            elem = slice_elem(recv_typ)
+        elif _is_vec(recv_typ):
+            base, length = p._vec_of(recv)
+            elem = vec_elem(recv_typ)
+        else:
+            elem, count = array_parts(recv_typ)
+            arr_ty = em.ll_type(recv_typ)
+            base = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 0", "slv")
+            length = str(count)
+        if full:
+            p._store_slice(instr.dest, base, length)
+            return
+        lo = p._to_i64(p._load(instr.args[1]), p.locals[instr.args[1]].typ)
+        hi = p._to_i64(p._load(instr.args[2]), p.locals[instr.args[2]].typ)
+        ok1 = p.let(f"icmp ule i64 {lo}, {hi}", "slok1")
+        ok2 = p.let(f"icmp ule i64 {hi}, {length}", "slok2")
+        ok = p.let(f"and i1 {ok1}, {ok2}", "slok")
+        bad = p.let(f"xor i1 {ok}, true", "slbad")
+        site = dict(instr.meta).get("site")
+        node = p.node_for(site) if site is not None else p.em.fn
+        em.record_builtin_guard_decision(node, "slice_view", mir_certificate="not_certified")
+        p.guard(bad, "slice bounds out of range", node)
+        sp = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {base}, i64 {lo}", "sptr")
+        ln = p.let(f"sub i64 {hi}, {lo}", "slen")
+        p._store_slice(instr.dest, sp, ln)
+        return
+
+
+def _emit_builtin_array(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+    em = p.em
+    if instr.kind == "array_of":
+        elem, count = array_parts(instr.result_typ)
+        arr_ty = em.ll_type(instr.result_typ)
+        base = p.addr(instr.dest)
+        for i, lid in enumerate(instr.args):
+            eptr = p.let(f"getelementptr inbounds {arr_ty}, ptr {base}, i64 0, i64 {i}", "gepa")
+            p._store_at(lid, eptr, elem)
+        return
+
+
+def _emit_builtin_index(p: _MirPilot, instr) -> None:
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+    em = p.em
+    recv = instr.args[0]
+    recv_typ = p.locals[recv].typ
+    is_arr = p._mem(recv_typ) and array_parts(recv_typ) is not None
+    if is_arr:
+        elem_typ, count = array_parts(recv_typ)
+        arr_ty = em.ll_type(recv_typ)
+        ptr, length = p.addr(recv), str(count)
+    elif _is_vec(recv_typ):
+        elem_typ = vec_elem(recv_typ)
+        arr_ty = None
+        ptr, length = p._vec_of(recv)
+    else:
+        elem_typ = slice_elem(recv_typ)
+        arr_ty = None
+        ptr, length = p._slice_of(recv)
+    if instr.kind == "lib_len":
+        p._store(instr.dest, length)
+        return
+    idx_t = p.locals[instr.args[1]].typ
+    idx = p._to_i64(p._load(instr.args[1]), idx_t)
+    if instr.kind == "__iter_item":
+        if is_arr:
+            ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 {idx}", "gep")
+        else:
+            ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
+        p._receive_ptr(instr.dest, ptr_to, elem_typ)
+        return
+    meta = dict(instr.meta)
+    site = meta["check_site"]
+    node = p.nodes.get(site)
+    if not isinstance(node, Index):
+        raise _PilotUnsupported("bounds check_site is not an Index node")
+    check, reason, certificate = p._bounds(site)
+    if check:
+        bad = p.let(f"icmp uge i64 {idx}, {length}", "oob")
+        p.guard(bad, "index out of bounds", node)
+    extra = {"in_clear_plan": 0} if em.profile != "debug" and check else None
+    em.record_bounds_decision(node, "removed" if not check else "kept", reason,
+                              extra=extra, mir_certificate=certificate)
+    if is_arr:
+        if instr.kind == "__setitem":
+            p._memcpy(p.addr(instr.dest), p.addr(recv), recv_typ)
+            base = p.addr(instr.dest)
+        else:
+            base = p.addr(recv)
+        ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {base}, i64 0, i64 {idx}", "gep")
+        if instr.kind == "__getitem":
+            p._receive_ptr(instr.dest, ptr_to, elem_typ)
+        else:
+            p._store_at(instr.args[2], ptr_to, elem_typ)
+        return
+    ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
+    if instr.kind == "__getitem":
+        loaded = p.let(f"load {em.ll_type(elem_typ)}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
+        p._store(instr.dest, loaded)
+    else:
+        value = p._load(instr.args[2])
+        p.line(f"store {em.ll_type(elem_typ)} {value}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
+        if instr.dest is not None:
+            raise _PilotUnsupported("__setitem result outside pilot")
+    return
+
+
+def _emit_builtin(p: _MirPilot, instr) -> None:
+    if instr.kind in ("vec_sort", "slice_fill", "slice_swap", "slice_copy_from_slice"):
+        _emit_builtin_sort_fill(p, instr)
+    elif instr.kind in ("slice_first", "slice_last", "slice_view"):
+        _emit_builtin_slice_read(p, instr)
+    elif instr.kind == "array_of":
+        _emit_builtin_array(p, instr)
+    else:
+        _emit_builtin_index(p, instr)
+
 
 
 def _emit_instr(p: _MirPilot, instr) -> None:

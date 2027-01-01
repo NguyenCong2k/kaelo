@@ -645,13 +645,14 @@ fn main() { var v = [1]
             done = kaelo("check", self.write("w.klo", text + "\n"))
             self.assertNotEqual(done.returncode, 0, text)
             self.assertIn(says or "error", done.stdout, text)
-            self.assertNotRegex(done.stdout, r"__\w+|i64|f64|String|Vec\[|void", text)
+            shown = done.stdout.replace(str(self.tmp), "<dir>")
+            self.assertNotRegex(shown, r"__\w+|i64|f64|String|Vec\[|void", text)
         for text, fix in (("struct A { n: int\n  fn drop(mut self) { print(1) } }", "write 'mut fn drop() { ... }' inside the struct"),
                           ("struct A { n: int\n  fn add(self, k: int) { print(1) } }", "write 'fn add(...) { ... }' inside the struct, or 'mut fn add(...) { ... }'"),
                           ("struct A { n: int\n  mut fn drop() { print(1) } }\nfn main() { let a = A(1, 2) }", "write 'A { n: 1 }'")):
             self.assertIn("fix: " + fix, kaelo("check", self.write("w.klo", text + "\n")).stdout, text)
         done = kaelo("build", self.write("w.klo", "@gpu\nfn f(a: [str], mut out: [int]) { parallel for i in 0..out.len { out[i] = a[i].len as int } }\n"), "--gpu-backend=wgsl")
-        self.assertNotRegex(done.stdout, r"i64|String")
+        self.assertNotRegex(done.stdout.replace(str(self.tmp), "<dir>"), r"i64|String")
         self.assertIn("[str]", done.stdout)
 
     def test_check_and_run(self):

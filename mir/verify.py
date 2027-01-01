@@ -56,11 +56,6 @@ def _verify_header(fn, types):
     if fn.return_type is not None and not _is_supported(fn.return_type, types):
         _fail(fn, f"unsupported return type {fn.return_type!r}")
     locals_by_id: dict[int, Local] = {}
-    if not fn.name:
-        raise MirVerifyError("empty function name")
-    if fn.return_type is not None and not _is_supported(fn.return_type, types):
-        _fail(fn, f"unsupported return type {fn.return_type!r}")
-    locals_by_id: dict[int, Local] = {}
     for loc in fn.locals:
         if loc.id in locals_by_id:
             _fail(fn, f"duplicate local id {loc.id}")
@@ -126,9 +121,6 @@ def _verify_blocks(fn):
     if not fn.blocks:
         _fail(fn, "function has no blocks")
     blocks: dict[str, Block] = {}
-    if not fn.blocks:
-        _fail(fn, "function has no blocks")
-    blocks: dict[str, Block] = {}
     for block in fn.blocks:
         if not block.label:
             _fail(fn, "empty block label")
@@ -159,7 +151,7 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
 
 
 def _verify_terminator(ctx, block, blocks):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn = ctx.fn
     local = ctx.local
     targets = set(blocks)
     term = block.terminator
@@ -197,7 +189,7 @@ def _verify_terminator(ctx, block, blocks):
 
 
 def _verify_definitions(ctx):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes, evidence = ctx.fn, ctx.defined, ctx.writes, ctx.evidence
     try:
         validate_evidence(fn, evidence)
     except ValueError as wrong:
@@ -307,7 +299,7 @@ def _kills_of(ctx, instr):
 
 
 def _verify_definite_assignment(fn, blocks, ctx):
-    types, locals_by_id, program_functions = ctx.types, ctx.locals, ctx.functions
+    locals_by_id = ctx.locals
     # Definite assignment on reachable blocks: every read must be defined on every path.
     successors: dict[str, tuple[str, ...]] = {}
     predecessors: dict[str, list[str]] = {label: [] for label in blocks}
@@ -380,9 +372,8 @@ def _verify_definite_assignment(fn, blocks, ctx):
 
 
 def _check_const(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} Const")
     if dest.typ != instr.typ:
         _fail(fn, f"Const dest {instr.dest} has type {dest.typ}, expected {instr.typ}")
@@ -410,9 +401,8 @@ def _check_const(ctx, block, instr):
 
 
 def _check_copy_alias(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} {type(instr).__name__} dest")
     src = local(instr.source, f"block {block.label} {type(instr).__name__} source")
     if dest.typ != src.typ:
@@ -424,9 +414,8 @@ def _check_copy_alias(ctx, block, instr):
 
 
 def _check_binary(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} Binary dest")
     left = local(instr.left, f"block {block.label} Binary left")
     right = local(instr.right, f"block {block.label} Binary right")
@@ -445,9 +434,8 @@ def _check_binary(ctx, block, instr):
 
 
 def _check_unary(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} Unary dest")
     operand = local(instr.operand, f"block {block.label} Unary operand")
     if instr.op not in UNARY_OPS:
@@ -470,9 +458,8 @@ def _check_unary(ctx, block, instr):
 
 
 def _check_compare(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} Compare dest")
     left = local(instr.left, f"block {block.label} Compare left")
     right = local(instr.right, f"block {block.label} Compare right")
@@ -489,9 +476,8 @@ def _check_compare(ctx, block, instr):
 
 
 def _check_cast(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} Cast dest")
     src = local(instr.source, f"block {block.label} Cast source")
     if instr.from_typ not in NUMERIC_TYPES or instr.to_typ not in NUMERIC_TYPES:
@@ -505,7 +491,7 @@ def _check_cast(ctx, block, instr):
 
 
 def _check_call(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
     program_functions = ctx.functions
     if program_functions is None or instr.callee not in program_functions:
@@ -570,9 +556,8 @@ def _check_call(ctx, block, instr):
 
 
 def _check_intrinsic(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} Intrinsic dest")
     if instr.operand_typ not in NUMERIC_TYPES:
         _fail(fn, f"Intrinsic operands must be numeric, got {instr.operand_typ!r}")
@@ -593,9 +578,8 @@ def _check_intrinsic(ctx, block, instr):
 
 
 def _check_move(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} Move dest")
     src = local(instr.source, f"block {block.label} Move source")
     if dest.typ != src.typ:
@@ -605,27 +589,24 @@ def _check_move(ctx, block, instr):
 
 
 def _check_drop(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types = ctx.fn, ctx.types
     local = ctx.local
-    program_functions = ctx.functions
     loc = local(instr.local, f"block {block.label} Drop")
     if not loc.owned or not types.is_owned(loc.typ):
         _fail(fn, f"Drop local {instr.local} is not an owned local")
 
 
 def _check_forget(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn = ctx.fn
     local = ctx.local
-    program_functions = ctx.functions
     loc = local(instr.local, f"block {block.label} Forget")
     if not loc.owned:
         _fail(fn, f"Forget local {instr.local} is not an owned local")
 
 
 def _check_make_struct(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} MakeStruct dest")
     if instr.typ not in types.structs:
         _fail(fn, f"MakeStruct for unknown struct {instr.typ!r}")
@@ -652,9 +633,8 @@ def _check_make_struct(ctx, block, instr):
 
 
 def _check_make_enum(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} MakeEnum dest")
     if instr.typ not in types.enums:
         _fail(fn, f"MakeEnum for unknown enum {instr.typ!r}")
@@ -684,9 +664,8 @@ def _check_make_enum(ctx, block, instr):
 
 
 def _check_make_tuple(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} MakeTuple dest")
     parts = types.tuple_types(instr.typ)
     if parts is None:
@@ -713,9 +692,8 @@ def _check_make_tuple(ctx, block, instr):
 
 
 def _check_get_field(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} GetField dest")
     src = local(instr.obj, f"block {block.label} GetField obj")
     if src.typ != instr.typ:
@@ -732,9 +710,8 @@ def _check_get_field(ctx, block, instr):
 
 
 def _check_get_tuple(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} GetTuple dest")
     src = local(instr.obj, f"block {block.label} GetTuple obj")
     parts = types.tuple_types(src.typ)
@@ -749,9 +726,8 @@ def _check_get_tuple(ctx, block, instr):
 
 
 def _check_enum_test(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} EnumTest dest")
     src = local(instr.obj, f"block {block.label} EnumTest obj")
     if src.typ != instr.typ:
@@ -767,9 +743,8 @@ def _check_enum_test(ctx, block, instr):
 
 
 def _check_get_variant_field(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} GetVariantField dest")
     src = local(instr.obj, f"block {block.label} GetVariantField obj")
     if src.typ != instr.typ:
@@ -789,9 +764,8 @@ def _check_get_variant_field(ctx, block, instr):
 
 
 def _check_release_variant(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types = ctx.fn, ctx.types
     local = ctx.local
-    program_functions = ctx.functions
     loc = local(instr.local, f"block {block.label} ReleaseVariant")
     if loc.typ != instr.typ:
         _fail(fn, f"ReleaseVariant local has type {loc.typ}, expected {instr.typ}")
@@ -810,9 +784,8 @@ def _check_release_variant(ctx, block, instr):
 
 
 def _check_text_length(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} TextLength dest")
     src = local(instr.source, f"block {block.label} TextLength source")
     if instr.operand_typ not in TEXT_TYPES or src.typ != instr.operand_typ:
@@ -824,9 +797,8 @@ def _check_text_length(ctx, block, instr):
 
 
 def _check_text_equal(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} TextEqual dest")
     left = local(instr.left, f"block {block.label} TextEqual left")
     right = local(instr.right, f"block {block.label} TextEqual right")
@@ -839,9 +811,8 @@ def _check_text_equal(ctx, block, instr):
 
 
 def _check_text_convert(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, defined, writes = ctx.fn, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} TextConvert dest")
     src = local(instr.source, f"block {block.label} TextConvert source")
     if instr.from_typ not in TEXT_TYPES or instr.to_typ not in TEXT_TYPES:
@@ -853,7 +824,7 @@ def _check_text_convert(ctx, block, instr):
 
 
 def _check_fn_ref(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
     program_functions = ctx.functions
     dest = local(instr.dest, f"block {block.label} FnRef dest")
@@ -880,9 +851,8 @@ def _check_fn_ref(ctx, block, instr):
 
 
 def _check_invoke(ctx, block, instr):
-    fn, types, locals_by_id, defined, writes, evidence = (ctx.fn, ctx.types, ctx.locals, ctx.defined, ctx.writes, ctx.evidence)
+    fn, types, defined, writes = ctx.fn, ctx.types, ctx.defined, ctx.writes
     local = ctx.local
-    program_functions = ctx.functions
     func = local(instr.func, f"block {block.label} Invoke func")
     sig = types.fn_ptr_sig(func.typ)
     if sig is None:

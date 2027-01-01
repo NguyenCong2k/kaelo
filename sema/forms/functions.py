@@ -5,14 +5,14 @@ replaced here, once the types of their operands are known.
 """
 from __future__ import annotations
 
-from sema.common import is_int_lit
+from sema.common import counts_back
 
 import re
 
 from core.layout import INT_TYPES, NUM_TYPES
 from core.tree import (
     AssignStmt, BoolOp, Binary, Call, Cast, Compare, ExprStmt, Field, InOutArg, Index, Lit, Match, MatchArm, MatchPattern,
-    MethodCall, PatternBind, RangeExpr, Unary, render, replace,
+    MethodCall, PatternBind, RangeExpr, render, replace,
 )
 from core.diagnostics import ErrorCode
 from syntax.expressions import SPEC
@@ -310,12 +310,9 @@ class _FunctionMixin:
             replace(x, suffix=typ, node_id=self._new(x, Lit, value=0).node_id) if isinstance(x, Lit) else x
             for x in (rng.start, rng.end)))
 
-    def _counts_back(self, index) -> bool:
-        return isinstance(index, Unary) and index.op == "-" and is_int_lit(index.operand)
-
     def _from_end(self, obj, index):
         """`v[-1]` is `v[v.len - 1]`."""
-        if not self._counts_back(index) or has_call(obj):
+        if not counts_back(index) or has_call(obj):
             return index
         return self._new(index, Binary, op="-", left=self._new(index, Field, obj=self._again(obj), name="len"),
                          right=self._number(index, index.operand.value))

@@ -9,7 +9,7 @@ from typing import Any, Callable, NamedTuple
 from core.config import BuildConfig
 from core.layout import INT_TYPES, PRIM_SIZES, SIGNED_INTS, in_memory
 from core.ops import MUTATING_KINDS
-from core.tree import Binary, BlockExpr, Call, Cast, IfExpr, Lit, Match, Var, operands
+from core.tree import Binary, BlockExpr, Call, Cast, IfExpr, Lit, Match, Unary, Var, operands
 from core.types import LIVE, args_of, element, is_a, is_shared, split_tuple_types
 
 NUMBER_METHODS = {  # name: (the numbers that have it, how many more numbers it takes, what it gives; None: the same type)
@@ -486,3 +486,22 @@ def pair_key(typ) -> str | None:
     """The key type of a map or a set whose keys are tuples."""
     key = element(typ, "HashSet", "HashMap") or ""
     return key if key.startswith("(") else None
+
+
+def is_float_lit(node) -> bool:
+    return isinstance(node, Lit) and isinstance(node.value, float)
+
+
+def is_numeric_lit(node) -> bool:
+    if is_int_lit(node) or is_float_lit(node):
+        return True
+    if isinstance(node, Unary) and node.op == "-":
+        return is_int_lit(node.operand) or is_float_lit(node.operand)
+    if (isinstance(node, IfExpr) and not node.unsafe and not node.then_stmts and not node.else_stmts
+            and node.then_expr is not None and node.else_expr is not None):
+        return is_numeric_lit(node.then_expr) and is_numeric_lit(node.else_expr)
+    return False
+
+
+def counts_back(index) -> bool:
+    return isinstance(index, Unary) and index.op == "-" and is_int_lit(index.operand)

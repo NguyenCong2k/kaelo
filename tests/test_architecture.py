@@ -444,10 +444,26 @@ class Architecture(unittest.TestCase):
                         for target in owners.get(node.attr, set()) - {name}:
                             edges.add((name, target))
                             refs += 1
-        self.assertEqual(19, len(classes))
-        self.assertLessEqual(len(edges), 126, f"checker mixins gained cross-class calls: {sorted(edges)}")
-        self.assertLessEqual(refs, 1670)
-        self.assertLessEqual(methods, 356)
+        self.assertLessEqual(len(classes), 19)
+        self.assertLessEqual(len(edges), 124, f"checker mixins gained cross-class calls: {sorted(edges)}")
+        self.assertLessEqual(refs, 1659)
+        self.assertLessEqual(methods, 353)
+
+    def test_mir_handler_tables_cover_every_instruction_and_builtin(self):
+        """Verifier, interpreter and builtin executor keep an explicit handler for every MIR kind."""
+        from mir import builtins, interpret, ir, verify
+        instructions = {
+            ir.Const, ir.Copy, ir.Alias, ir.Binary, ir.Unary, ir.Compare, ir.Cast, ir.Call, ir.Intrinsic,
+            ir.Move, ir.Drop, ir.Forget, ir.MakeStruct, ir.MakeEnum, ir.MakeTuple, ir.GetField, ir.GetTuple,
+            ir.EnumTest, ir.GetVariantField, ir.ReleaseVariant, ir.TextLength, ir.TextEqual, ir.TextConvert,
+            ir.Builtin, ir.FnRef, ir.Invoke,
+        }
+        self.assertEqual(instructions, set(verify._HANDLERS))
+        self.assertEqual(instructions, set(interpret._RUN_HANDLERS) | set(interpret._RUN_INLINE))
+        self.assertFalse(set(interpret._RUN_HANDLERS) & set(interpret._RUN_INLINE))
+        self.assertEqual(set(builtins.SUPPORTED_KINDS), set(builtins._EXEC_HANDLERS))
+        for rule in builtins.BUILTIN_RULES.values():
+            self.assertTrue(not rule.check or rule.check in builtins._CUSTOM_CHECKS, rule)
 
     def test_the_map_is_complete(self):
         text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")

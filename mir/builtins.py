@@ -807,9 +807,7 @@ class _Exec:
 
 
 def _execute_core(x: _Exec):
-    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
-        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
-        x.destroy, x.write, x.clone, x.invoke)
+    kind, recv, rest, rtype, result_typ, types = x.kind, x.recv, x.rest, x.rtype, x.result_typ, x.types
     targs = x.targs
     if kind == "__len":
         targs(0)
@@ -877,9 +875,7 @@ def _execute_core(x: _Exec):
 
 
 def _execute_vectors(x: _Exec):
-    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
-        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
-        x.destroy, x.write, x.clone, x.invoke)
+    kind, recv, rest, rtypes, rtype, result_typ, meta, types, destroy, clone = x.kind, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.types, x.destroy, x.clone
     targs = x.targs
     if kind == "vec_new":
         elem = types.vec_elem(result_typ)
@@ -1010,9 +1006,7 @@ def _execute_vectors(x: _Exec):
 
 
 def _execute_sequences(x: _Exec):
-    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
-        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
-        x.destroy, x.write, x.clone, x.invoke)
+    kind, recv, rest, rtypes, rtype, result_typ, meta, types, clone, invoke = x.kind, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.types, x.clone, x.invoke
     targs = x.targs
     if kind == "lib_sort_by":
         if invoke is None:
@@ -1119,9 +1113,7 @@ def _execute_sequences(x: _Exec):
 
 
 def _execute_maps(x: _Exec):
-    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
-        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
-        x.destroy, x.write, x.clone, x.invoke)
+    kind, recv, rest, rtype, result_typ, types, destroy, clone = x.kind, x.recv, x.rest, x.rtype, x.result_typ, x.types, x.destroy, x.clone
     targs = x.targs
     if kind == "lib_map_new":
         kt, vt = types.map_parts(result_typ)
@@ -1231,9 +1223,7 @@ def _execute_maps(x: _Exec):
 
 
 def _execute_shared(x: _Exec):
-    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
-        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
-        x.destroy, x.write, x.clone, x.invoke)
+    kind, recv, rest, result_typ = x.kind, x.recv, x.rest, x.result_typ
     targs = x.targs
     if kind == "lib_mutex_new":
         if len(rest) != 1 or recv is not None:
@@ -1307,9 +1297,7 @@ def _execute_shared(x: _Exec):
 
 
 def _execute_text(x: _Exec):
-    kind, args, recv, rest, rtypes, rtype, result_typ, meta, has_receiver, types, destroy, write, clone, invoke = (
-        x.kind, x.args, x.recv, x.rest, x.rtypes, x.rtype, x.result_typ, x.meta, x.has_receiver, x.types,
-        x.destroy, x.write, x.clone, x.invoke)
+    kind, recv, rest, rtype, result_typ, types, write = x.kind, x.recv, x.rest, x.rtype, x.result_typ, x.types, x.write
     targs = x.targs
     if kind in ("lib_new", "lib_from_str"):
         if kind == "lib_new":

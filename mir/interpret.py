@@ -270,10 +270,48 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
             budget[0] -= 1
             if budget[0] < 0:
                 raise MirFuelExhausted("step limit")
-            handler = _RUN_HANDLERS.get(type(instr))
-            if handler is None:
-                raise MirTrap(f"unknown instruction {type(instr).__name__}")
-            handler(ctx, instr)
+            t = type(instr)
+            if t is Const:
+                if instr.typ in ("Str", "String"):
+                    env[instr.dest] = TextValue.from_str(instr.value)
+                else:
+                    env[instr.dest] = scalar_const(instr.value, instr.typ)
+            elif t is Copy:
+                value = read(instr.source)
+                source_typ = ctx.locals[instr.source].typ
+                if isinstance(value, (ArrayValue, tuple, StructValue, EnumValue)):
+                    value = copy_value(value, source_typ, ctx.types)
+                env[instr.dest] = value
+            elif t is Alias:
+                env[instr.dest] = read(instr.source)
+            elif t is Move:
+                value = env.pop(instr.source, _EMPTY)
+                if value is _EMPTY:
+                    raise MirTrap(f"move of uninitialized local {instr.source}")
+                env[instr.dest] = value
+            elif t is Binary:
+                a, b = env.get(instr.left), env.get(instr.right)
+                if a is _EMPTY or b is _EMPTY or a is None or b is None:
+                    raise MirTrap("read of uninitialized local")
+                env[instr.dest] = binary(instr.op, a, b, instr.typ)
+            elif t is Unary:
+                v = env.get(instr.operand)
+                if v is None:
+                    raise MirTrap("read of uninitialized local")
+                env[instr.dest] = unary(instr.op, v, instr.typ)
+            elif t is Compare:
+                a, b = env.get(instr.left), env.get(instr.right)
+                if a is None or b is None:
+                    raise MirTrap("read of uninitialized local")
+                env[instr.dest] = compare(instr.op, a, b)
+            elif t is Cast:
+                v = read(instr.source)
+                env[instr.dest] = cast(v, instr.from_typ, instr.to_typ, instr.checked)
+            else:
+                handler = _RUN_HANDLERS.get(t)
+                if handler is None:
+                    raise MirTrap(f"unknown instruction {type(instr).__name__}")
+                handler(ctx, instr)
         budget[0] -= 1
         if budget[0] < 0:
             raise MirFuelExhausted("step limit")
@@ -309,103 +347,35 @@ def _run_function(program: MirProgram, types: TypeTable, fn: MirFunction, args, 
             raise MirTrap(f"unknown terminator {type(term).__name__}")
 
 
-def _run_const(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    if instr.typ in ("Str", "String"):
-        env[instr.dest] = TextValue.from_str(instr.value)
-    else:
-        env[instr.dest] = scalar_const(instr.value, instr.typ)
 
 
-def _run_copy(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    value = read(instr.source)
-    source_typ = locals_by_id[instr.source].typ
-    if isinstance(value, ArrayValue) or isinstance(value, tuple) or isinstance(value, StructValue) or isinstance(value, EnumValue):
-        value = copy_value(value, source_typ, types)
-    env[instr.dest] = value
 
 
-def _run_alias(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    env[instr.dest] = read(instr.source)
 
 
-def _run_move(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    value = env.pop(instr.source, _EMPTY)
-    if value is _EMPTY:
-        raise MirTrap(f"move of uninitialized local {instr.source}")
-    if instr.dest != instr.source:
-        env[instr.dest] = value
-    else:
-        env[instr.dest] = value
 
 
 def _run_drop(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    drop_local = ctx.drop_local
     drop_local(instr.local)
 
 
 def _run_forget(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
     env.pop(instr.local, None)
 
 
-def _run_binary(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    a, b = env.get(instr.left), env.get(instr.right)
-    if a is _EMPTY or b is _EMPTY or a is None or b is None:
-        raise MirTrap("read of uninitialized local")
-    env[instr.dest] = binary(instr.op, a, b, instr.typ)
 
 
-def _run_unary(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    v = env.get(instr.operand)
-    if v is None:
-        raise MirTrap("read of uninitialized local")
-    env[instr.dest] = unary(instr.op, v, instr.typ)
 
 
-def _run_compare(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    a, b = env.get(instr.left), env.get(instr.right)
-    if a is None or b is None:
-        raise MirTrap("read of uninitialized local")
-    env[instr.dest] = compare(instr.op, a, b)
 
 
-def _run_cast(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
-    v = read(instr.source)
-    env[instr.dest] = cast(v, instr.from_typ, instr.to_typ, instr.checked)
 
 
 def _run_call(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
+    env, types, funcs = ctx.env, ctx.types, ctx.funcs
     program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
     vals = []
     for aid in instr.args:
         if aid not in env:
@@ -439,9 +409,7 @@ def _run_call(ctx, instr):
 
 
 def _run_intrinsic(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
     vals = []
     for aid in instr.args:
         if aid not in env:
@@ -451,9 +419,8 @@ def _run_intrinsic(ctx, instr):
 
 
 def _run_make_struct(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env, types = ctx.env, ctx.types
+    read = ctx.read
     vals = [read(aid) for aid in instr.fields]
     for aid, ft in zip(instr.fields, types.field_types(instr.typ)):
         if types.is_owned(ft):
@@ -462,9 +429,8 @@ def _run_make_struct(ctx, instr):
 
 
 def _run_make_enum(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env, types = ctx.env, ctx.types
+    read = ctx.read
     vals = [read(aid) for aid in instr.fields]
     payload = types.variant_types(instr.typ, instr.variant)
     for aid, ft in zip(instr.fields, payload):
@@ -474,9 +440,8 @@ def _run_make_enum(ctx, instr):
 
 
 def _run_make_tuple(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env, types = ctx.env, ctx.types
+    read = ctx.read
     parts = types.tuple_types(instr.typ) or ()
     vals = [read(aid) for aid in instr.items]
     for aid, ft in zip(instr.items, parts):
@@ -486,9 +451,8 @@ def _run_make_tuple(ctx, instr):
 
 
 def _run_get_field(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
+    read = ctx.read
     obj = read(instr.obj)
     if not isinstance(obj, StructValue) or obj.typ != instr.typ:
         raise MirTrap(f"value is not struct {instr.typ}")
@@ -498,9 +462,8 @@ def _run_get_field(ctx, instr):
 
 
 def _run_get_tuple(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
+    read = ctx.read
     obj = read(instr.obj)
     if not isinstance(obj, tuple) or not 0 <= instr.index < len(obj):
         raise MirTrap(f"tuple index {instr.index} out of range")
@@ -508,9 +471,8 @@ def _run_get_tuple(ctx, instr):
 
 
 def _run_enum_test(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
+    read = ctx.read
     obj = read(instr.obj)
     if not isinstance(obj, EnumValue) or obj.typ != instr.typ:
         raise MirTrap(f"value is not enum {instr.typ}")
@@ -518,9 +480,8 @@ def _run_enum_test(ctx, instr):
 
 
 def _run_get_variant_field(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
+    read = ctx.read
     obj = read(instr.obj)
     if not isinstance(obj, EnumValue) or obj.typ != instr.typ:
         raise MirTrap(f"value is not enum {instr.typ}")
@@ -530,9 +491,8 @@ def _run_get_variant_field(ctx, instr):
 
 
 def _run_release_variant(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env, types = ctx.env, ctx.types
+    destroy = ctx.destroy
     value = env.pop(instr.local, _EMPTY)
     if value is _EMPTY:
         raise MirTrap(f"release of uninitialized local {instr.local}")
@@ -548,16 +508,14 @@ def _run_release_variant(ctx, instr):
 
 
 def _run_fn_ref(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
     env[instr.dest] = FunctionValue(instr.callee)
 
 
 def _run_invoke(ctx, instr):
     env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
     program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    read = ctx.read
     func = read(instr.func)
     if not isinstance(func, FunctionValue):
         raise MirTrap("function pointer is null or not callable")
@@ -586,7 +544,7 @@ def _run_invoke(ctx, instr):
 def _run_builtin(ctx, instr):
     env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
     program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    destroy = ctx.destroy
     vals = []
     for aid in instr.args:
         if aid not in env:
@@ -625,9 +583,8 @@ def _run_builtin(ctx, instr):
 
 
 def _run_text_length(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
+    read = ctx.read
     value = read(instr.source)
     if not isinstance(value, TextValue):
         raise MirTrap("text operation on a non-text value")
@@ -635,9 +592,8 @@ def _run_text_length(ctx, instr):
 
 
 def _run_text_equal(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
+    read = ctx.read
     left, right = read(instr.left), read(instr.right)
     if not isinstance(left, TextValue) or not isinstance(right, TextValue):
         raise MirTrap("text comparison on a non-text value")
@@ -645,9 +601,8 @@ def _run_text_equal(ctx, instr):
 
 
 def _run_text_convert(ctx, instr):
-    env, types, locals_by_id, funcs = ctx.env, ctx.types, ctx.locals, ctx.funcs
-    program, depth, budget, output = ctx.program, ctx.depth, ctx.budget, ctx.output
-    read, destroy, drop_local = ctx.read, ctx.destroy, ctx.drop_local
+    env = ctx.env
+    read = ctx.read
     value = read(instr.source)
     if not isinstance(value, TextValue):
         raise MirTrap("text conversion on a non-text value")
@@ -655,16 +610,8 @@ def _run_text_convert(ctx, instr):
 
 
 _RUN_HANDLERS = {
-    Const: _run_const,
-    Copy: _run_copy,
-    Alias: _run_alias,
-    Move: _run_move,
     Drop: _run_drop,
     Forget: _run_forget,
-    Binary: _run_binary,
-    Unary: _run_unary,
-    Compare: _run_compare,
-    Cast: _run_cast,
     Call: _run_call,
     Intrinsic: _run_intrinsic,
     MakeStruct: _run_make_struct,
@@ -682,6 +629,7 @@ _RUN_HANDLERS = {
     TextEqual: _run_text_equal,
     TextConvert: _run_text_convert,
 }
+_RUN_INLINE = (Const, Copy, Alias, Move, Binary, Unary, Compare, Cast)
 
 
 

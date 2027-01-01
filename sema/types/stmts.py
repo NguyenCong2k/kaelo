@@ -18,6 +18,7 @@ from sema.names.library import is_map
 from core.flow import is_panic
 from core.types import args_of, is_a, is_ptr, list_elem, made, own_elem, slice_elem, split_tuple_types, stored_key, vec_elem
 from sema.common import is_int_lit, is_none_value, kept_type, NEVER, STATIC_BORROW, OpenVar, VarInfo, _Abort, is_borrow_type, merge_borrows, storage_origins
+from sema.common import is_numeric_lit, counts_back
 from sema.forms.adapt import _Again
 from sema.forms.methods import kind_of
 from sema.forms.rewrite import TEXT, has_call
@@ -510,7 +511,7 @@ class _StmtsMixin:
         """`m[key()] = v`, `rows[next()][-1] = v`: what is made for the place gets a name."""
         part = stmt.target
         while isinstance(part, (Field, TupleIndex, Index)):
-            if isinstance(part, Index) and (self._counts_back(part.index) and has_call(part.obj) or is_map(self.check_expr(part.obj, scopes))):
+            if isinstance(part, Index) and (counts_back(part.index) and has_call(part.obj) or is_map(self.check_expr(part.obj, scopes))):
                 self.check_expr(stmt.target, scopes)
                 block = self.now.places.get(self._final(stmt.target).node_id)
                 if block is None:
@@ -802,12 +803,12 @@ class _StmtsMixin:
                    if typ in FLOAT_TYPES else None)
 
     def check_range(self, rng: RangeExpr, scopes, expected=None) -> str:
-        if is_int_lit(rng.start) and not self._is_numeric_lit(rng.end):
+        if is_int_lit(rng.start) and not is_numeric_lit(rng.end):
             end_t = self.check_expr(rng.end, scopes)
             if end_t not in INT_TYPES:
                 self._no_range(rng, rng.end, end_t)
             start_t = self.check_expr(rng.start, scopes, expected=end_t)
-        elif is_int_lit(rng.end) and not self._is_numeric_lit(rng.start):
+        elif is_int_lit(rng.end) and not is_numeric_lit(rng.start):
             start_t = self.check_expr(rng.start, scopes)
             if start_t not in INT_TYPES:
                 self._no_range(rng, rng.start, start_t)

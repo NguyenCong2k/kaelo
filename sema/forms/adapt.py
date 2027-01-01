@@ -23,6 +23,7 @@ from syntax.types import shown
 from sema.names.namespace import BOX
 from sema.forms.rewrite import TEXT, has_call, is_place
 from sema.common import NEVER, int_bits, int_range, is_borrow_type, kept_type, is_none_value, is_int_lit, widens
+from sema.common import is_numeric_lit
 
 WORDS = ("i64", "isize", "usize")  # converted into each other, with a check that the value fits
 UNKNOWN = {"Vec[?]": "list", "HashMap[?,?]": "map", "HashSet[?]": "set"}  # containers without an element yet
@@ -654,10 +655,10 @@ class _AdaptMixin:
         types = [kept_type(self.check_expr(x, scopes)) if not is_none_value(x, scopes) else "?" for x in items]
         if not types:
             return "?"
-        known = [t for x, t in zip(items, types) if t != "?" and not self._is_numeric_lit(x)] or [t for t in types if t != "?"] or types
+        known = [t for x, t in zip(items, types) if t != "?" and not is_numeric_lit(x)] or [t for t in types if t != "?"] or types
         best = known[0]
         for t in known:
-            best = t if widens(best, t) or best == "i64" and t == "f64" and all(map(self._is_numeric_lit, items)) else best
+            best = t if widens(best, t) or best == "i64" and t == "f64" and all(map(is_numeric_lit, items)) else best
         return self._optional(best, e) if "?" in types and "?" not in best and not is_a(best, "Option") else best
 
     def _text(self, at, parts, scopes) -> IfExpr:
@@ -710,7 +711,7 @@ class _AdaptMixin:
             parts.append(first.right)
             first = first.left
         parts = [first, *reversed(parts)]
-        if e.op != "+" or self._is_numeric_lit(first) or self.check_expr(first, scopes) not in TEXT:
+        if e.op != "+" or is_numeric_lit(first) or self.check_expr(first, scopes) not in TEXT:
             return None
         for part in parts[1:]:
             typ = self.check_expr(part, scopes)

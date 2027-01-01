@@ -11,6 +11,7 @@ from core.tree import Call, ClosureExpr, InOutArg, Lit, NamedArg, TupleLit, Var
 from core.diagnostics import ErrorCode
 from syntax.parser import parse_source
 from sema.common import kept_type, VarInfo, _Abort, is_borrow_type, widens
+from sema.common import is_numeric_lit
 from core.templates import KNOWN, fill, with_types
 from core.types import TypeNode, args_of, is_a, parse_fn_ptr_type, type_node
 from sema.names.namespace import ResolutionError
@@ -137,10 +138,10 @@ class _InstancesMixin:
             self._match_type(type_node(fn.return_type), expected, guess, params, None)
             found = {**guess, **found}
         settled = set(found)
-        for pattern, arg in sorted(later, key=lambda pair: 2 * isinstance(pair[1], ClosureExpr) or not self._is_numeric_lit(pair[1])):
+        for pattern, arg in sorted(later, key=lambda pair: 2 * isinstance(pair[1], ClosureExpr) or not is_numeric_lit(pair[1])):
             if isinstance(arg, ClosureExpr):
                 self._match_closure(pattern, arg, found, params, scopes)
-            elif not _known(pattern, settled if self._is_numeric_lit(arg) else found, params):
+            elif not _known(pattern, settled if is_numeric_lit(arg) else found, params):
                 self._match_type(pattern, self.check_expr(arg, scopes), found, params, arg)
         for p in params:
             if p not in found:
@@ -152,7 +153,7 @@ class _InstancesMixin:
 
     def _open_ended(self, e) -> bool:
         """Can `e` have more than one type, so that the other arguments decide?"""
-        if self._is_numeric_lit(e) or isinstance(e, TupleLit) and any(self._open_ended(x) for x in e.items):
+        if is_numeric_lit(e) or isinstance(e, TupleLit) and any(self._open_ended(x) for x in e.items):
             return True
         return isinstance(e, Var) and e.name == "None" or isinstance(e, Call) and (
             e.name in ("__list", "__map", "__repeat") and (not e.args or e.name != "__map" and self._open_ended(e.args[0])) or e.name in ("Ok", "Err") or e.name.endswith("::new"))
@@ -165,7 +166,7 @@ class _InstancesMixin:
                 actual = kept_type(actual)
             before = found.get(pattern.head)
             if before is None or before != actual and (widens(before, actual) or (before, actual) == ("i64", "f64")
-                                                      and self._is_numeric_lit(arg)):
+                                                      and is_numeric_lit(arg)):
                 found[pattern.head] = actual
             return
         if pattern.head.startswith("fn("):

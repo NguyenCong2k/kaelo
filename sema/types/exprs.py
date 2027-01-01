@@ -14,7 +14,8 @@ from core.tree import (
 from core.diagnostics import ErrorCode
 from core.flow import always_leaves, is_catch_all
 from sema.types.holes import check_hole
-from sema.common import STATIC_BORROW, is_block_expr, is_borrow_type, BINARY_OPS, VarInfo, int_range, storage_origins, is_int_lit, held_type, is_none_value, pair_key
+from sema.common import STATIC_BORROW, is_block_expr, is_borrow_type, BINARY_OPS, VarInfo, int_range, storage_origins, held_type, is_none_value, pair_key
+from sema.common import is_numeric_lit, counts_back
 from sema.owners.places import paths_conflict
 from sema.forms.adapt import UNKNOWN, common_type
 from sema.forms.closures import CLOSURE
@@ -50,10 +51,6 @@ class _Meet(Exception):
 
 
 class ExpressionsMixin:
-    @staticmethod
-    def _is_float_lit(node) -> bool:
-        return isinstance(node, Lit) and isinstance(node.value, float)
-
     def _branch_borrow(self, tail, typ, scopes):
         rec = dict(self._borrow_record(tail), kind="if_slice", elem=slice_elem(typ))
         if slice_elem(typ) is not None:
@@ -74,15 +71,6 @@ class ExpressionsMixin:
             return t
         own = "String" if t == "Str" else slice_elem(t) and made("Vec", slice_elem(t))
         return self._fit(tail, t, own, scopes, in_old) if own else t
-
-    def _is_numeric_lit(self, node) -> bool:
-        if is_int_lit(node) or self._is_float_lit(node):
-            return True
-        if isinstance(node, Unary) and node.op == "-":
-            return is_int_lit(node.operand) or self._is_float_lit(node.operand)
-        if isinstance(node, IfExpr) and not node.unsafe and not node.then_stmts and not node.else_stmts and node.then_expr is not None and node.else_expr is not None:
-            return self._is_numeric_lit(node.then_expr) and self._is_numeric_lit(node.else_expr)
-        return False
 
     def _store(self, e, typ: str) -> str:
         if is_a(typ, "Option", "Result"):
@@ -105,8 +93,8 @@ class ExpressionsMixin:
 
     def _check_pair(self, left, right, scopes, allowed: set[str], in_old: bool, expected=None):
         exp = expected if expected in allowed else None
-        l_lit = self._is_numeric_lit(left)
-        r_lit = self._is_numeric_lit(right)
+        l_lit = is_numeric_lit(left)
+        r_lit = is_numeric_lit(right)
         if l_lit and not r_lit:
             rt = self.check_expr(right, scopes, expected=exp, in_old=in_old, operand=True)
             lt = self.check_expr(left, scopes, expected=rt if rt in allowed else None, in_old=in_old)
@@ -494,13 +482,13 @@ class ExpressionsMixin:
         allowed = NUM_TYPES if e.op in ("+", "-", "*", "/", "+%", "-%", "*%") else INT_TYPES
         if self._check_text_sum(e, scopes):
             return "String"
-        left = self.check_expr(e.left, scopes) if e.op in OPERATORS and not self._is_numeric_lit(e.left) else None
+        left = self.check_expr(e.left, scopes) if e.op in OPERATORS and not is_numeric_lit(e.left) else None
         if left in self.structs and self._has_method(left, OPERATORS[e.op]):
             call = self._new(e, MethodCall, obj=e.left, name=OPERATORS[e.op], args=(e.right,))
             return self._replace(e, call, scopes, in_old)
         if e.op == "*" and isinstance(e.left, (Lit, Var, Call)) and self.check_expr(e.left, scopes) in ("Str", "String"):
             return self._replace(e, self._std(e, "text_repeat", e.left, e.right), scopes, in_old)
-        if e.op == "+" and not self._is_numeric_lit(e.left):
+        if e.op == "+" and not is_numeric_lit(e.left):
             elem = vec_elem(self.check_expr(e.left, scopes) or "")
             if elem and elem != "?":
                 return self._replace(e, self._std(e, "joined_lists", e.left, e.right), scopes, in_old)
@@ -712,7 +700,7 @@ class ExpressionsMixin:
     def _compared(self, left, right, scopes, in_old=False):
         """The types of two values that are compared; what is written as a literal takes the type of the other one."""
         def literal(x):
-            return self._is_numeric_lit(x) or isinstance(x, TupleLit) or isinstance(x, Call) and x.name in ("__list", "__repeat") \
+            return is_numeric_lit(x) or isinstance(x, TupleLit) or isinstance(x, Call) and x.name in ("__list", "__repeat") \
                 or isinstance(x, Var) and x.name == "None"
 
         def wanted(typ):
@@ -1038,7 +1026,7 @@ class ExpressionsMixin:
             return self._replace(e, part, scopes, in_old)
         if self._box_of(obj_t):
             return self._replace(e, self._new(e, Index, obj=self._unboxed(e.obj), index=e.index), scopes, in_old)
-        if self._counts_back(e.index) and has_call(e.obj) and not in_old:  # the length is asked too, but nothing is called twice
+        if counts_back(e.index) and has_call(e.obj) and not in_old:  # the length is asked too, but nothing is called twice
             lets = []
             whole = self._named(e.obj, lets, later=(e.index,))
             return self._replace(e, self._after(e, tuple(lets), self._new(e, Index, obj=whole, index=e.index)), scopes, in_old)
