@@ -18,7 +18,7 @@ from __future__ import annotations
 from core.c_abi import c_ext
 from core.layout import INT_TYPES, PRIM_SIZES
 from core.tree import (
-    AssignStmt, Binary, BoolOp, BreakStmt, Cast, Compare, CompoundAssignStmt, ContinueStmt,
+    AssignStmt, Binary, BoolOp, BreakStmt, Call, Cast, Compare, CompoundAssignStmt, ContinueStmt,
     ExprStmt, Field, ForStmt, IfExpr, IfStmt, Index, LetStmt, Lit, RangeExpr, ReturnStmt, Unary,
     Var, WhileStmt, walk,
 )
@@ -30,7 +30,7 @@ PILOT_INT_TYPES = frozenset(t for t in INT_TYPES if PRIM_SIZES.get(t, 16) <= 8)
 _ALLOWED_AST = (
     Lit, Var, Binary, Unary, Cast, Compare, BoolOp, IfExpr, IfStmt, ForStmt, WhileStmt,
     LetStmt, AssignStmt, CompoundAssignStmt, ReturnStmt, BreakStmt, ContinueStmt, ExprStmt,
-    RangeExpr, Index, Field,
+    RangeExpr, Index, Field, Call,
 )
 
 
@@ -83,8 +83,8 @@ def _precheck(tf) -> str | None:
     return None
 
 
-def _mir_gate(fn, evidence: dict[int, dict]) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Cast as MCast, Compare as MCompare, Const, Copy, Jump, Return, Trap, Unary as MUnary, Unreachable
+def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Jump, Return, Trap, Unary as MUnary, Unreachable
 
     if fn.return_type is not None and not _is_scalar(fn.return_type):
         return f"return type {fn.return_type}"
@@ -101,11 +101,40 @@ def _mir_gate(fn, evidence: dict[int, dict]) -> str | None:
             return f"missing parameter local {pid}"
         if mode == "inout" and not _is_slice(loc.typ):
             return "inout scalar parameter"
-    allowed = (Const, Copy, Alias, MBinary, MUnary, MCompare, MCast, Builtin, Jump, Branch, Return, Unreachable)
+    allowed = (Const, Copy, Alias, MBinary, MUnary, MCompare, MCast, Builtin, MCall,
+               Jump, Branch, Return, Unreachable)
     for block in fn.blocks:
         for instr in block.instructions:
             if not isinstance(instr, allowed):
                 return f"instruction {type(instr).__name__} outside pilot"
+            if isinstance(instr, MCall):
+                if instr.inout:
+                    return "call with inout arguments"
+                if instr.return_type is not None and not _is_scalar(instr.return_type):
+                    return f"call return type {instr.return_type}"
+                for alid in instr.args:
+                    aloc = locals_.get(alid)
+                    if aloc is None or not _is_scalar(aloc.typ):
+                        return "call argument type"
+                if typed is None:
+                    return "typed program required for calls"
+                callee = typed.functions.get(instr.callee)
+                if callee is None:
+                    return f"call to unknown function {instr.callee}"
+                if of_library(callee.ast.span):
+                    return "call to library function"
+                if callee.ast.attributes:
+                    return "callee has attributes"
+                if callee.ast.name == "main":
+                    return "call to main"
+                cparams = [callee.param_types.get(p.node_id, p.type) for p in callee.ast.params]
+                if len(cparams) != len(instr.args) or any(not _is_scalar(t) for t in cparams):
+                    return "callee parameters outside pilot"
+                if any(p.mode == "inout" for p in callee.ast.params):
+                    return "callee has inout parameters"
+                if callee.ast.return_type not in (None, "void") and not _is_scalar(callee.ast.return_type):
+                    return f"callee return type {callee.ast.return_type}"
+                continue
             if isinstance(instr, MBinary):
                 if not _is_int(instr.typ):
                     return f"binary type {instr.typ}"
@@ -192,7 +221,7 @@ def try_emit(emitter) -> tuple[list[str] | None, str]:
     except KeyError:
         return None, "mir function missing"
     evidence = {node: dict(pairs) for node, pairs in fn.check_evidence}
-    reason = _mir_gate(fn, evidence)
+    reason = _mir_gate(fn, evidence, emitter.typed)
     if reason is not None:
         return None, reason
     # Once the gate accepts a function, emission is total: there is no half-emitted fallback.
@@ -223,9 +252,16 @@ class _MirPilot:
                        for i, block in enumerate(self.blocks)}
         self.slot = {loc.id: f"%ml{loc.id}" for loc in fn.locals}
         self._certified: dict[int, bool] = {}
+        self.dbg_sp: int | None = None
+        self._cur_node = emitter.fn
 
     # ---- helpers ----
     def line(self, line: str):
+        if (self.em.debug_info is not None and self.dbg_sp is not None
+                and "!dbg !" not in line and not line.endswith(":")):
+            node = self._cur_node if self._cur_node is not None else self.em.fn
+            loc = self.em.debug_info.location(self.dbg_sp, getattr(node, "span", None))
+            line = f"{line}, !dbg !{loc}"
         self.out.append("  " + line)
 
     def tmp(self, prefix: str = "m") -> str:
@@ -345,9 +381,15 @@ def _emit_function(p: _MirPilot) -> list[str]:
         else:
             params_ll.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}%arg_{pid}")
     sym = em.internal_symbol(em.canonical, False)
+    dbg_hdr = ""
+    if em.debug_info is not None:
+        fn_sp = getattr(em.fn, "span", None)
+        p.dbg_sp = em.debug_info.add_subprogram(
+            fn.name, sym.lstrip("@"), getattr(fn_sp, "file", None), getattr(fn_sp, "line", 1))
+        dbg_hdr = f" !dbg !{p.dbg_sp}"
     out = [
         f"; function {em.canonical} (MIR pilot)",
-        f"define internal {ret_attr}{ret_ll} {sym}({', '.join(params_ll)}) #0 {{",
+        f"define internal {ret_attr}{ret_ll} {sym}({', '.join(params_ll)}) #0{dbg_hdr} {{",
     ]
     allocas = []
     for loc in fn.locals:
@@ -371,16 +413,40 @@ def _emit_function(p: _MirPilot) -> list[str]:
                     p.line(f"store {em.ll_type(loc.typ)} %arg_{pid}, ptr {p.slot[pid]}, "
                            f"align {em.align_of(loc.typ)}")
         for instr in block.instructions:
+            site = getattr(instr, "site", None)
+            if site is None and hasattr(instr, "meta"):
+                site = dict(instr.meta).get("check_site")
+            if site is not None:
+                p._cur_node = p.node_for(site)
             _emit_instr(p, instr)
+        if getattr(block.terminator, "site", None) is not None:
+            p._cur_node = p.node_for(block.terminator.site)
         _emit_term(p, block.terminator)
     out.append("}")
     return out
 
 
 def _emit_instr(p: _MirPilot, instr) -> None:
-    from mir.ir import Alias, Binary as MBinary, Builtin, Cast as MCast, Compare as MCompare, Const, Copy, Unary as MUnary
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Unary as MUnary
 
     em = p.em
+    if isinstance(instr, MCall):
+        callee_tf = em.typed.functions[instr.callee]
+        sym = em.internal_symbol(callee_tf.canonical_name or callee_tf.ast.name,
+                                 em.needs_c_wrapper(callee_tf))
+        args_ir = []
+        for lid in instr.args:
+            loc = p.locals[lid]
+            args_ir.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}{p._load(lid)}")
+        if em.is_told(callee_tf):
+            raise _PilotUnsupported("call to function that takes a caller place")
+        if instr.return_type is None:
+            p.line(f"call void {sym}({', '.join(args_ir)})")
+        else:
+            ret_ll = em.ll_type(instr.return_type)
+            res = p.let(f"call {c_ext(instr.return_type)}{ret_ll} {sym}({', '.join(args_ir)})")
+            p._store(instr.dest, res)
+        return
     if isinstance(instr, Const):
         p._store(instr.dest, p._literal(instr.typ, instr.value))
         return
@@ -541,6 +607,7 @@ def _emit_term(p: _MirPilot, term) -> None:
             p.line(f"ret {p.em.ll_type(p.fn.return_type)} {value}")
     elif isinstance(term, Trap):
         node = p.node_for(term.site)
+        p._cur_node = node
         if p.em.config.debug_traps:
             place = p.em.place_of(node)
             where = p.em._cstr_const(term.reason or "trap", "tr")

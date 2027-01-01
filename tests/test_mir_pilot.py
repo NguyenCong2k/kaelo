@@ -138,9 +138,9 @@ class MirPilot(unittest.TestCase):
         self.assertEqual("mir", result.pilot["loop"])
         # Contracts are lowered to MIR (Trap + obligation_id) and use the same pilot path.
         self.assertEqual("mir", result.pilot["with_contract"])
+        self.assertEqual("mir", result.pilot["calls"])   # simple scalar internal call
         # `Box.get` arrives as a method canonical, everything else gives a clear reason.
         self.assertIn("parameter v type Vec[i64]", result.pilot["takes_vec"])
-        self.assertIn("source node Call outside pilot", result.pilot["calls"])
         self.assertIn("with_array", result.pilot)
         self.assertNotEqual("mir", result.pilot["with_array"])
         self.assertIn("method or generic function", result.pilot["Box__get"])
@@ -149,7 +149,6 @@ class MirPilot(unittest.TestCase):
         # The AST path is untouched when the flag is off.
         _typed, _text, old, _report = _generate(source, pilot=False)
         self.assertTrue(all(v == "pilot disabled" for v in old.pilot.values()))
-        self.assertIn("source node Call outside pilot", result.pilot["calls"])
 
     def test_pilot_contracts_require_ensure_old_match_ast(self):
         source = "\n".join([
@@ -215,6 +214,56 @@ class MirPilot(unittest.TestCase):
         _t, rel_text, rel_result, _rep = _generate(source, pilot=True, profile="release")
         self.assertEqual("mir", rel_result.pilot["inc"])
         self.assertNotIn("'require n >= 0' does not hold", rel_text)
+
+    def test_pilot_debug_metadata_and_contract_source_locations(self):
+        source = "\n".join([
+            "fn work(n: int) -> int require n > 0 { n + 1 }",
+            "fn main() -> int { work(2) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True, profile="debug")
+        self.assertEqual("mir", result.pilot["work"])
+        head = text[text.index("; function work (MIR pilot)"):]
+        self.assertIn("!dbg !", head)
+        self.assertIn("!DISubprogram", text)
+        self.assertIn("!DILocation", text)
+        self.assertIn("!llvm.dbg.cu", text)
+        # The debug location attached to the contract comparison points at the clause line (1).
+        self.assertIn("line: 1, column:", text)
+
+    def test_pilot_internal_scalar_calls_match_ast(self):
+        source = "\n".join([
+            "fn add(a: int, b: int) -> int { a + b }",
+            "fn calc(x: int) -> int { add(x, 2) * 2 }",
+            "fn main() -> int { calc(5) }",
+            "",
+        ])
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["add"])
+        self.assertEqual("mir", result.pilot["calc"])
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"call_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+            self.assertEqual(14, built[0][0])   # main returns calc(5) = (5 + 2) * 2
+        # Calls with inout or unsupported callee signatures fall back explicitly.
+        unsupported = "\n".join([
+            "fn bump(mut x: int) -> int { x += 1",
+            "  x }",
+            "fn use() -> int { var a = 1",
+            "  bump(mut a) }",
+            "fn main() -> int { use() }",
+            "",
+        ])
+        _t, _text, res2, _rep = _generate(unsupported, pilot=True)
+        self.assertNotEqual("mir", res2.pilot["use"])
+        reason = res2.pilot["use"].lower()
+        self.assertTrue("inout" in reason or "inoutarg" in reason, res2.pilot["use"])
 
     def test_pilot_native_values_memory_and_traps_match_ast(self):
         for debug in (False, True):

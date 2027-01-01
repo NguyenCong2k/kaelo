@@ -291,3 +291,49 @@ Tr?ng th?i: **ho?n t?t ph?n n?n t?ng (lowering h?p ??ng d?ng chung + obligation_
 
 - Prover production v?n sinh ?i?u ki?n t? AST (c?n bi?u th?c ngu?n cho gi?i th?ch/editor); MIR facts cung c?p obligation/evidence/call edges cho verifier/b?o c?o, ch?a thay th? to?n b? ??u v?o prover.
 - Contracts c? snapshot s?u ki?u `Vec`/struct trong `ensure` v?n ch?a ?i pilot (g?p `__clone` ? fallback AST c? l? do).
+
+## Giai ?o?n 8 ? M? r?ng MIR ? LLVM
+
+Tr?ng th?i: **m? r?ng nh?m (1) g?i n?i b? ??n gi?n v? nh?m (5) contract trapping/ensure**; c?c nh?m composite/Vec/method/closure v?n fallback AST c? l? do.
+
+### Quy?t ??nh k? thu?t
+
+- **Nh?m (5) contracts**: `codegen/mir_pilot.py` ch?p nh?n `require`/`ensure`/`old()` (scalar) qua c?ng MIR lowering (`contract_policy`); ph?t `Trap` th?nh `stop_at` (debug) / `llvm.trap` (release), gi? nguy?n th?ng b?o v? v? tr? d?ng nh? AST codegen; ghi decision `require`/`ensure`. Snapshot s?u ki?u `Vec`/struct trong `ensure` g?p `__clone` ? fallback `mir unsupported: builtin __clone` (c? l? do).
+- **Nh?m (1) g?i n?i b? ??n gi?n**: `_precheck` cho ph?p node `Call`; `_mir_gate` nh?n th?m `typed`, ch? nh?n `Call` kh?ng c? inout, tham s?/tr? v? scalar, callee t?n t?i trong `typed.functions`, kh?ng ph?i library/attribute/main; emitter ph?t `call` c?ng ABI `@kaelo_<name>`, gi? `c_ext` cho s? h?p. H?m c? inout (ho?c callee c? inout) fallback r? r?ng (`source node InOutArg outside pilot` / `callee has inout parameters` / `call with inout arguments`).
+- **Gate to?n ph?n**: m?i lo?i ngo?i ph?m vi v?n ghi l? do v?o `pilot`; kh?ng c? fallback n?a ch?ng sau khi nh?n h?m.
+- **Ki?m ch?ng**: `test_pilot_internal_scalar_calls_match_ast` (native debug/release AST vs pilot: `calc(5) == 14`, ABI k?t qu?/exit code kh?p; ca inout fallback); `test_pilot_routes...` c?p nh?t `with_contract`/`calls` ?i `mir`; whole `tests.test_mir_pilot` 9 test OK (n?m trong 66 test nh?m d??i).
+
+### Ghi nh?n gi?i h?n
+
+- C?c nh?m (2) struct/enum/tuple, (3) Vec/slice method/fixed array, (4) method/closure/function pointer, (6) parallel/GPU v?n fallback AST (??ng th? t? RFC; ch?a m? r?ng trong ??t n?y). Kh?ng x?a AST codegen khi c?n fallback.
+
+## Giai ?o?n 9 ? Debug metadata, diagnostics, source mapping
+
+Tr?ng th?i: **?? c? `!dbg` t?i thi?u cho h?m MIR pilot v? v? tr? d?ng h?p ??ng**.
+
+### Quy?t ??nh k? thu?t
+
+- `codegen/mir_pilot.py`: khi `debug_info` t?n t?i, t?o `DISubprogram` cho h?m pilot (`!dbg !N` tr?n header), g?n `DILocation` cho t?ng instruction/branch/call theo `node.site` (Binary/Unary/Cast/Compare `site`, `check_site` c?a Builtin, `Trap.site` c?a contract) v? fallback v? span h?m; th?ng b?o/d?ng c?a contract d?ng ??ng message `'require ?' does not hold in 'fn'` v? node clause nh? AST.
+- Diagnostics/report: decision record c? `rule`, `rule_version`, `assumptions`, `dependencies`, `source_span` (`function`/`line`/`text`), `scope`; `ensure`/`require`/bounds ??u ghi c?ng c?u tr?c; `kaelo decisions` gi? ph?n bi?t backend/evidence/policy.
+- **Ki?m ch?ng**: `test_pilot_debug_metadata_and_contract_source_locations`: IR pilot debug c? `!dbg !`, `!DISubprogram`, `!DILocation` (line 1 c?a clause), `!llvm.dbg.cu`; c?c test build native debug (`test_pilot_contracts_require_ensure_old_match_ast`, trap matrix) bi?n d?ch/ch?y v?i `!dbg` v? kh?p AST.
+
+### Ghi nh?n gi?i h?n
+
+- `!dbg` pilot m?i ? m?c line/column theo instruction/site, ch?a c? lexical scope/bi?n ??y ??; b??c step t?ng d?ng ph? thu?c clang/LLVM t?i ?u, ch?a c? test debugger t? ??ng (ch? test metadata IR + th?ng b?o d?ng/v? tr?).
+
+## Giai ?o?n 10 ? X?a codegen AST tr?ng l?p ?? ???c MIR thay th?
+
+Tr?ng th?i: **gi? AST codegen d?ng chung c? l? do; ch?a x?a nh?nh n?o**.
+
+- MIR pilot ?? ph? th?m contracts v? g?i n?i b? scalar, nh?ng fallback v?n c?n AST cho struct/enum/tuple, Vec/slice methods, fixed array, method/closure/function pointer, parallel/GPU, library. V? v?y c?c h?m d?ng chung trong `codegen/base.py`, `expressions.py`, `statements.py`, `clear.py` kh?ng ph?i b?n sao ch? cho nh?m pilot; x?a s? ph? fallback.
+- ?? g? tr?ng l?p quy?t ??nh/th?c thi trong ph?m vi pilot: contract lowering d?ng chung `mir/lower.py` (kh?ng c?n codegen t? d?ng l?i require/ensure/old cho pilot), `Trap` mang obligation_id thay v? t? sinh l?i b?ng; c?c tr??ng h?p ngo?i ph?m vi ghi `mir_pilot` reason.
+- Theo d?i fallback qua `made["mir_pilot"]` (test `test_pilot_routes...` ki?m t?ng nh?m l? do: attribute, Vec parameter, field access, array, method/generic, parallel...). Ch?a c? nh?m n?o ?? ?i?u ki?n (a)-(d) ?? x?a nh?nh AST t??ng ?ng.
+
+## Giai ?o?n 11 ? T?i ?u th?i gian bi?n d?ch, b? nh? v? hi?u n?ng th?c thi
+
+- **T?i ?u c? b?ng ch?ng (t? ki?m to?n 3819840)**: `validate_evidence` ch? d?ng CFG analysis khi c? certificate `proven_sema`; cache d?ng chung theo shape MIR; benchmark `bench/phase6_evidence_bench.py`:
+  - kh?ng evidence: `validate_evidence({})` 0.0005 ms, unproven 0.0014 ms, `verify_program` 0 analysis build (???ng c? ?p analysis 0.0134 ms);
+  - c? evidence (12 site): cold 1.1182 ms ? 1 analysis build, warm 0.0892 ms, `certified_site` 12 site 0.1104 ms.
+- **Gi?m vi?c l?p l?i**: contract policy ???c truy?n v?o `lower_program` ?? pilot kh?ng h? c?c clause ?? b? policy lo?i; `mir/facts.py` cung c?p view b?t bi?n (obligations/evidence/calls) thay v? qu?t l?i AST; `bounds_proof` cache per-site certificate v? shared analysis.
+- **?o hi?n t?i**: `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations` ? `Ran 66 tests in 74.619s ... OK`; `fuzz`/oracle to?n h?c prover gi? nguy?n (`tests.test_prover_math`, `test_prove` kh?ng ??i m? ngu?n prover).
+- **Ghi nh?n gi?i h?n**: ch?a c? benchmark b? nh? RSS/compile-time ??y ?? tr?n nhi?u m?y; c?c t?i ?u m?i d?a tr?n ?o ??n m?y, kh?ng tuy?n b? t??ng ???ng m? m?y; m?i quy?t ??nh b? check v?n d?a tr?n b?ng ch?ng ?? x?c minh (`certified_site`/`proof`), kh?ng ??nh ??i t?nh ??ng ??n.
