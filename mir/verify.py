@@ -10,6 +10,7 @@ ReleaseVariant as consuming the local so reads after ownership transfer are reje
 from __future__ import annotations
 
 from core.layout import FLOAT_TYPES, INT_TYPES, float_fits
+from core.ops import mir_required_moved, mir_spec
 from sema.common import int_range
 
 from mir.aggregates import TypeTable
@@ -131,6 +132,8 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 src = local(instr.source, f"block {block.label} {type(instr).__name__} source")
                 if dest.typ != src.typ:
                     _fail(fn, f"{type(instr).__name__} {instr.dest} <- {instr.source} mismatches {dest.typ} vs {src.typ}")
+                if isinstance(instr, Alias) and dest.owned:
+                    _fail(fn, f"Alias dest {instr.dest} must not be an owned local (source {instr.source} keeps ownership)")
                 defined.add(instr.dest)
                 writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Binary):
@@ -559,6 +562,26 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 )
                 if sig_error is not None:
                     _fail(fn, f"Builtin {instr.kind}: {sig_error}")
+                spec = mir_spec(instr.kind)
+                if spec is not None:
+                    roles = spec.mir_roles
+                    if roles == ("move*",):
+                        if instr.has_receiver:
+                            _fail(fn, f"Builtin {instr.kind} has variadic roles without a receiver")
+                    elif roles:
+                        if len(roles) != len(instr.args):
+                            _fail(fn, f"Builtin {instr.kind} declares {len(roles)} operand role(s), got {len(instr.args)}")
+                        if (roles[0] == "receiver") != instr.has_receiver:
+                            _fail(fn, f"Builtin {instr.kind} receiver does not match its operand roles")
+                    arg_owned = tuple(types.is_owned(locals_by_id[aid].typ) for aid in instr.args)
+                    required = set(mir_required_moved(instr.kind, arg_owned))
+                    actual = set(instr.moved)
+                    missing = sorted(required - actual)
+                    extra = sorted(actual - required)
+                    if missing:
+                        _fail(fn, f"Builtin {instr.kind} must move owned argument(s) {missing} in moved")
+                    if extra:
+                        _fail(fn, f"Builtin {instr.kind} marks unconsumed argument(s) {extra} as moved")
             else:
                 _fail(fn, f"unknown instruction {type(instr).__name__}")
 

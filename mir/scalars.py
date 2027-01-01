@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import math
 import operator
-import struct
 
-from core.layout import FLOAT_TYPES, INT_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES, round_float
 from sema.common import int_bits, int_range, is_unsigned, wrap_int
 
 
@@ -29,17 +28,8 @@ COMPARE = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operato
 
 
 def to_f32(value) -> float:
-    """Round to nearest f32, with a single rounding step for wide integers (same as interp/library.py)."""
-    if type(value) is int and abs(value) >> 24:
-        shift = abs(value).bit_length() - 24
-        q, rest = divmod(abs(value), 1 << shift)
-        half = 1 << (shift - 1)
-        q += rest > half or (rest == half and q & 1)
-        value = q << shift if value > 0 else -(q << shift)
-    try:
-        return struct.unpack("<f", struct.pack("<f", float(value)))[0]
-    except OverflowError:
-        return math.copysign(math.inf, value)
+    """Round to nearest f32 through the shared rule in `core.layout.round_float`."""
+    return round_float(value, "f32")
 
 
 def ieee_div(a: float, b: float) -> float:

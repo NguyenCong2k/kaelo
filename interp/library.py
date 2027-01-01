@@ -5,7 +5,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Context, Decimal
 from fractions import Fraction
 import math as _m
 import re as _re
-import struct as _st
+from core.layout import round_float
 from core.ops import BUILTIN_OPS
 from core.types import args_of, is_owned_type
 
@@ -15,17 +15,8 @@ from sema.owners.places import is_place
 
 
 def _r32(v):
-    """Round to the nearest f32, with a single rounding step for integers."""
-    if type(v) is int and abs(v) >> 24:
-        shift = abs(v).bit_length() - 24
-        q, rest = divmod(abs(v), 1 << shift)
-        half = 1 << (shift - 1)
-        q += rest > half or (rest == half and q & 1)
-        v = q << shift if v > 0 else -(q << shift)
-    try:
-        return _st.unpack("<f", _st.pack("<f", float(v)))[0]
-    except OverflowError:
-        return _m.copysign(_m.inf, v)
+    """Round to the nearest f32 through the shared rule in `core.layout.round_float`."""
+    return round_float(v, "f32")
 
 
 # C math functions return NaN or an infinity where Python raises.

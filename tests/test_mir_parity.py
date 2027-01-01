@@ -389,6 +389,12 @@ def make_table() -> _Table:
               "var w = [1, 2]\n var v = [3, 1, 2]\n"
               " v.sort_by(|p, q| { w = [p, q]\n p - q })\n"
               " w[0] * 1000 + w[1] * 100 + v[0] * 10 + v[2] + x", (1,))
+    table.defs.append("fn s5_borrowed_capture(mut v: [int]) -> int {"
+                      " var arr = [3, 1, 2]\n"
+                      " arr.sort_by(|p, q| { v[0] = v[0] + 1\n p - q })\n"
+                      " v[0] * 100 + arr[0] * 10 + arr[2] }")
+    table.add("s5_closure_borrowed_capture", "x: int", "int",
+              "var v = [x]\n s5_borrowed_capture(mut v) * 100 + v.len as int", (9,))
     table.defs.append("fn s5_put(mut v: [int; 4])\n ensure v[0] == old(v[0]) + 1"
                       " and v.len == old(v.len)\n{ let (l, r) = split_at(mut v, 2)\n"
                       " l[0] += 1\n let _z = r.len }")

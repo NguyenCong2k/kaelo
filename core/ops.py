@@ -16,11 +16,19 @@ class OpSpec:
     effect: str | None = None
     may_keep_operands: bool = False    # ownership pass: the callee may store or consume its arguments/receiver
     may_consume_receiver: bool = False  # ownership pass: a method call may take the value out of its receiver
+    # MIR ownership roles, aligned with the generic Builtin instruction arguments (including `receiver`).
+    # Tokens: "receiver", "read", "move", "share"; ("move*",) means every argument is `move`.
+    mir_roles: tuple[str, ...] = ()
+
+
+MIR_ROLE_TOKENS = frozenset({"receiver", "read", "move", "share", "move*"})
 
 
 def _spec(kind: str, category: str, mutates_receiver: bool = False, effect: str | None = None,
-          *, may_keep_operands: bool = False, may_consume_receiver: bool = False) -> tuple[str, OpSpec]:
-    return kind, OpSpec(kind, category, mutates_receiver, effect, may_keep_operands, may_consume_receiver)
+          *, may_keep_operands: bool = False, may_consume_receiver: bool = False,
+          mir_roles: tuple[str, ...] = ()) -> tuple[str, OpSpec]:
+    return kind, OpSpec(kind, category, mutates_receiver, effect, may_keep_operands,
+                        may_consume_receiver, mir_roles)
 
 
 _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
@@ -61,12 +69,12 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
 
     # ---- Vectors ----
     _spec("vec_new", "vec"),
-    _spec("vec_push", "vec", mutates_receiver=True, may_keep_operands=True),
+    _spec("vec_push", "vec", mutates_receiver=True, may_keep_operands=True, mir_roles=("receiver", "move")),
     _spec("vec_pop", "vec", mutates_receiver=True),
     _spec("vec_try_pop", "vec", mutates_receiver=True),
     _spec("vec_clear", "vec", mutates_receiver=True),
     _spec("vec_reserve", "vec", mutates_receiver=True),
-    _spec("vec_resize", "vec", mutates_receiver=True, may_keep_operands=True),
+    _spec("vec_resize", "vec", mutates_receiver=True, may_keep_operands=True, mir_roles=("receiver", "read", "move")),
     _spec("vec_truncate", "vec", mutates_receiver=True),
     _spec("vec_swap", "vec", mutates_receiver=True),
     _spec("vec_swap_remove", "vec", mutates_receiver=True),
@@ -97,7 +105,7 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     # ---- Maps & Sets ----
     _spec("map_slot", "map"),
     _spec("lib_map_new", "map"),
-    _spec("lib_insert", "map", mutates_receiver=True, may_keep_operands=True),
+    _spec("lib_insert", "map", mutates_receiver=True, may_keep_operands=True, mir_roles=("receiver", "move", "move")),
     _spec("lib_get", "map"),
     _spec("lib_look", "map"),
     _spec("lib_remove", "map", mutates_receiver=True),
@@ -105,7 +113,7 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     _spec("lib_map_clear", "map", mutates_receiver=True),
     _spec("lib_map_keys", "map"),
     _spec("lib_set_new", "set"),
-    _spec("lib_set_insert", "set", mutates_receiver=True, may_keep_operands=True),
+    _spec("lib_set_insert", "set", mutates_receiver=True, may_keep_operands=True, mir_roles=("receiver", "move")),
     _spec("lib_set_remove", "set", mutates_receiver=True),
     _spec("lib_set_contains", "set"),
     _spec("lib_set_clear", "set", mutates_receiver=True),
@@ -155,13 +163,13 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     _spec("lib_unwrap_or", "control", may_keep_operands=True, may_consume_receiver=True),
     _spec("lib_panic", "control"),
     _spec("lib_hole", "control"),
-    _spec("lib_box", "memory", may_keep_operands=True),
+    _spec("lib_box", "memory", may_keep_operands=True, mir_roles=("move",)),
     _spec("lib_take", "memory"),
     _spec("lib_copy", "memory"),
     _spec("deep_clone", "memory"),
     _spec("lib_sort_by", "seq"),
-    _spec("array_of", "array", may_keep_operands=True),
-    _spec("array_fill", "array", may_keep_operands=True),
+    _spec("array_of", "array", may_keep_operands=True, mir_roles=("move*",)),
+    _spec("array_fill", "array", may_keep_operands=True, mir_roles=("move", "read")),
     _spec("constant", "const"),
 
     # ---- RNG ----
@@ -175,7 +183,7 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
     _spec("lib_chan_send", "shared", may_keep_operands=True),
     _spec("lib_chan_receive", "shared"),
     _spec("lib_chan_close", "shared"),
-    _spec("lib_mutex_new", "shared", may_keep_operands=True),
+    _spec("lib_mutex_new", "shared", may_keep_operands=True, mir_roles=("move",)),
     _spec("lib_into_inner", "shared", may_consume_receiver=True),
     _spec("lib_atomic_new", "shared"),
     _spec("lib_atomic_load", "shared"),
@@ -203,6 +211,46 @@ _RAW_OPS: tuple[tuple[str, OpSpec], ...] = (
 
 BUILTIN_OPS: dict[str, OpSpec] = dict(_RAW_OPS)
 MUTATING_KINDS: frozenset[str] = frozenset(kind for kind, spec in BUILTIN_OPS.items() if spec.mutates_receiver)
+
+# Operations the MIR lowering emits for itself, outside the sema builtin vocabulary.
+# They still carry the same ownership-role contract as OpSpec.
+MIR_INTERNAL_OPS: dict[str, OpSpec] = {
+    spec.kind: spec for spec in (
+        OpSpec("__len", "mir-internal", mir_roles=("receiver",)),
+        OpSpec("__getitem", "mir-internal", mir_roles=("receiver", "read")),
+        OpSpec("__setitem", "mir-internal", mutates_receiver=True, mir_roles=("receiver", "read", "move")),
+        OpSpec("__iter_item", "mir-internal", mir_roles=("receiver", "read")),
+        OpSpec("__clone", "mir-internal", mir_roles=("receiver",)),
+        OpSpec("__const_seq", "mir-internal", mir_roles=("move*",)),
+        OpSpec("__box_share", "mir-internal", mir_roles=("share",)),
+        OpSpec("mutex_get", "mir-internal", mir_roles=("receiver",)),
+        OpSpec("mutex_set", "mir-internal", mir_roles=("receiver", "read")),
+    )
+}
+
+
+def mir_spec(kind: str) -> OpSpec | None:
+    """The declaration for a MIR Builtin kind, whether it came from sema or lowering."""
+    return BUILTIN_OPS.get(kind) or MIR_INTERNAL_OPS.get(kind)
+
+
+def mir_move_operands(kind: str, arg_count: int) -> list[int]:
+    """Argument positions that carry ownership into the operation (before checking the type)."""
+    spec = mir_spec(kind)
+    roles = spec.mir_roles if spec is not None else ()
+    if roles == ("move*",):
+        return list(range(arg_count))
+    return [i for i, role in enumerate(roles[:arg_count]) if role == "move"]
+
+
+def mir_required_moved(kind: str, arg_owned) -> tuple[int, ...]:
+    """Exact `moved` metadata required for the argument types (owned flags) of one Builtin."""
+    spec = mir_spec(kind)
+    roles = spec.mir_roles if spec is not None else ()
+    if roles == ("move*",):
+        return tuple(i for i, owned in enumerate(arg_owned) if owned)
+    return tuple(i for i, (role, owned) in enumerate(zip(roles, arg_owned))
+                 if role == "move" and owned)
 
 
 def assert_builtin_kinds(typed) -> None:

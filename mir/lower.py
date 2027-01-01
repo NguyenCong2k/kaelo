@@ -25,6 +25,7 @@ from core.tree import (
     Param, ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, StructLit,
     TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
+from core.ops import mir_move_operands, mir_required_moved
 from sema.common import int_range
 from mir.aggregates import TypeTable
 from mir.builtins import DESTRUCTIVE_KINDS, SUPPORTED_KINDS as BUILTIN_KINDS
@@ -274,9 +275,9 @@ class _Builder:
                 lid = self._temp(ap[0], "_dflt", owned=self.types.is_owned(ap[0]))
                 self._emit_default(lid, ap[0], node)
                 items.append(lid)
-            moved = tuple(i for i, lid in enumerate(items)
-                          if self.types.is_owned(ap[0]) and self.locals_by_id[lid].owned)
-            self._emit(Builtin(dest, "array_of", tuple(items), typ, False, moved,
+            args = tuple(items)
+            self._emit(Builtin(dest, "array_of", args, typ, False,
+                               self._required_moved("array_of", args),
                                (("elem", ap[0]), ("len", ap[1]))))
             return
         if self.types.map_parts(typ) is not None:
@@ -293,8 +294,9 @@ class _Builder:
         if (inner := self.types.mutex_inner(typ)) is not None:
             init = self._temp(inner, "_dflt", owned=self.types.is_owned(inner))
             self._emit_default(init, inner, node)
-            moved = (0,) if self.types.is_owned(inner) else ()
-            self._emit(Builtin(dest, "lib_mutex_new", (init,), typ, False, moved, ()))
+            args = (init,)
+            self._emit(Builtin(dest, "lib_mutex_new", args, typ, False,
+                               self._required_moved("lib_mutex_new", args), ()))
             return
         raise MirUnsupported(f"default value of type {typ!r}", self.name, node)
 
@@ -325,26 +327,13 @@ class _Builder:
         self._emit(Builtin(dest, "__clone", (source,), typ, True, (), ()))
         return dest
 
+    def _required_moved(self, kind: str, args) -> tuple[int, ...]:
+        """The exact `moved` metadata for locals already prepared for `kind`, from core.ops."""
+        return mir_required_moved(kind, tuple(self.types.is_owned(self._local_type(a)) for a in args))
+
     def _builtin_moved(self, kind: str, has_receiver: bool, full_args: list[int],
                        arg_types: list[str], bi) -> list[int]:
-        rel: list[int] = []
-        if kind == "vec_push":
-            rel = [1]
-        elif kind == "lib_insert":
-            rel = [1, 2]
-        elif kind == "lib_set_insert":
-            rel = [1]
-        elif kind == "array_of":
-            rel = list(range(len(full_args)))
-        elif kind == "array_fill":
-            rel = [0]
-        elif kind == "vec_resize":
-            rel = [2]
-        elif kind == "lib_box":
-            rel = [0]
-        elif kind == "lib_mutex_new":
-            rel = [0]
-        moved = []
+        rel = mir_move_operands(kind, len(full_args))
         for index in rel:
             if not 0 <= index < len(full_args):
                 continue
@@ -354,9 +343,7 @@ class _Builder:
             if not self._is_owned(arg):
                 cloned = self._clone_local(arg, arg_types[index], "_moved")
                 full_args[index] = cloned
-                arg = cloned
-            moved.append(index)
-        return moved
+        return list(self._required_moved(kind, full_args))
 
     def _emit_generic_builtin(self, kind: str, receiver, arg_exprs, result_typ: str | None,
                               bi=None, *, has_receiver: bool | None = None,
@@ -805,13 +792,14 @@ class _Builder:
                                                destroy_leaf)
             if self.types.is_owned(res_typ):
                 new_child = self._as_owned_arg(new_child, res_typ)
-            moved = (2,) if self.locals_by_id[new_child].owned and self.types.is_owned(res_typ) else ()
+            args = (src, idx, new_child)
+            moved = self._required_moved("__setitem", args)
             if self.types.slice_elem(src_typ) is not None:
                 # A slice is a view: writing through it changes the backer, not the slice local.
-                self._emit(Builtin(None, "__setitem", (src, idx, new_child), None, True, moved, ()))
+                self._emit(Builtin(None, "__setitem", args, None, True, moved, ()))
                 return None
             out = self._temp(src_typ, "_set_elem", owned=self.types.is_owned(src_typ))
-            self._emit(Builtin(out, "__setitem", (src, idx, new_child), src_typ, True, moved, ()))
+            self._emit(Builtin(out, "__setitem", args, src_typ, True, moved, ()))
             return out
         index = step[1]
         res_typ = step[2]
@@ -1909,10 +1897,10 @@ class _Builder:
                 elems.append(self._lower_const_scalar(v, elem, node))
             else:
                 elems.append(self._lower_const_seq(v, elem, node))
-        moved = tuple(i for i, lid in enumerate(elems)
-                      if self.locals_by_id[lid].owned and self.types.is_owned(elem))
+        args = tuple(elems)
         out = self._temp(typ, "_const_seq", owned=self.types.is_owned(typ))
-        self._emit(Builtin(out, "__const_seq", tuple(elems), typ, False, moved, ()))
+        self._emit(Builtin(out, "__const_seq", args, typ, False,
+                           self._required_moved("__const_seq", args), ()))
         return out
 
     def _lower_struct_lit(self, e: StructLit, typ: str | None) -> int:
@@ -2473,14 +2461,19 @@ class _Builder:
                 boxed.add(decl)
                 box_typ = f"Vec[{ctyp}]"
                 box = self._new_local("_cap_box", box_typ, True, "temp", e.node_id, owned=False)
-                self._emit(Builtin(box, "vec_new", (), box_typ, False, (), (("has_capacity", False),)))
                 owned_t = self.types.is_owned(ctyp)
                 if owned_t and self.locals_by_id[lid].owned:
+                    self._emit(Builtin(box, "vec_new", (), box_typ, False, (), (("has_capacity", False),)))
                     self._emit(Builtin(None, "vec_push", (box, lid), None, True, (1,), ()))
                     boxes.append(("move", box, lid, ctyp))
+                elif owned_t:
+                    # Borrowed mutable owned variable: a shared box that does not consume ownership.
+                    self._emit(Builtin(box, "__box_share", (lid,), box_typ, False, (), ()))
+                    boxes.append(("shared", box, lid, ctyp))
                 else:
+                    self._emit(Builtin(box, "vec_new", (), box_typ, False, (), (("has_capacity", False),)))
                     self._emit(Builtin(None, "vec_push", (box, lid), None, True, (), ()))
-                    boxes.append(("value" if not owned_t else "shared", box, lid, ctyp))
+                    boxes.append(("value", box, lid, ctyp))
                 capture_args.append(box)
             else:
                 capture_args.append(lid)

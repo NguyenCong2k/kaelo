@@ -353,6 +353,27 @@ class Architecture(unittest.TestCase):
             "lib_chan_send", "lib_unwrap_or", "lib_box", "lib_box_into_raw", "lib_mutex_new", "lib_try",
         }, set(GIVEN))
         self.assertEqual({"lib_into_inner", "lib_unwrap_or"}, set(TAKEN))
+        # MIR ownership roles are declared once in core.ops and cover every MIR Builtin kind.
+        from core.ops import (
+            MIR_INTERNAL_OPS, MIR_ROLE_TOKENS, mir_move_operands, mir_required_moved, mir_spec,
+        )
+        from mir.builtins import SUPPORTED_KINDS
+        self.assertEqual(set(), set(MIR_INTERNAL_OPS) & set(BUILTIN_OPS))
+        for kind in SUPPORTED_KINDS:
+            self.assertIsNotNone(mir_spec(kind), f"MIR builtin {kind} has no OpSpec/MIR_INTERNAL_OPS entry")
+        self.assertEqual(set(SUPPORTED_KINDS),
+                         (set(BUILTIN_OPS) & set(SUPPORTED_KINDS)) | set(MIR_INTERNAL_OPS))
+        for kind, spec in (*BUILTIN_OPS.items(), *MIR_INTERNAL_OPS.items()):
+            if spec.mir_roles:
+                self.assertTrue(set(spec.mir_roles) <= MIR_ROLE_TOKENS or spec.mir_roles == ("move*",), kind)
+        self.assertEqual(("receiver", "move"), BUILTIN_OPS["vec_push"].mir_roles)
+        self.assertEqual([1], mir_move_operands("vec_push", 2))
+        self.assertEqual((1,), mir_required_moved("vec_push", (False, True)))
+        self.assertEqual((), mir_required_moved("vec_push", (False, False)))
+        self.assertEqual([1, 2], mir_move_operands("lib_insert", 3))
+        self.assertEqual([0, 1], mir_move_operands("array_of", 2))
+        self.assertEqual((0, 1), mir_required_moved("array_of", (True, True)))
+        self.assertEqual((), mir_required_moved("__box_share", (True,)))
 
     def test_proof_walk_phase_state_is_explicit(self):
         """Proof phase state lives in WalkPhase/FloatFacts and is switched only through phase_scope."""

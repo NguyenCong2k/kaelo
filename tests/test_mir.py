@@ -1764,17 +1764,33 @@ fn map_array_copy() -> int {
   m["b"][0] = 30
   m["b"][0] + m["a"][0] + m["a"][1]
 }
+fn borrowed_capture(mut v: [int]) -> int {
+  var arr = [3, 1, 2]
+  arr.sort_by(|p, q| { v[0] = v[0] + 1
+    p - q })
+  v[0] * 100 + arr[0] * 10 + arr[2]
+}
+fn closure_borrowed_capture() -> int {
+  var v = [9]
+  borrowed_capture(mut v) * 100 + v.len as int
+}
 """
         typed, errors = check(source)
         self.assertEqual([], [d.message for d in errors])
         names = ["f32_consts", "split_fixed", "sort_field", "slice_field", "sort_tuple",
                  "sort_direct", "closure_struct", "closure_field", "closure_nested",
                  "closure_owned_vec", "closure_string", "closure_fixed_array",
-                 "closure_owned_reassign", "ensure_split", "mutex_twice", "map_array_copy"]
+                 "closure_owned_reassign", "ensure_split", "mutex_twice", "map_array_copy",
+                 "closure_borrowed_capture"]
         program = lower_program(typed, names)
         for name in names:
             with self.subTest(name=name):
                 self.assert_same(typed, program, name)
+        # A borrowed mutable owned capture uses its own shared box operation, not a fake move.
+        shared = [i for fn in program.functions for b in fn.blocks for i in b.instructions
+                  if getattr(i, "kind", None) == "__box_share"]
+        self.assertTrue(shared)
+        self.assertTrue(all(i.moved == () for i in shared))
         with self.assertRaises(MirTrap) as raised:
             run(program, "mutex_twice")
         self.assertIn("this thread holds this Mutex already", str(raised.exception))
@@ -1783,6 +1799,76 @@ fn map_array_copy() -> int {
         self.assertTrue(any("no exact f32" in d.message for d in errors), errors)
         _, errors = check("const C: f32 = 16777217\nfn f() -> int { 1 }")
         self.assertTrue(any("no exact f32" in d.message for d in errors), errors)
+        # One rounding rule shared by core, the AST interpreter and MIR.
+        from core.layout import round_float
+        from interp.library import _r32
+        from mir.scalars import to_f32
+        probes = [16777217, 16777219, 9007199254740993, (1 << 60) + 12345,
+                  0.1, 3.4028235e38, -16777217, 1.0e-45, 1.0e-46]
+        for value in probes:
+            want = round_float(value, "f32")
+            self.assertEqual(want, _r32(value), value)
+            self.assertEqual(want, to_f32(value), value)
+
+    def test_lowered_mir_ownership_tampering_is_rejected(self):
+        from mir import Alias, Builtin
+        source = """
+fn t0() -> int {
+  var v: [[int]] = []
+  let w = [2]
+  v.push(w)
+  v[0][0]
+}
+fn alias_use() -> int {
+  var v = [1, 2]
+  v.sort_by(|p, q| p - q)
+  v[0]
+}
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["t0", "alias_use"])
+        program.verify()
+        t0 = program.function("t0")
+        push = [(bi, instr) for bi, block in enumerate(t0.blocks)
+                for ii, instr in enumerate(block.instructions)
+                if isinstance(instr, Builtin) and instr.kind == "vec_push" and instr.moved == (1,)]
+        self.assertEqual(1, len(push))
+        block_index, instr = push[0]
+        self.assertEqual((1,), instr.moved)
+        tampered_instr = dataclasses.replace(instr, moved=())
+        bad_block = dataclasses.replace(
+            t0.blocks[block_index],
+            instructions=tuple(tampered_instr if x is instr else x for x in t0.blocks[block_index].instructions),
+        )
+        bad_fn = dataclasses.replace(t0, blocks=tuple(bad_block if i == block_index else b
+                                                      for i, b in enumerate(t0.blocks)))
+        with self.assertRaises(MirVerifyError) as raised:
+            MirProgram((bad_fn, *[f for f in program.functions if f.name != "t0"]),
+                       program.structs, program.enums, program.owning).verify()
+        self.assertIn("vec_push must move owned argument(s) [1]", str(raised.exception))
+
+        alias_fn = program.function("alias_use")
+        hit = None
+        for bi, block in enumerate(alias_fn.blocks):
+            for ii, ins in enumerate(block.instructions):
+                if isinstance(ins, Alias):
+                    hit = (bi, ii, ins)
+                    break
+            if hit:
+                break
+        self.assertIsNotNone(hit, "expected an Alias instruction from lowering")
+        bi, ii, ins = hit
+        dest = next(loc for loc in alias_fn.locals if loc.id == ins.dest)
+        self.assertFalse(dest.owned)
+        owned_locals = tuple(dataclasses.replace(loc, owned=True) if loc.id == dest.id else loc
+                             for loc in alias_fn.locals)
+        bad_alias_fn = dataclasses.replace(alias_fn, locals=owned_locals)
+        with self.assertRaises(MirVerifyError) as raised:
+            MirProgram((bad_alias_fn, *[f for f in program.functions if f.name != "alias_use"]),
+                       program.structs, program.enums, program.owning).verify()
+        self.assertIn("Alias dest", str(raised.exception))
+        self.assertIn("must not be an owned local", str(raised.exception))
 
     def test_verifier_builtin_and_function_pointer_matrix(self):
         from mir import (
@@ -1915,6 +2001,43 @@ fn map_array_copy() -> int {
                 (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
                  Builtin(4, "slice_view", (0,), "i64", True, (), (("full", True),))),
                 Return(4))),
+            ("vec_push_missing_moved", "must move owned argument(s) [1]",
+             fn("vec_push_missing_moved",
+                (Local(0, "v", "Vec[Vec[i64]]", owned=True, mutable=True),
+                 Local(1, "w", "Vec[i64]", owned=True)),
+                (Builtin(0, "vec_new", (), "Vec[Vec[i64]]", False, (), ()),
+                 Builtin(1, "vec_new", (), "Vec[i64]", False, (), ()),
+                 Builtin(None, "vec_push", (0, 1), None, True, (), ())),
+                Return(None), ret=None)),
+            ("array_of_missing_moved", "must move owned argument(s) [0]",
+             fn("array_of_missing_moved",
+                (Local(0, "w", "Vec[i64]", owned=True),
+                 Local(1, "a", "Array[Vec[i64], 1]", owned=True)),
+                (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                 Builtin(1, "array_of", (0,), "Array[Vec[i64], 1]", False, (), ())),
+                Return(None), ret=None)),
+            ("box_share_extra_moved", "marks unconsumed argument(s) [0] as moved",
+             fn("box_share_extra_moved",
+                (Local(0, "w", "Vec[i64]", owned=True),
+                 Local(1, "b", "Vec[Vec[i64]]")),
+                (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                 Builtin(1, "__box_share", (0,), "Vec[Vec[i64]]", False, (0,), ())),
+                Return(None), ret=None)),
+            ("lib_insert_missing_moved", "must move owned argument(s) [1]",
+             fn("lib_insert_missing_moved",
+                (Local(0, "m", "HashMap[String, i64]", owned=True, mutable=True),
+                 Local(1, "k", "String", owned=True), Local(2, "v", "i64")),
+                (Builtin(0, "lib_map_new", (), "HashMap[String, i64]", False, (), ()),
+                 Builtin(1, "lib_new", (), "String", False, (), ()),
+                 Const(2, 1, "i64"),
+                 Builtin(None, "lib_insert", (0, 1, 2), None, True, (), ())),
+                Return(None), ret=None)),
+            ("alias_owned_dest", "Alias dest 1 must not be an owned local", fn(
+                "alias_owned_dest",
+                (Local(0, "v", "Vec[i64]", owned=True), Local(1, "w", "Vec[i64]", owned=True)),
+                (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
+                 Alias(1, 0)),
+                Return(None), ret=None)),
         ]
         g_owned = MirFunction("g_owned", (0,), None,
                               (Local(0, "v", "Vec[i64]", kind="param", owned=True),),

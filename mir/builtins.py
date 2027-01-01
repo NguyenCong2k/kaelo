@@ -11,7 +11,7 @@ import re
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, Context
 from fractions import Fraction
 
-from core.layout import FLOAT_TYPES, INT_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES, round_float
 from core.types import args_of, is_a, stored_key
 from mir.aggregates import EnumValue, TypeTable
 from mir.ir import TEXT_TYPES
@@ -25,7 +25,7 @@ from mir.collections import (
 SUPPORTED_KINDS = frozenset({
     # synthetic lowering/index/iteration helpers
     "__len", "__getitem", "__setitem", "__iter_item", "__clone", "lib_box", "map_slot",
-    "__const_seq",
+    "__const_seq", "__box_share",
     # vectors
     "vec_new", "vec_push", "vec_pop", "vec_try_pop", "vec_clear", "vec_reserve",
     "vec_resize", "vec_truncate", "vec_swap", "vec_swap_remove", "vec_reverse",
@@ -231,6 +231,14 @@ def validate_builtin(kind, types: TypeTable, has_receiver: bool, arg_types: tupl
             elem = types.vec_elem(result_typ or "")
             if elem is None or elem != value:
                 bad(f"box of {value} must produce Vec[{value}], got {result_typ}")
+        elif kind == "__box_share":
+            remote_receiver()
+            (value,) = arity(1)
+            elem = types.vec_elem(result_typ or "")
+            if elem is None or elem != value:
+                bad(f"shared box of {value} must produce Vec[{value}], got {result_typ}")
+            if not types.is_owned(value):
+                bad(f"shared box needs an owned value, got {value}")
         elif kind == "vec_new":
             remote_receiver()
             elem = types.vec_elem(result_typ or "")
@@ -791,20 +799,13 @@ def _shortest(x: float, single: bool) -> str:
     if x != x or x in (0.0, float("inf"), float("-inf")):
         return format(x, "g")
     if single:
-        def r32(v):
-            import struct
-            try:
-                return struct.unpack("<f", struct.pack("<f", float(v)))[0]
-            except OverflowError:
-                return math.copysign(math.inf, v)
-
         def near(v, n):
             at = Decimal(v)
             step = Decimal(1).scaleb(at.adjusted() - n + 1)
             return [str(at.quantize(step, rounding=r, context=Context(prec=200))) for r in (ROUND_FLOOR, ROUND_CEILING)]
 
-        n = next(n for n in range(1, 10) if any(r32(float(s)) == x for s in near(x, n)))
-        text = min((s for s in near(x, n) if r32(float(s)) == x),
+        n = next(n for n in range(1, 10) if any(round_float(float(s), "f32") == x for s in near(x, n)))
+        text = min((s for s in near(x, n) if round_float(float(s), "f32") == x),
                    key=lambda s: (abs(Fraction(s) - Fraction(x)), Decimal(s).as_tuple().digits[-1] % 2))
     else:
         text = repr(x)
@@ -1056,6 +1057,10 @@ def execute(kind: str, args: list, arg_types: tuple[str, ...], result_typ: str |
         return clone_value(recv, rtype, types)
 
     if kind == "lib_box":
+        (value,) = targs(1)
+        elem = types.vec_elem(result_typ) or "?"
+        return VecValue(elem, [value], 1)
+    if kind == "__box_share":
         (value,) = targs(1)
         elem = types.vec_elem(result_typ) or "?"
         return VecValue(elem, [value], 1)

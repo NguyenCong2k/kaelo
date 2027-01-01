@@ -13,7 +13,7 @@ from core.config import ContractPlan
 from core.diagnostics import Diagnostic, ErrorCode
 from sema import TypedFunction, TypedProgram, int_bits
 from core.c_abi import c_ext
-from core.layout import public, type_size_align as _layout_size_align
+from core.layout import public, round_float, type_size_align as _layout_size_align
 from sema.names.prelude import UNIT, of_library
 from sema.owners.places import before_call, field_path, owner, steps
 from core.types import args_of, element, is_a, is_owned_type, list_elem, made, slice_elem, split_tuple_types, symbol, vec_elem
@@ -34,7 +34,7 @@ def double_literal(value: float) -> str:
 
 
 def float_literal(value: float) -> str:
-    f32 = struct.unpack(">f", struct.pack(">f", float(value)))[0]
+    f32 = round_float(value, "f32")
     bits = struct.unpack(">Q", struct.pack(">d", f32))[0]
     return "0x%016X" % bits
 
