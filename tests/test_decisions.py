@@ -755,6 +755,57 @@ class Decisions(unittest.TestCase):
         self.assertIs(False, tampered.mir_call_matches("main", call.call_site))
         self.assertEqual(clean_call.obligation_id, call.obligation_id)
 
+    def test_builtin_bounds_guards_are_recorded_in_both_backends(self):
+        source = _source(
+            "fn views(v: Slice[int]) -> int {",
+            "  let s = v[1..v.len]",
+            "  let t = v[0..1]",
+            "  s[0] + t[0]",
+            "}",
+            "fn mutate(v: Slice[int]) -> int {",
+            "  var a: [int; 4] = [1, 2, 3, 4]",
+            "  var w = a.as_mut_slice()",
+            "  w.swap(0, 3)",
+            "  let x = v[0..v.len]",
+            "  w.copy_from_slice(x)",
+            "  a[0]",
+            "}",
+            "fn vecswap() -> int {",
+            "  var v = [3, 1, 2]",
+            "  v.swap(0, 1)",
+            "  v[0]",
+            "}",
+            "fn main() -> int { views([5, 6, 7]) + mutate([1, 2, 3, 4]) + vecswap() }",
+        )
+        expected = {"slice_view", "slice_swap", "slice_copy_from_slice", "vec_swap"}
+        for profile in ("release", "debug"):
+            _ta, _ta_text, _ra, ast_report = _generate(source, profile=profile, mir_pilot=False)
+            _tp, _tp_text, pilot_result, pilot_report = _generate(source, profile=profile, mir_pilot=True)
+            reason = "debug_profile" if profile == "debug" else "kept_builtin_guard"
+            def guard_key(check):
+                return (check["id"], check["function"], check["kind"], check["line"], check["text"],
+                        check["sema_proof"], check["outcome"], check["reason"], check["proof"],
+                        check["evidence"].get("guard_kind"), check["evidence"].get("profile"))
+            ast_guards = [c for c in ast_report["checks"] if c["kind"] == "bounds"
+                          and c["evidence"].get("guard_kind")]
+            pilot_guards = [c for c in pilot_report["checks"] if c["kind"] == "bounds"
+                            and c["evidence"].get("guard_kind")]
+            self.assertTrue(expected <= {c["evidence"]["guard_kind"] for c in ast_guards}, profile)
+            self.assertEqual({guard_key(c) for c in ast_guards}, {guard_key(c) for c in pilot_guards}, profile)
+            for check in pilot_guards:
+                self.assertEqual(("kept", reason), (check["outcome"], check["reason"]), (profile, check))
+                self.assertEqual(("unproven", "unproven"), (check["sema_proof"], check["proof"]), (profile, check))
+                if check["function"] in ("views", "mutate"):
+                    self.assertEqual("not_certified", check["mir_certificate"], (profile, check))
+                    self.assertIn("mir:certificate=not_certified", check["dependencies"])
+                else:
+                    self.assertEqual("not_applicable", check["mir_certificate"], (profile, check))
+            for check in ast_guards:
+                self.assertEqual("not_applicable", check["mir_certificate"], (profile, check))
+            self.assertEqual("mir", pilot_result.pilot["views"], profile)
+            self.assertEqual("mir", pilot_result.pilot["mutate"], profile)
+            self.assertNotEqual("mir", pilot_result.pilot["vecswap"], profile)
+
     def test_versioned_rules_for_arith_null_and_slice_guards(self):
         import dataclasses
         from mir import MirProgram, MirVerifyError, lower_program, verify_program

@@ -624,6 +624,12 @@ class BaseMixin:
                    outcome, reason, evidence=evidence, dependencies=tuple(dependencies),
                    sema_proof=sema_proof, mir_certificate=mir_certificate, proof=proof)
 
+    def record_builtin_guard_decision(self, e, guard: str, *, mir_certificate: str | None = None) -> None:
+        """Record the runtime bounds guard emitted by a builtin method."""
+        reason = "debug_profile" if self.profile == "debug" else "kept_builtin_guard"
+        self.record_bounds_decision(e, "kept", reason, extra={"guard_kind": guard},
+                                    deps=(f"guard:{guard}",), mir_certificate=mir_certificate)
+
     def _emit_requires(self):
         for i in self.contract_plan.checked_requires(self.typed, self.tf, self.config):
             req, written = self.fn.requires[i], self.tf.requires[i]

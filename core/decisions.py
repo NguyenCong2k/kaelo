@@ -92,6 +92,7 @@ ENSURE_REASONS = {
 BOUNDS_REASONS = {
     "debug_profile": "profile debug keeps every bounds check",
     "kept_unproven": "no proof is recorded for this index; the runtime check is kept",
+    "kept_builtin_guard": "no proof is recorded for this builtin bounds guard; the runtime check is kept",
     "kept_loop_fallback": "the per-iteration fallback check is kept when the loop precheck fails",
     "kept_mixed": "different lowering paths kept this check; it is treated as kept",
     "sema_bounds_proven": "sema proved the index within the sequence length",

@@ -1432,6 +1432,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
                 o1 = p.let(f"icmp uge i64 {i_idx}, {length}", "sw1")
                 o2 = p.let(f"icmp uge i64 {j_idx}, {length}", "sw2")
                 bad = p.let(f"or i1 {o1}, {o2}", "swbad")
+                em.record_builtin_guard_decision(node, "slice_swap", mir_certificate="not_certified")
                 p.guard(bad, "index out of bounds", node)
                 p1 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {i_idx}", "swp1")
                 p2 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {j_idx}", "swp2")
@@ -1444,6 +1445,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             sptr, slen = p._slice_of(other)
             eq = p.let(f"icmp eq i64 {length}, {slen}", "cpeq")
             bad = p.let(f"xor i1 {eq}, true", "cpbad")
+            em.record_builtin_guard_decision(node, "slice_copy_from_slice", mir_certificate="not_certified")
             p.guard(bad, "slice bounds mismatch", node)
             esz, _align = em.elem_size_align(elem)
             nbytes = p.let(f"mul i64 {length}, {esz}", "cpbytes")
@@ -1524,6 +1526,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             bad = p.let(f"xor i1 {ok}, true", "slbad")
             site = dict(instr.meta).get("site")
             node = p.node_for(site) if site is not None else p.em.fn
+            em.record_builtin_guard_decision(node, "slice_view", mir_certificate="not_certified")
             p.guard(bad, "slice bounds out of range", node)
             sp = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {base}, i64 {lo}", "sptr")
             ln = p.let(f"sub i64 {hi}, {lo}", "slen")

@@ -65,6 +65,7 @@ def cg_slice_view(g, e, info, typ):
     bp, bl = g.list_parts(e.obj)
     lo = g.lower_expr(lo_node)
     hi = g.lower_expr(hi_node)
+    g.record_builtin_guard_decision(e, "slice_view")
     ok1 = g.let(f"icmp ule i64 {lo}, {hi}")
     ok2 = g.let(f"icmp ule i64 {hi}, {bl}")
     ok = g.let(f"and i1 {ok1}, {ok2}")
@@ -103,6 +104,7 @@ def cg_slice_first_last(g, e, info, typ):
 
 def cg_slice_swap(g, e, info, typ):
     ptr, ln = g.lower_slice_value(e.obj)
+    g.record_builtin_guard_decision(e, "slice_swap")
     return g._lower_swap(e, info["elem"], ptr, ln)
 
 
@@ -116,6 +118,7 @@ def cg_slice_copy(g, e, info, typ):
     ptr, ln = g.lower_slice_value(e.obj)
     sptr, sln = g.lower_slice_value(e.args[0])
     eq = g.let(f"icmp eq i64 {ln}, {sln}")
+    g.record_builtin_guard_decision(e, "slice_copy_from_slice")
     g.guard_ok_if(eq, "slice bounds mismatch", e)
     esz, _ = g.elem_size_align(elem)
     nbytes = g.let(f"mul i64 {ln}, {esz}")
@@ -136,6 +139,7 @@ def _vec_mem(g, e, info):
 
 def cg_vec_swap(g, e, info, typ):
     data, ln = g.list_parts(e.obj)
+    g.record_builtin_guard_decision(e, "vec_swap")
     return g._lower_swap(e, info["elem"], data, ln)
 
 
@@ -155,6 +159,8 @@ def cg_clone(g, e, info, typ):
 
 def cg_vec_try_pop(g, e, info, typ):
     dp, gdata, glen, _gcap = _vec_mem(g, e, info)
+    if info.get("kind") == "vec_swap_remove":
+        g.record_builtin_guard_decision(e, "vec_swap_remove")
     return g._lower_vec_try_pop(e, typ, info["kind"], dp, info["elem"], gdata, glen)
 
 

@@ -596,3 +596,13 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 - `tests/test_architecture.py`: gom hai closure `reach` trùng thành `_reach(graph, start)`.
 - **Cố ý giữ**: các bản sao giữa `interp/machine.py` và `mir/scalars.py` (`ieee_div`, `_trunc_rem`, `ensure_cap`, `push`), giữa `interp/library.py` và `mir/builtins.py` (sort helpers) vì AST interpreter và MIR interpreter/native là các oracle độc lập theo RFC — gộp sẽ che mất lệch hành vi chéo; các helper một dòng `kinds` trong `tools/autotest.py`/`tools/diff.py` cũng giữ vì quá nhỏ và khác ngữ cảnh.
 - **Kiểm chứng**: `tests.test_architecture tests.test_obligations tests.test_audit_syntax` → **Ran 33 tests in 9.333s ... OK**; `tests.test_stdlib_parity tests.test_mir` → **Ran 25 tests in 4.068s ... OK**; `tests.test_tools.Gpu tests.test_tools.OtherSystems` → **Ran 22 tests in 64.785s ... OK**.
+
+### Giai đoạn 3 (bổ sung) — quyết định bounds cho guard của builtin
+
+- **Khoảng trống đã ghi trước đây**: báo cáo quyết định mới phủ `Index` bounds và `require`; guard bounds của builtin (`slice_view`, `slice_swap`/`vec_swap`, `copy_from_slice`...) không có record.
+- **Thay đổi**:
+  - `core/decisions.py::BOUNDS_REASONS` thêm `kept_builtin_guard` ("no proof is recorded for this builtin bounds guard; the runtime check is kept").
+  - `codegen/base.py::record_builtin_guard_decision(e, guard, mir_certificate=None)` ghi vào cùng `DecisionLog` (`kind="bounds"`, identity `bounds_id` theo structural slot + `render(node)`), evidence có `guard_kind`, dependency `guard:<kind>`, outcome `kept`, reason `debug_profile` (debug) / `kept_builtin_guard` (release), `sema_proof`/`proof` = `unproven` (không có chứng chỉ, giữ nguyên kiểm tra runtime).
+  - AST: `cg_slice_view` (bounded), `cg_slice_swap`, `cg_slice_copy`, `cg_vec_swap`, `cg_vec_try_pop` khi `vec_swap_remove` ghi quyết định.
+  - MIR pilot: `slice_view` (bounded), `slice_swap`, `slice_copy_from_slice` ghi cùng record với `mir_certificate="not_certified"`; `vec_swap`/`vec_swap_remove` chưa vào pilot nên fallback AST ghi record như trước.
+- **Kiểm chứng**: test mới `test_builtin_bounds_guards_are_recorded_in_both_backends` kiểm release/debug × AST/pilot: tập `guard_kind` gồm `slice_view`, `slice_swap`, `slice_copy_from_slice`, `vec_swap`; record AST == pilot theo key (id, function, kind, line, text, sema_proof, outcome, reason, proof, guard_kind, profile); outcome `kept`; pilot functions `views`/`mutate` đi `"mir"` với `mir_certificate=not_certified`, `vecswap` fallback AST `not_applicable`; `tests.test_decisions tests.test_obligations tests.test_architecture` → **Ran 42 tests in 19.147s ... OK**.
