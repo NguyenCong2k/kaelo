@@ -589,6 +589,72 @@ class MirPilot(unittest.TestCase):
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
+        # A1: only natural-order numeric types handled by runtime @sort_numbers go through the pilot.
+        supported = {"i32", "u32", "int", "u64", "usize"}
+        for ty in ("i8", "u8", "i16", "u16", "i32", "u32", "isize", "int", "u64", "usize"):
+            src = "\n".join([
+                f"fn f() -> int {{ var a: [{ty}; 4] = [9, 4, 2, 5]",
+                "  a.sort()",
+                "  a[0] as int * 100 + a[1] as int * 10 + a[2] as int }",
+                "",
+            ])
+            _t, ir, res, _r = _generate(src, pilot=True, profile="release", target="win64")
+            if ty in supported:
+                self.assertEqual("mir", res.pilot["f"], ty)
+                self.assertIn("call void @sort_numbers", ir, ty)
+            else:
+                self.assertTrue(res.pilot["f"].startswith("vec_sort element type"), (ty, res.pilot["f"]))
+                self.assertNotIn("call void @sort_numbers", ir, ty)
+        unsupported_native = "\n".join([
+            "fn a8() -> int { var a: [i8; 5] = [9, 4, 2, 5, 1]",
+            "  a.sort()",
+            "  a[0] as int * 100 + a[1] as int * 10 + a[2] as int }",
+            "fn au16() -> int { var a: [u16; 3] = [300, 20, 100]",
+            "  a.sort()",
+            "  a[0] as int + a[1] as int }",
+            "fn main() -> int { a8() * 1000 + au16() }",
+            "",
+        ])
+        _t, ir, res, _r = _generate(unsupported_native, pilot=True)
+        self.assertNotEqual("mir", res.pilot["a8"])
+        self.assertNotEqual("mir", res.pilot["au16"])
+        for debug in (False, True):
+            for pilot in (False, True):
+                done, exe = _build(unsupported_native, f"sort_fb_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                self.assertEqual(124120, ran.returncode, (debug, pilot))  # 124*1000 + (100+300)
+
+    def test_pilot_debug_parameter_indices_and_no_llvm_warnings(self):
+        cases = [
+            ("three", "fn area(width: int, height: int, depth: int) -> int { let n = width * height\n n + depth }\nfn main() -> int { area(2, 3, 4) }", 1, 2, 3),
+            ("one", "fn area(width: int) -> int { width + 1 }\nfn main() -> int { area(2) }", 1, None, None),
+            ("slice_first", "fn area(list: Slice[int], index: usize) -> int { list[index] }\nfn main() -> int { var a: [int; 3] = [1, 2, 3]\n area(a.as_slice(), 1) }", None, 2, None),
+            ("mut", "fn area(mut value: int, add: int) -> int { value += add\n value }\nfn main() -> int { var a = 1\n area(mut a, 2) }", 1, 2, None),
+        ]
+        for name, source, a, b, c in cases:
+            _t, ir, res, _r = _generate(source, pilot=True, profile="debug")
+            self.assertEqual("mir", res.pilot["area"], name)
+            found = {n: int(pos) for n, pos in re.findall(r'!DILocalVariable\(name: "([^"]+)", arg: (\d+)', ir)}
+            expected = {k: v for k, v in
+                        (("width", a), ("height", b), ("depth", c), ("list", a), ("index", b),
+                         ("value", a), ("add", b)) if v is not None}
+            for key, value in expected.items():
+                if key in found:
+                    self.assertEqual(value, found[key], (name, found))
+            if name == "three":
+                self.assertEqual({"width": 1, "height": 2, "depth": 3}, found)
+            if name == "slice_first":
+                self.assertEqual(2, found.get("index"), found)
+            if name == "mut":
+                self.assertEqual({"value": 1, "add": 2}, found)
+            done, exe = _build(source, f"a2_{name}", pilot=True, debug=True)
+            self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+            warnings = (done.stdout + done.stderr).lower()
+            self.assertNotIn("conflicting debug info", warnings, name)
+            self.assertNotIn("invalid debug info", warnings, name)
+            self.assertNotIn("ignoring invalid debug", warnings, name)
 
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([

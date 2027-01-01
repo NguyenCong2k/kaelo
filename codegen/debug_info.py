@@ -130,10 +130,11 @@ class DebugInfoBuilder:
                 f'baseType: null, size: 64, align: 64)')
         return self._types[key]
 
-    def add_variable(self, scope_id: int, name: str, line: int, type_id: int, *, arg: bool = False) -> int:
+    def add_variable(self, scope_id: int, name: str, line: int, type_id: int,
+                     *, arg: int | None = None) -> int:
         fid = self._scope_file.get(scope_id, self.root_file_id)
         ln = max(1, int(line or 1))
-        arg_field = ", arg: 1" if arg else ""
+        arg_field = f", arg: {int(arg)}" if arg is not None else ""
         return self._add_node(
             f'!DILocalVariable(name: "{_esc(name)}"{arg_field}, scope: !{scope_id}, '
             f'file: !{fid}, line: {ln}, type: !{type_id})')

@@ -598,9 +598,14 @@ def sort_call(g, name, less, ll, align, data, n, size, ctx="null"):
     g.emit(f"call void {name}(ptr {ctx}, ptr {data}, i64 {n}, i64 64, ptr null)")
 
 
+def sort_numbers_kind(elem: str, down: bool = False) -> int:
+    """Runtime `@sort_numbers` kind bits for a natural-order element type."""
+    return {"i": 0, "f": 2}.get(elem[0], 1) + 4 * int(bool(down)) + 8 * int(elem.endswith("32"))
+
+
 def sort_numbers(g, elem, data, n, down=False):
     """The runtime's sort of numbers, for the two natural orders."""
-    kind = {"i": 0, "f": 2}.get(elem[0], 1) + 4 * down + 8 * elem.endswith("32")
+    kind = sort_numbers_kind(elem, down)
     g.emit(f"call void @sort_numbers(ptr {data}, i64 {n}, i32 {kind})")
 
 

@@ -25,6 +25,7 @@ from core.tree import (
 )
 from core.types import args_of, is_fn_ptr_type, is_owned_type, slice_elem, split_tuple_types
 from sema.common import int_bits, is_unsigned
+from sema.facts.natural import NUMBERS as SORT_NUMBERS
 from sema.names.prelude import of_library
 
 PILOT_INT_TYPES = frozenset(t for t in INT_TYPES if PRIM_SIZES.get(t, 16) <= 8)
@@ -423,8 +424,8 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                             or _array_parts(recv.typ) is None:
                         return "vec_sort receiver type"
                     elem, count = _array_parts(recv.typ)
-                    if not _is_int(elem) or count <= 0:
-                        return "vec_sort element type"
+                    if not _is_int(elem) or count <= 0 or elem not in SORT_NUMBERS:
+                        return f"vec_sort element type {elem}"
                     if dict(instr.meta).get("elem") not in (None, elem):
                         return "vec_sort metadata"
                     continue
@@ -952,6 +953,8 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
     modes = p.fn.param_modes or ("",) * len(p.fn.params)
     param_modes = {pid: (modes[i] if i < len(modes) else "")
                    for i, pid in enumerate(p.fn.params)}
+    # DWARF argument indexes follow source parameter order (1-based), including skipped params.
+    param_indices = {pid: i for i, pid in enumerate(p.fn.params, 1)}
     out = []
     for loc in p.fn.locals:
         if loc.kind not in ("param", "let") or loc.name.startswith("_"):
@@ -964,7 +967,8 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
         span = getattr(node, "span", None) or getattr(em.fn, "span", None)
         line = getattr(span, "line", 1) or 1
         type_id = _debug_type(p, loc.typ)
-        var_id = dbg.add_variable(p.dbg_scope, loc.name, line, type_id, arg=loc.id in param_modes)
+        var_id = dbg.add_variable(p.dbg_scope, loc.name, line, type_id,
+                                  arg=param_indices.get(loc.id))
         ptr = f"{p.slot[loc.id]}_d" if p._mem(loc.typ) else p.slot[loc.id]
         out.append(dbg.declare_line(ptr, var_id))
     return out
@@ -1233,7 +1237,8 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             recv = instr.args[0]
             recv_typ = p.locals[recv].typ
             elem, count = _array_parts(recv_typ)
-            kind = {"i": 0, "f": 2}.get(elem[0], 1) + 8 * elem.endswith("32")
+            from codegen.glue import sort_numbers_kind
+            kind = sort_numbers_kind(elem)
             p.line(f"call void @sort_numbers(ptr {p.addr(recv)}, i64 {count}, i32 {kind})")
             return
         if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
