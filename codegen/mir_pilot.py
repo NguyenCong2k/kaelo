@@ -637,13 +637,15 @@ class _MirPilot:
         self.out.append(f"{ok}:")
 
     def _slice_of(self, lid: int) -> tuple[str, str]:
-        p = self.let(f"load ptr, ptr {self.slot[lid]}_p, align 8", "sp")
-        n = self.let(f"load i64, ptr {self.slot[lid]}_l, align 8", "sl")
+        pair = self.let(f"load {{ ptr, i64 }}, ptr {self.slot[lid]}, align 8", "slv")
+        p = self.let(f"extractvalue {{ ptr, i64 }} {pair}, 0", "sp")
+        n = self.let(f"extractvalue {{ ptr, i64 }} {pair}, 1", "sl")
         return p, n
 
     def _store_slice(self, lid: int, p: str, n: str):
-        self.line(f"store ptr {p}, ptr {self.slot[lid]}_p, align 8")
-        self.line(f"store i64 {n}, ptr {self.slot[lid]}_l, align 8")
+        made = self.let(f"insertvalue {{ ptr, i64 }} zeroinitializer, ptr {p}, 0", "slp")
+        made = self.let(f"insertvalue {{ ptr, i64 }} {made}, i64 {n}, 1", "sll")
+        self.line(f"store {{ ptr, i64 }} {made}, ptr {self.slot[lid]}, align 8")
 
     def _value_type(self, typ: str | None) -> bool:
         return _is_plain(typ) or _is_value(typ, self.em.typed)
@@ -839,8 +841,7 @@ def _emit_function(p: _MirPilot) -> list[str]:
     allocas = ["%mloop = alloca i64, align 8"]
     for loc in fn.locals:
         if _is_slice(loc.typ):
-            allocas.append(f"{p.slot[loc.id]}_p = alloca ptr, align 8")
-            allocas.append(f"{p.slot[loc.id]}_l = alloca i64, align 8")
+            allocas.append(f"{p.slot[loc.id]} = alloca {{ ptr, i64 }}, align 8")
         elif p._mem(loc.typ):
             allocas.append(f"{p.slot[loc.id]} = alloca ptr, align 8")
             allocas.append(f"{p.slot[loc.id]}_d = alloca {em.ll_type(loc.typ)}, "
@@ -863,8 +864,7 @@ def _emit_function(p: _MirPilot) -> list[str]:
                 loc = p.locals[pid]
                 mode = modes[i] if i < len(modes) else ""
                 if _is_slice(loc.typ):
-                    p.line(f"store ptr %arg_{pid}_ptr, ptr {p.slot[pid]}_p, align 8")
-                    p.line(f"store i64 %arg_{pid}_len, ptr {p.slot[pid]}_l, align 8")
+                    p._store_slice(pid, f"%arg_{pid}_ptr", f"%arg_{pid}_len")
                 elif mode == "inout":
                     if p._mem(loc.typ):
                         p._bind_storage(pid, f"%arg_{pid}")
@@ -1066,8 +1066,6 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
     for loc in p.fn.locals:
         if loc.kind not in ("param", "let") or loc.name.startswith("_"):
             continue
-        if _is_slice(loc.typ):
-            continue  # slice views use two non-contiguous allocas (ptr + len)
         if loc.id in param_modes and param_modes[loc.id] == "inout" and p._mem(loc.typ):
             continue  # bound directly to the caller's storage
         node = p.nodes.get(loc.source_node) if loc.source_node is not None else None

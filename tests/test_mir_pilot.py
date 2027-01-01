@@ -789,6 +789,22 @@ class MirPilot(unittest.TestCase):
         self.assertEqual(12, int(loc.group(1)), loc.group(0))
         self.assertEqual(root[0], int(loc.group(3)))
 
+        slice_source = "\n".join([
+            "fn total(v: Slice[int]) -> int {",
+            "  let n = v.len as int",
+            "  n",
+            "}",
+            "fn main() -> int { var a = [1, 2, 3]",
+            "  total(a.as_slice()) }",
+            "",
+        ])
+        _t, stext, sresult, _sr = _generate(slice_source, pilot=True, profile="debug")
+        self.assertEqual("mir", sresult.pilot["total"])
+        for name in ('"v", arg: 1', '"n"'):
+            self.assertIn(f"!DILocalVariable(name: {name}", stext)
+        self.assertIn("!DICompositeType(tag: DW_TAG_structure_type, name: \"Slice[i64]\"", stext)
+        self.assertGreaterEqual(stext.count("@llvm.dbg.declare"), 2)
+
         simple = "\n".join([
             "fn work(n: int) -> int {",
             "  let a = n + 1",
