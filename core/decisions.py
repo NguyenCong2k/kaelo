@@ -116,6 +116,26 @@ CONFIG_REASONS = frozenset({
 })
 
 
+DECISION_STATUSES = frozenset({
+    "kept", "removed", "hoisted", "conditional_fast_path", "disabled_by_configuration",
+})
+_HOIST_REASONS = frozenset({"loop_hoist_precheck", "loop_static_fixed_array", "cleared_by_loop_analysis"})
+
+
+def decision_status(entry: dict) -> str:
+    """Normalize one recorded decision to its public status without changing outcome/reason."""
+    outcome, reason = entry.get("outcome"), entry.get("reason", "")
+    if outcome == "conditional_fast_path":
+        return "conditional_fast_path"
+    if outcome == "removed":
+        if reason in _HOIST_REASONS:
+            return "hoisted"
+        if reason in CONFIG_REASONS or reason == "disabled_by_configuration":
+            return "disabled_by_configuration"
+        return "removed"
+    return "kept" if outcome == "kept" else str(outcome)
+
+
 class DecisionLog:
     """Collects decisions from the actual lowering; repeated paths are merged conservatively."""
 
@@ -225,6 +245,7 @@ class DecisionLog:
                             key=lambda e: (e["function"], e["kind"], e["line"], e["text"], e["id"])):
             checks.append({
                 **entry,
+                "status": decision_status(entry),
                 "evidence": {k: entry["evidence"][k] for k in sorted(entry["evidence"])},
                 "dependencies": sorted(entry["dependencies"]),
             })
@@ -244,7 +265,8 @@ class DecisionLog:
 def _summary(entry: dict | None) -> dict | None:
     if entry is None:
         return None
-    return {"line": entry.get("line"), "outcome": entry.get("outcome"), "reason": entry.get("reason"),
+    return {"line": entry.get("line"), "status": entry.get("status", decision_status(entry)),
+            "outcome": entry.get("outcome"), "reason": entry.get("reason"),
             "explanation": entry.get("explanation"),
             "sema_proof": entry.get("sema_proof"), "mir_certificate": entry.get("mir_certificate"),
             "proof": _proof_state(entry), "rule": entry.get("rule"),

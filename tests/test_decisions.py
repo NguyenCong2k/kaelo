@@ -803,6 +803,39 @@ class Decisions(unittest.TestCase):
         changed_fn = dataclasses.replace(literal, blocks=(changed_block,))
         self.assertFalse(certified_site(changed_fn, site, facts))
 
+    def test_decision_status_covers_kept_removed_hoisted_conditional_and_disabled(self):
+        from core.decisions import DECISION_STATUSES, decision_status
+        self.assertEqual({"kept", "removed", "hoisted", "conditional_fast_path", "disabled_by_configuration"},
+                         set(DECISION_STATUSES))
+        # require: debug keeps; release default omits by configuration; keep-contracts records proof.
+        for profile, keep, source, expected in (
+                ("debug", False, self.SOURCE_A, {"kept"}),
+                ("release", False, self.SOURCE_A, {"disabled_by_configuration"}),
+                ("release", True, self.SOURCE_A, {"removed"}),
+                ("release", True, self.SOURCE_B, {"kept"})):
+            _t, _text, _r, report = _generate(source, profile=profile, keep_contracts=keep)
+            reqs = self._checks(report, "require")
+            self.assertTrue(reqs, (profile, keep))
+            self.assertEqual(expected, {c["status"] for c in reqs}, (profile, keep, source))
+        # ensure: debug kept; release default disabled by configuration; proven with contracts removed.
+        ensure_src = _source("fn inc(n: int) -> int", "  ensure result > n", "{ n + 1 }",
+                             "fn main() -> int { inc(4) }")
+        for profile, keep, expected in (("debug", False, "kept"), ("release", False, "disabled_by_configuration"),
+                                        ("release", True, "removed")):
+            _t, _text, _r, report = _generate(ensure_src, profile=profile, keep_contracts=keep)
+            entry = self._checks(report, "ensure")[0]
+            self.assertEqual(expected, entry["status"], (profile, keep, entry))
+        # bounds: debug kept, proven loop removed, fast-path conditional, builtin guard kept.
+        _t, _text, _r, report = _generate(self.LOOP)
+        self.assertEqual("removed", self._checks(report, "bounds")[0]["status"])
+        _t, _text, _r, report = _generate(self.LOOP, profile="debug")
+        self.assertEqual("kept", self._checks(report, "bounds")[0]["status"])
+        _t, _text, _r, report = _generate(self.FAST_LOOP)
+        self.assertEqual("conditional_fast_path", self._checks(report, "bounds")[0]["status"])
+        self.assertEqual("hoisted", decision_status({"outcome": "removed", "reason": "loop_hoist_precheck"}))
+        self.assertEqual("removed", decision_status({"outcome": "removed", "reason": "sema_bounds_proven"}))
+        self.assertEqual("kept", decision_status({"outcome": "kept", "reason": "kept_builtin_guard"}))
+
     def test_builtin_bounds_guards_are_recorded_in_both_backends(self):
         source = _source(
             "fn views(v: Slice[int]) -> int {",

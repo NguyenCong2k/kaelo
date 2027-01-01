@@ -623,3 +623,15 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 - `codegen/mir_pilot.py::_debug_type`: enum giờ là struct ngoài `{ tag: i32, payload }` (tag offset 0, payload offset 64 bit); payload là `DICompositeType(tag: DW_TAG_union_type, name: "<E>.payload")` với một member cho mỗi variant có payload, mỗi member trỏ tới struct `<E>.<Variant>` có field `0..n` đúng kiểu `_debug_type` và offset theo `flat_slot_len`; enum không có payload giữ nguyên chỉ tag; enum lồng/queue dùng `seen` như cũ.
 - **Kiểm chứng**: test mới `test_pilot_debug_enum_payload_types_describe_variants` kiểm IR debug có `E` structure, `E.payload` union, `E.One`/`E.Pair` struct, member `One`/`Pair`; build debug AST↔pilot khớp kết quả `7`. Kiểm tay thêm: clang `-c` IR debug có union không in cảnh báo `invalid debug info` (chỉ cảnh báo override target triple).
 - **Giới hạn**: mới kiểm metadata IR + build/run; chưa có test lldb `frame variable` đọc payload union; nếu debugger không hiển thị đẹp thì vẫn không ảnh hưởng tính đúng đắn.
+
+### Giai đoạn 7 (bổ sung) — trạng thái quyết định chuẩn hóa cho từng check
+
+- **Khoảng trống đã ghi**: `ContractPlan`/báo cáo quyết định mới có `outcome` (`kept`/`removed`/`conditional_fast_path`) và reason rời; chưa có một trường trạng thái chuẩn phủ đủ `kept/removed/hoisted/conditional_fast_path/disabled_by_configuration` cho từng record.
+- **Thay đổi**: `core/decisions.py` thêm `DECISION_STATUSES` và `decision_status(entry)`:
+  - `conditional_fast_path` → `conditional_fast_path`;
+  - `removed` + lý do loop hoist (`loop_hoist_precheck`, `loop_static_fixed_array`, `cleared_by_loop_analysis`) → `hoisted`;
+  - `removed` + lý do cấu hình (`CONFIG_REASONS` hoặc `disabled_by_configuration`) → `disabled_by_configuration`;
+  - `removed` còn lại → `removed`; `kept` → `kept`.
+  Mỗi entry trong `DecisionLog.report(config)["checks"]` có thêm `status`; `_summary` trong `compare_reports` cũng có `status` (tính từ entry). Các trường cũ `outcome`/`reason`/`evidence`/`dependencies` giữ nguyên nên so sánh và `.cert.json` cũ vẫn tương thích (chỉ thêm trường).
+- **Kiểm chứng**: test mới `test_decision_status_covers_kept_removed_hoisted_conditional_and_disabled`: require debug/kept, release default/disabled_by_configuration, keep-contracts proven/removed, unproven/kept; ensure debug/kept, release default/disabled_by_configuration, proven/removed; bounds loop proven/removed, debug/kept, fast loop/conditional_fast_path; helper trực tiếp `hoisted`/`removed`/`kept`. `tests.test_decisions tests.test_obligations` → **Ran 29 tests in 10.064s ... OK**.
+- **Giới hạn trung thực**: `hoisted` là tên trạng thái khi record `removed` mang lý do hoist; trường hợp vừa bỏ nhánh nhanh vừa giữ nhánh chậm vẫn là `conditional_fast_path` (không nâng thành đã chứng minh/bỏ hẳn).
