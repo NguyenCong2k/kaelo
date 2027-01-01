@@ -314,19 +314,16 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                 callee_modes = [p.mode for p in callee.ast.params]
                 if any(mode not in ("", "read", "inout") for mode in callee_modes):
                     return "callee parameter mode"
-                if any(mode == "inout" and _is_slice(t)
-                       for mode, t in zip(callee_modes, cparams)):
-                    return "call with inout slice arguments"
                 for arg_index, caller_lid in instr.inout:
                     if not 0 <= arg_index < len(cparams) or caller_lid not in locals_:
                         return "call with inout arguments"
-                    if callee_modes[arg_index] != "inout" or _is_slice(cparams[arg_index]):
+                    if callee_modes[arg_index] != "inout":
                         return "call with inout arguments"
                     if locals_[caller_lid].typ != cparams[arg_index]:
                         return "call with inout arguments"
                 inout_indices = {arg_index for arg_index, _lid in instr.inout}
-                for i, (mode, t) in enumerate(zip(callee_modes, cparams)):
-                    if mode == "inout" and not _is_slice(t) and i not in inout_indices:
+                for i, mode in enumerate(callee_modes):
+                    if mode == "inout" and i not in inout_indices:
                         return "call with inout arguments"
                 if callee.ast.return_type not in (None, "void") and not (
                         data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type)):

@@ -333,7 +333,7 @@ class MirPilot(unittest.TestCase):
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
-        # Inout slice call writeback stays on the AST path with a clear reason.
+        # Inout slice calls pass the (ptr, len) pair; slice views cannot be rebound by sema.
         inout = "\n".join([
             "fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }",
             "fn h(n: int) -> int { var a: [int; 4] = [1, 2, 3, 4]",
@@ -345,8 +345,7 @@ class MirPilot(unittest.TestCase):
         ])
         _t, _txt, ires, _rep = _generate(inout, pilot=True)
         self.assertEqual("mir", ires.pilot["fill"])
-        self.assertNotEqual("mir", ires.pilot["h"])
-        self.assertIn("inout", ires.pilot["h"])
+        self.assertEqual("mir", ires.pilot["h"])
 
     def test_pilot_iteration_and_slice_first_last_match_ast(self):
         source = "\n".join([
@@ -447,7 +446,7 @@ class MirPilot(unittest.TestCase):
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
-        # Inout slice call writeback still falls back with a clear reason.
+        # Inout slice call now goes through the pilot with the shared (ptr, len) ABI.
         inout_slice = "\n".join([
             "fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }",
             "fn h(n: int) -> int { var a: [int; 4] = [1, 2, 3, 4]",
@@ -459,8 +458,16 @@ class MirPilot(unittest.TestCase):
         ])
         _t, _txt, sres, _rep = _generate(inout_slice, pilot=True)
         self.assertEqual("mir", sres.pilot["fill"])
-        self.assertNotEqual("mir", sres.pilot["h"])
-        self.assertIn("inout", sres.pilot["h"])
+        self.assertEqual("mir", sres.pilot["h"])
+        for debug in (False, True):
+            outcomes = []
+            for pilot in (False, True):
+                done, exe = _build(inout_slice, f"insl_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                outcomes.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(outcomes[0], outcomes[1], f"inout slice debug={debug}")
 
     def test_pilot_slice_bulk_methods_match_ast(self):
         source = "\n".join([
@@ -626,7 +633,7 @@ class MirPilot(unittest.TestCase):
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
             self.assertEqual(14, built[0][0])   # main returns calc(5) = (5 + 2) * 2
-        # Non-slice inout calls now use the pointer ABI; slice-pair writeback still falls back.
+        # Non-slice inout calls use the pointer ABI; inout slice calls share the (ptr, len) ABI.
         inout = "\n".join([
             "fn bump(mut x: int) -> int { x += 1",
             "  x }",
@@ -638,7 +645,7 @@ class MirPilot(unittest.TestCase):
         _t, _text, res2, _rep = _generate(inout, pilot=True)
         self.assertEqual("mir", res2.pilot["bump"])
         self.assertEqual("mir", res2.pilot["use"])
-        unsupported = "\n".join([
+        with_slice = "\n".join([
             "fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }",
             "fn use() -> int { var a: [int; 2] = [1, 2]",
             "  var v = a.as_mut_slice()",
@@ -647,9 +654,9 @@ class MirPilot(unittest.TestCase):
             "fn main() -> int { use() }",
             "",
         ])
-        _t, _text, res3, _rep = _generate(unsupported, pilot=True)
-        self.assertNotEqual("mir", res3.pilot["use"])
-        self.assertIn("inout", res3.pilot["use"].lower())
+        _t, _text, res3, _rep = _generate(with_slice, pilot=True)
+        self.assertEqual("mir", res3.pilot["fill"])
+        self.assertEqual("mir", res3.pilot["use"])
 
     def test_pilot_native_values_memory_and_traps_match_ast(self):
         for debug in (False, True):
