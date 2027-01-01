@@ -13,7 +13,7 @@ from core.c_abi import c_ext
 from core.types import made, slice_elem
 from .numbers import lower_number
 
-from .base import EMPTY, U64_MAX, vec_ll_type
+from .base import EMPTY, U64_MAX
 
 class ContainersMixin:
     @contextmanager

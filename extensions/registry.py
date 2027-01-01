@@ -66,12 +66,6 @@ class ExtensionRegistry:
         for plugin in sorted(HERE.glob("*/plugin.py")):
             self.register(import_module(f"extensions.{plugin.parent.name}.plugin").EXTENSION)
 
-    def known_attributes(self) -> set[str]:
-        attrs = set(CORE_FUNC_ATTRS)
-        for ext in self._extensions.values():
-            attrs.update(ext.attributes)
-        return attrs
-
     def attribute_policy(self) -> AttributePolicy:
         """The single attribute authority handed to sema: extension-owned names, validators and semantic flags."""
         names: set[str] = set()

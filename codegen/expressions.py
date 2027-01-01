@@ -15,6 +15,7 @@ from sema.common import int_range, is_block_expr
 from core.layout import INT_TYPES, SIGNED_INTS
 from core.layout import flat_slot_len as _layout_flat_len, in_box, is_pointer
 from core.types import args_of, is_a, is_fn_ptr_type, is_ptr, list_elem, split_tuple_types, vec_elem
+from core.ops import DIV_ZERO_TEXT, INT_BITWISE_OPS, INT_OVERFLOW_OPS, INT_PLAIN_OPS, SHIFT_RANGE_TEXT
 
 from .base import EMPTY, U64_MAX, VarLoc, double_literal, float_literal
 from codegen.builtins import CODEGEN_BUILTIN_OPS, lower_builtin, lower_slice_builtin
@@ -854,7 +855,7 @@ class ExpressionsMixin:
         if op in ("+", "-", "*") and (fast := self.unchecked(op, a, b, typ, node)):
             return fast
         if op in ("+", "-", "*") and (self.checked or self.bail):
-            ov_map = {k: ("s" if signed else "u") + v for k, v in zip("+-*", ("add", "sub", "mul"))}
+            ov_map = {k: ("s" if signed else "u") + v for k, v in INT_OVERFLOW_OPS.items()}
             ov_call = self.fresh_tmp("ovp")
             ov_flag = self.fresh_tmp("ovf")
             self.emit(f"{ov_call} = call {{ {ity}, i1 }} @llvm.{ov_map[op]}.with.overflow.{ity}({ity} {a}, {ity} {b})")
@@ -866,13 +867,10 @@ class ExpressionsMixin:
                 self.guard_fail_if(ov_flag, self.too_large(op, typ, node), node)
             return r
         if op in ("+", "-", "*", "+%", "-%", "*%"):
-            opmap = {"+": "add", "-": "sub", "*": "mul",
-                     "+%": "add", "-%": "sub", "*%": "mul"}
-            self.emit(f"{r} = {opmap[op]} {ity} {a}, {b}")
+            self.emit(f"{r} = {INT_PLAIN_OPS[op]} {ity} {a}, {b}")
             return r
         if op in ("&", "|", "^"):
-            opmap = {"&": "and", "|": "or", "^": "xor"}
-            self.emit(f"{r} = {opmap[op]} {ity} {a}, {b}")
+            self.emit(f"{r} = {INT_BITWISE_OPS[op]} {ity} {a}, {b}")
             return r
         if op in ("/", "%"):
             bad = self.let(f"icmp eq {ity} {b}, 0")
@@ -880,7 +878,7 @@ class ExpressionsMixin:
                 least = self.let(f"icmp eq {ity} {a}, {-(1 << (width - 1))}")
                 bad = self.let(f"or i1 {bad}, {self.let(f'and i1 {least}, ' + self.let(f'icmp eq {ity} {b}, -1'))}")
             if not self.sure_of(node):
-                self.guard_fail_if(bad, "division by zero, or a result that does not fit", node)
+                self.guard_fail_if(bad, DIV_ZERO_TEXT, node)
             if width < 128 or self.divides_wide:
                 self.emit(f"{r} = {'s' if signed else 'u'}{'div' if op == '/' else 'rem'} {ity} {a}, {b}")
                 return r
@@ -904,7 +902,7 @@ class ExpressionsMixin:
                     bad = self.let(f"or i1 {neg}, {big}")
                 else:
                     bad = self.let(f"icmp uge {ity} {b}, {width}")
-                self.guard_fail_if(bad, "shift amount out of range", node)
+                self.guard_fail_if(bad, SHIFT_RANGE_TEXT, node)
             if op == "<<":
                 self.emit(f"{r} = shl {ity} {a}, {b}")
             elif signed:

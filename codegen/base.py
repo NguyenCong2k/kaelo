@@ -18,6 +18,7 @@ from core.layout import public, round_float, type_size_align as _layout_size_ali
 from sema.names.prelude import UNIT, of_library
 from sema.owners.places import before_call, field_path, owner, steps
 from core.types import args_of, element, is_a, is_owned_type, list_elem, made, slice_elem, split_tuple_types, symbol, vec_elem
+from core.ops import next_label, next_tmp
 
 U64_MAX = (1 << 64) - 1
 EMPTY = "zeroinitializer"
@@ -265,8 +266,7 @@ class BaseMixin:
 
     # ---- low-level helpers ----
     def fresh_tmp(self, prefix: str = "t") -> str:
-        self.tmp_counter += 1
-        return f"%{prefix}{self.tmp_counter}"
+        return next_tmp(self, prefix)
 
     def let(self, expr: str, prefix: str = "t") -> str:
         """Emit `%new = expr` and return the new name."""
@@ -275,8 +275,7 @@ class BaseMixin:
         return name
 
     def fresh_label(self, prefix: str) -> str:
-        self.label_counter += 1
-        return f"{prefix}_{self.label_counter}"
+        return next_label(self, prefix)
 
     def fail(self, message: str, node=None):
         sp = node.span if node is not None else None

@@ -387,18 +387,6 @@ def _eval_sort(vm, e, tf, env, bi):
     return None
 
 
-def _eval_set(vm, op, obj, args, typ, e):
-    if op == "set_new":
-        return Table(vm, args[0] if args else 0)
-    if op == "set_clear":
-        return obj.clear()
-    if op == "set_keys":
-        return _table_keys(vm, obj, typ, e)
-    new = raw(args[0]) not in obj.items  # set_insert
-    obj.insert(args[0], 1)
-    return new
-
-
 def _eval_atomic(op, obj, args):
     from interp.machine import wrap_int
     old_v = obj.value
@@ -512,28 +500,6 @@ def _table_keys(vm, table, typ, e):
     vec.data += (vm.duplicate(k, e) for k, _v in table.items.values())
     return vm._resize(vec, e)
 
-
-def _eval_map(vm, e, op, typ, obj, args):
-    from interp.machine import EnumValue
-    from interp.machine import _KaeloVec
-    if op == "map_new": return Table(vm, args[0] if args else 0)
-    if op == "map_clear":
-        obj.clear()
-        return None
-    if op == "map_keys":
-        return _table_keys(vm, obj, typ, e)
-    if op == "insert":
-        obj.insert(args[0], args[1])
-        return None
-    if op == "contains": return raw(args[0]) in obj.items
-    if op == "remove":
-        pair = obj.items.pop(raw(args[0]), None)
-        if pair is None: return False
-        release(vm, pair)
-        return True
-    pair = obj.items.get(raw(args[0]))
-    if pair is None: return EnumValue(typ, "None", [])
-    return EnumValue(typ, "Some", [pair[1] if op == "look" else vm.duplicate(pair[1], e)])
 
 # ---- standard-library operation handlers (one registry keyed by APIS operation kind) ----
 
@@ -711,11 +677,6 @@ def lib_args(vm, e, tf, env):
     return obj, args
 
 
-def _lib_eval_with_args(vm, e, tf, env, body):
-    obj, args = lib_args(vm, e, tf, env)
-    return body(vm, e, tf, env, obj, args)
-
-
 def _lib_c_text(vm, e, tf, env, bi):
     return raw(vm.eval_expr(e.args[0], tf, env)) + b"\0"
 
@@ -798,18 +759,18 @@ def _lib_sort_by(vm, e, tf, env, bi):
     return _eval_sort(vm, e, tf, env, bi)
 
 
-def _lib_set_new(vm, e, tf, env, bi):
-    _, args = lib_args(vm, e, tf, env)
+def _lib_table_new(vm, e, tf, env, bi):
+    _obj, args = lib_args(vm, e, tf, env)
     return Table(vm, args[0] if args else 0)
 
 
-def _lib_set_clear(vm, e, tf, env, bi):
+def _lib_table_clear(vm, e, tf, env, bi):
     obj, _args = lib_args(vm, e, tf, env)
     obj.clear()
     return None
 
 
-def _lib_set_keys(vm, e, tf, env, bi):
+def _lib_table_keys(vm, e, tf, env, bi):
     obj, _args = lib_args(vm, e, tf, env)
     return _table_keys(vm, obj, tf.expr_types[e.node_id], e)
 
@@ -954,22 +915,6 @@ def _lib_text(vm, e, tf, env, bi):
     return _eval_text(vm, bi["kind"][4:], obj, args)
 
 
-def _lib_map_new(vm, e, tf, env, bi):
-    _obj, args = lib_args(vm, e, tf, env)
-    return Table(vm, args[0] if args else 0)
-
-
-def _lib_map_clear(vm, e, tf, env, bi):
-    obj, _args = lib_args(vm, e, tf, env)
-    obj.clear()
-    return None
-
-
-def _lib_map_keys(vm, e, tf, env, bi):
-    obj, _args = lib_args(vm, e, tf, env)
-    return _table_keys(vm, obj, tf.expr_types[e.node_id], e)
-
-
 def _lib_map_insert(vm, e, tf, env, bi):
     obj, args = lib_args(vm, e, tf, env)
     obj.insert(args[0], args[1])
@@ -1025,9 +970,9 @@ INTERP_LIB_OPS = {
     "lib_with_cstr": _lib_box_raw,
     "lib_literal": _lib_literal,
     "lib_sort_by": _lib_sort_by,
-    "lib_set_new": _lib_set_new,
-    "lib_set_clear": _lib_set_clear,
-    "lib_set_keys": _lib_set_keys,
+    "lib_set_new": _lib_table_new,
+    "lib_set_clear": _lib_table_clear,
+    "lib_set_keys": _lib_table_keys,
     "lib_set_insert": _lib_set_insert,
     "lib_set_remove": _lib_map_remove,
     "lib_set_contains": _lib_map_contains,
@@ -1090,9 +1035,9 @@ INTERP_LIB_OPS = {
     "lib_len": _lib_text,
     "lib_cmp": _lib_text,
     "lib_eq": _lib_text,
-    "lib_map_new": _lib_map_new,
-    "lib_map_clear": _lib_map_clear,
-    "lib_map_keys": _lib_map_keys,
+    "lib_map_new": _lib_table_new,
+    "lib_map_clear": _lib_table_clear,
+    "lib_map_keys": _lib_table_keys,
     "lib_insert": _lib_map_insert,
     "lib_contains": _lib_map_contains,
     "lib_remove": _lib_map_remove,

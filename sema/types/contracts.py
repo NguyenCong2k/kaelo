@@ -7,6 +7,7 @@ import json
 from core.tree import Call, EnumInit, Function, MethodCall, StructLit, Var, canonical_json, walk
 from core.types import type_node
 from sema.facts.analysis import find_finite_slice_params
+from sema.names.namespace import ResolutionError
 
 
 def check_contract_clauses(checker, fn: Function, scopes, ens_scopes) -> tuple[str, ...]:
@@ -63,7 +64,7 @@ class _ContractDependencies:
                         canonical = prefixes.get(unit.unit_id, "") + name
                         self._function_nodes.setdefault(canonical, decl)
                         self._function_modules.setdefault(canonical, unit.unit_id)
-        except Exception:
+        except (AttributeError, KeyError, TypeError):
             pass
         self._func_cache: dict[str, str] = {}
         self._type_cache: dict[str, str] = {}
@@ -109,7 +110,7 @@ class _ContractDependencies:
     def _constant_key(self, module_id: str, node):
         try:
             return self.ns.constants.key(module_id, node)
-        except Exception:
+        except (KeyError, AttributeError, TypeError, ValueError, ResolutionError):
             return None
 
     def _scope(self, module_id: str) -> str:
@@ -118,7 +119,7 @@ class _ContractDependencies:
             if module_id == self.ns.root_unit.unit_id:
                 return "<self>"
             return self.ns.module_label(module_id) or module_id
-        except Exception:
+        except (AttributeError, KeyError):
             return module_id
 
     def const_digest(self, key) -> str:
@@ -128,7 +129,7 @@ class _ContractDependencies:
         try:
             typ, value = self.ns.constants.get(key)
             computed = [typ, repr(value)]
-        except Exception:
+        except (KeyError, AttributeError, TypeError, ValueError, ResolutionError):
             computed = None
         result = _sha({"key": [self._scope(key[0]), key[1]],
                        "decl": canonical_json(decl) if decl is not None else None,
@@ -168,7 +169,7 @@ class _ContractDependencies:
                     todo.extend(payload)
             try:
                 todo.extend(str(arg) for arg in type_node(t).args)
-            except Exception:
+            except (ValueError, TypeError, AttributeError):
                 pass
         result = _sha({"type": typ, "parts": sorted(parts, key=lambda item: str(item[0]))})
         self._type_cache[typ] = result
@@ -177,7 +178,7 @@ class _ContractDependencies:
     def _template_deps(self, module_id: str, name: str) -> set[str]:
         try:
             found = self.ns.template(module_id, name)
-        except Exception:
+        except ResolutionError:
             return set()
         if found is None:
             return set()
@@ -188,7 +189,7 @@ class _ContractDependencies:
     def _plain_call_deps(self, module_id: str, node: Call) -> set[str]:
         try:
             resolved = self.ns.resolve_call(module_id, node.name, node)
-        except Exception:
+        except ResolutionError:
             resolved = None
         if resolved and resolved[0] == "function":
             return {"fn:" + self.function_digest(resolved[1])}
@@ -208,7 +209,7 @@ class _ContractDependencies:
                     try:
                         sym = self.ns.resolve_function(module_id, node.name)
                         deps.add("fn:" + self.function_digest(sym.canonical))
-                    except Exception:
+                    except ResolutionError:
                         deps.update(self._template_deps(module_id, node.name))
             elif isinstance(node, Call):
                 key = self._constant_key(module_id, node)
@@ -221,7 +222,7 @@ class _ContractDependencies:
                 if name:
                     try:
                         deps.add("type:" + self.type_digest(self.ns.resolve_type(module_id, name, node)))
-                    except Exception:
+                    except ResolutionError:
                         pass
             elif isinstance(node, MethodCall):
                 for callee in self._methods_by_name.get(node.name, ()):

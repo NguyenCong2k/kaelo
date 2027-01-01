@@ -165,9 +165,6 @@ class _Builder:
             self.scopes[-1].owned.append(lid)
         return lid
 
-    def _owned_temp(self, typ: str, stem: str = "_t", *, mutable: bool = False) -> int:
-        return self._temp(typ, stem, mutable=mutable, owned=True)
-
     def _local_type(self, lid: int) -> str:
         return self.locals_by_id[lid].typ
 

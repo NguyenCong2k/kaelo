@@ -366,16 +366,20 @@ def _attributes(found, i) -> int:
         i = k - 1
 
 
-def _one_function(text: str, name: str) -> bool:
-    """Is this the whole of one function of that name, and nothing else?"""
-    owner, _, last = name.rpartition(".")
+def _parsed_functions(text: str, name: str):
+    owner = name.rpartition(".")[0]
     try:
         program = parse_source(f"struct {owner} {{\n{text}\n}}" if owner else text, "<function>")
     except ParseError:
-        return False
-    functions = [m for i in program.impls for m in i.methods] if owner else [
+        return None
+    return [m for i in program.impls for m in i.methods] if owner else [
         *program.functions, *(d for d in program.generics.declared.values() if type(d).__name__ == "Function")]
-    return [f.name for f in functions] == [last]
+
+
+def _one_function(text: str, name: str) -> bool:
+    """Is this the whole of one function of that name, and nothing else?"""
+    functions = _parsed_functions(text, name)
+    return functions is not None and [f.name for f in functions] == [name.rpartition(".")[2]]
 
 
 def _find_tf(checked, name: str):
@@ -397,17 +401,9 @@ def _find_tf(checked, name: str):
 
 def _function_node(text: str, name: str):
     """The parsed Function/method node for one function text, or None when it cannot be read."""
-    owner, _, last = name.rpartition(".")
-    try:
-        program = parse_source(f"struct {owner} {{\n{text}\n}}" if owner else text, "<function>")
-    except ParseError:
-        return None
-    if owner:
-        functions = [m for i in program.impls for m in i.methods]
-    else:
-        functions = [*program.functions, *(d for d in program.generics.declared.values()
-                                                if type(d).__name__ == "Function")]
-    return next((f for f in functions if f.name == last), None)
+    functions = _parsed_functions(text, name)
+    last = name.rpartition(".")[2]
+    return next((f for f in functions or () if f.name == last), None)
 
 
 def _contract_parts(node):

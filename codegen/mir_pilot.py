@@ -24,6 +24,7 @@ from core.tree import (
     RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
 from core.types import array_parts, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types, vec_elem
+from core.ops import DIV_ZERO_TEXT, INT_BITWISE_OPS, INT_OVERFLOW_OPS, INT_PLAIN_OPS, SHIFT_RANGE_TEXT, next_label, next_tmp
 from sema.common import int_bits, is_unsigned
 from sema.facts.natural import NUMBERS as SORT_NUMBERS
 from sema.names.prelude import of_library
@@ -651,8 +652,7 @@ class _MirPilot:
         self.out.append("  " + line)
 
     def tmp(self, prefix: str = "m") -> str:
-        self.tmp_counter += 1
-        return f"%{prefix}{self.tmp_counter}"
+        return next_tmp(self, prefix)
 
     def let(self, expr: str, prefix: str = "m") -> str:
         name = self.tmp(prefix)
@@ -660,8 +660,7 @@ class _MirPilot:
         return name
 
     def label(self, prefix: str) -> str:
-        self.label_counter += 1
-        return f"{prefix}_{self.label_counter}"
+        return next_label(self, prefix)
 
     def node_for(self, site) -> object:
         node = self.nodes.get(site) if site is not None else None
@@ -1312,17 +1311,15 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         op = instr.op
         node = p.node_for(instr.site)
         if op in ("+", "-", "*") and em.checked:
-            ov = ("s" if signed else "u") + {"+": "add", "-": "sub", "*": "mul"}[op]
+            ov = ("s" if signed else "u") + INT_OVERFLOW_OPS[op]
             pair = p.let(f"call {{ {ity}, i1 }} @llvm.{ov}.with.overflow.{ity}({ity} {a}, {ity} {b})", "ovp")
             res = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 0", "ovr")
             flag = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 1", "ovf")
             p.guard(flag, em.too_large(op, typ, node), node)
         elif op in ("+", "-", "*", "+%", "-%", "*%"):
-            plain = {"+": "add", "-": "sub", "*": "mul", "+%": "add", "-%": "sub", "*%": "mul"}[op]
-            res = p.let(f"{plain} {ity} {a}, {b}")
+            res = p.let(f"{INT_PLAIN_OPS[op]} {ity} {a}, {b}")
         elif op in ("&", "|", "^"):
-            name = {"&": "and", "|": "or", "^": "xor"}[op]
-            res = p.let(f"{name} {ity} {a}, {b}")
+            res = p.let(f"{INT_BITWISE_OPS[op]} {ity} {a}, {b}")
         elif op in ("/", "%"):
             bad = p.let(f"icmp eq {ity} {b}, 0", "divz")
             if signed:
@@ -1330,7 +1327,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
                 negone = p.let(f"icmp eq {ity} {b}, -1", "divneg")
                 both = p.let(f"and i1 {least}, {negone}", "divov")
                 bad = p.let(f"or i1 {bad}, {both}", "divbad")
-            p.guard(bad, "division by zero, or a result that does not fit", node)
+            p.guard(bad, DIV_ZERO_TEXT, node)
             mnem = ("s" if signed else "u") + ("div" if op == "/" else "rem")
             res = p.let(f"{mnem} {ity} {a}, {b}")
         elif op in ("<<", ">>"):
@@ -1340,7 +1337,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
                 bad = p.let(f"or i1 {neg}, {big}", "shbad")
             else:
                 bad = p.let(f"icmp uge {ity} {b}, {width}", "shbad")
-            p.guard(bad, "shift amount out of range", node)
+            p.guard(bad, SHIFT_RANGE_TEXT, node)
             if op == "<<":
                 res = p.let(f"shl {ity} {a}, {b}")
             elif signed:

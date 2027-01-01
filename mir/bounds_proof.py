@@ -71,26 +71,23 @@ def _fnref_shape(facts: dict[str, object]) -> str | None:
     return None
 
 
-def _const_slice_shape(facts: dict[str, object]) -> str | None:
-    if set(facts) != CONST_SLICE_FACTS:
-        missing = sorted(CONST_SLICE_FACTS - set(facts))
-        extra = sorted(set(facts) - CONST_SLICE_FACTS)
+def _index_length_shape(facts: dict[str, object], fields: frozenset, what: str) -> str | None:
+    if set(facts) != fields:
+        missing = sorted(fields - set(facts))
+        extra = sorted(set(facts) - fields)
         return f"proven evidence is not a complete certificate (missing {missing}, extra {extra})"
     index, length = facts.get("index"), facts.get("length")
     if type(index) is not int or type(length) is not int or index < 0 or length <= index:
-        return "slice-guard certificate has malformed index/length"
+        return f"{what} certificate has malformed index/length"
     return None
+
+
+def _const_slice_shape(facts: dict[str, object]) -> str | None:
+    return _index_length_shape(facts, CONST_SLICE_FACTS, "slice-guard")
 
 
 def _vec_literal_shape(facts: dict[str, object]) -> str | None:
-    if set(facts) != VEC_LITERAL_FACTS:
-        missing = sorted(VEC_LITERAL_FACTS - set(facts))
-        extra = sorted(set(facts) - VEC_LITERAL_FACTS)
-        return f"vec-literal certificate is incomplete (missing {missing}, extra {extra})"
-    index, length = facts.get("index"), facts.get("length")
-    if type(index) is not int or type(length) is not int or index < 0 or length <= index:
-        return "vec-literal certificate has malformed index/length"
-    return None
+    return _index_length_shape(facts, VEC_LITERAL_FACTS, "vec-literal")
 
 
 def _loop_range_shape(facts: dict[str, object]) -> str | None:
@@ -854,46 +851,47 @@ def _vec_literal_length(fn, site_instr, defs_of) -> int | None:
     return pushes
 
 
-def _check_vec_literal(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
-    ops = site_ops(fn, site)
+def _check_constant_index(ops, length_at, facts: dict, analysis: _Analysis, missing: str, what: str) -> str | None:
     if not ops:
-        return "vec-literal certificate has no check site instruction"
+        return missing
     for label, pos, instr in ops:
-        length = _vec_literal_length(fn, instr, lambda lid: analysis.defs.get(lid, []))
+        length, problem = length_at(label, pos, instr)
         if length is None:
-            return "MIR CFG does not prove the vector literal length at this check site"
+            return problem
         index = analysis.const_int_at(instr.args[1], label, pos)
-        if index is None or index != facts.get("index") or length != facts.get("length"):
-            return "vec-literal certificate does not match the constant length/index"
+        if length != facts.get("length") or index is None or index != facts.get("index"):
+            return f"{what} certificate does not match the constant length/index"
         if not 0 <= index < length:
-            return "constant vector index is out of range"
+            return "constant index is out of range"
     return None
+
+
+def _check_vec_literal(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
+    def length_at(_label, _pos, instr):
+        length = _vec_literal_length(fn, instr, lambda lid: analysis.defs.get(lid, []))
+        return length, None if length is not None else "MIR CFG does not prove the vector literal length at this check site"
+
+    return _check_constant_index(site_ops(fn, site), length_at, facts, analysis,
+                                 "vec-literal certificate has no check site instruction", "vec-literal")
 
 
 def _check_const_slice(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
-    ops = site_ops(fn, site)
-    if not ops:
-        return "slice-guard certificate has no check site instruction"
-    for label, pos, instr in ops:
+    def length_at(label, pos, instr):
         seq = _origin_instruction_at(analysis, instr.args[0], (Builtin,), label, pos)
         if seq is None or seq.kind not in ("__const_seq", "array_of"):
-            return "slice-guard receiver is not a constant sequence in the MIR CFG"
+            return None, "slice-guard receiver is not a constant sequence in the MIR CFG"
         if seq.kind == "__const_seq":
-            length = len(seq.args)
-        else:
-            ap = array_parts(seq.result_typ or "")
-            if ap is None or ap[1] != len(seq.args):
-                return "constant array length does not match its type"
-            length = ap[1]
-            meta_len = dict(seq.meta).get("len")
-            if meta_len is not None and meta_len != length:
-                return "constant array metadata length does not match its type"
-        index = analysis.const_int_at(instr.args[1], label, pos)
-        if length != facts.get("length") or index is None or index != facts.get("index"):
-            return "slice-guard certificate does not match the constant sequence/index"
-        if not 0 <= index < length:
-            return "constant slice index is out of range"
-    return None
+            return len(seq.args), None
+        ap = array_parts(seq.result_typ or "")
+        if ap is None or ap[1] != len(seq.args):
+            return None, "constant array length does not match its type"
+        meta_len = dict(seq.meta).get("len")
+        if meta_len is not None and meta_len != ap[1]:
+            return None, "constant array metadata length does not match its type"
+        return ap[1], None
+
+    return _check_constant_index(site_ops(fn, site), length_at, facts, analysis,
+                                 "slice-guard certificate has no check site instruction", "slice-guard")
 
 
 def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:

@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from core.diagnostics import Diagnostic
 from core.tree import Function, render, render_attribute
-from core.types import of_symbol
+from core.types import name_parts, of_symbol
 from .types import shown
 
 HEADS = "Vec|Array|Slice|HashMap|HashSet|Option|Result|Mutex|Channel|CPtr|CMutPtr"
@@ -19,7 +19,9 @@ FULL = re.compile(rf"\b(?:{HEADS})\[")
 
 def plain_name(name) -> str:
     """The name of a type or a function as it stands in the program: `Stack.push`."""
-    return readable(name).replace("__", ".", 1)
+    text = readable(name)
+    parts = name_parts(text)
+    return f"{parts[0]}.{parts[-1]}" if len(parts) > 1 else text
 
 
 def readable(message: str | None) -> str | None:

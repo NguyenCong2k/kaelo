@@ -23,12 +23,26 @@ class OpSpec:
     # single rule source); complex checks stay in handler functions keyed by kind.
     rule_version: int = 1
 
-    @property
-    def rule_id(self) -> str:
-        return f"builtin:{self.kind}@v{self.rule_version}"
-
 
 MIR_ROLE_TOKENS = frozenset({"receiver", "read", "move", "share", "move*"})
+
+# ---- shared LLVM integer spellings for the AST and MIR code generators ----
+INT_PLAIN_OPS = {"+": "add", "-": "sub", "*": "mul", "+%": "add", "-%": "sub", "*%": "mul"}
+INT_OVERFLOW_OPS = {"+": "add", "-": "sub", "*": "mul"}
+INT_BITWISE_OPS = {"&": "and", "|": "or", "^": "xor"}
+INT_DIV_OPS = {"/": "div", "%": "rem"}
+DIV_ZERO_TEXT = "division by zero, or a result that does not fit"
+SHIFT_RANGE_TEXT = "shift amount out of range"
+
+
+def next_tmp(owner, prefix: str) -> str:
+    owner.tmp_counter += 1
+    return f"%{prefix}{owner.tmp_counter}"
+
+
+def next_label(owner, prefix: str) -> str:
+    owner.label_counter += 1
+    return f"{prefix}_{owner.label_counter}"
 
 
 def _spec(kind: str, category: str, mutates_receiver: bool = False, effect: str | None = None,

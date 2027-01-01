@@ -43,12 +43,6 @@ class TypeTable:
         self._needs_drop: dict[str, bool] = {}
 
     # ---- shape ----
-    def is_scalar(self, typ: str | None) -> bool:
-        return typ in SCALAR_TYPES
-
-    def is_text(self, typ: str | None) -> bool:
-        return typ in TEXT_TYPES
-
     def tuple_types(self, typ: str | None) -> tuple[str, ...] | None:
         return split_tuple_types(typ) if typ else None
 
