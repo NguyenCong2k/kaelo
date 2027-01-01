@@ -89,13 +89,12 @@ class DebugInfoBuilder:
                 f'!DIBasicType(name: "{_esc(name)}", size: {key[1]}, encoding: {key[2]})')
         return self._types[key]
 
-    def add_struct_type(self, name: str, size_bits: int, align_bits: int,
-                        members: list[tuple[str, int, int]]) -> int:
-        """DICompositeType structure with member names/types/offsets (bits)."""
+    def _add_composite(self, tag: str, name: str, size_bits: int, align_bits: int,
+                       members: list[tuple[str, int, int]]) -> int:
         cid = self._alloc_id()
         self._nodes.append((cid, ""))
         member_ids = []
-        for idx, (field_name, type_id, offset_bits) in enumerate(members):
+        for field_name, type_id, offset_bits in members:
             mid = self._add_node(
                 f'distinct !DIDerivedType(tag: DW_TAG_member, name: "{_esc(field_name)}", '
                 f'scope: !{cid}, file: !{self.root_file_id}, line: 1, baseType: !{type_id}, '
@@ -105,11 +104,21 @@ class DebugInfoBuilder:
         if member_ids:
             eid = self._add_node("!{" + ", ".join(f"!{i}" for i in member_ids) + "}")
             elements = f", elements: !{eid}"
-        body = (f'distinct !DICompositeType(tag: DW_TAG_structure_type, name: "{_esc(name)}", '
+        body = (f'distinct !DICompositeType(tag: {tag}, name: "{_esc(name)}", '
                 f'scope: !{self.root_file_id}, file: !{self.root_file_id}, line: 1, '
                 f'size: {max(1, int(size_bits))}, align: {max(1, int(align_bits))}{elements})')
         self._nodes = [(nid, body if nid == cid else txt) for nid, txt in self._nodes]
         return cid
+
+    def add_struct_type(self, name: str, size_bits: int, align_bits: int,
+                        members: list[tuple[str, int, int]]) -> int:
+        """DICompositeType structure with member names/types/offsets (bits)."""
+        return self._add_composite("DW_TAG_structure_type", name, size_bits, align_bits, members)
+
+    def add_union_type(self, name: str, size_bits: int, align_bits: int,
+                       members: list[tuple[str, int, int]]) -> int:
+        """DICompositeType union with member names/types/offsets (bits)."""
+        return self._add_composite("DW_TAG_union_type", name, size_bits, align_bits, members)
 
     def add_array_type(self, name: str, element_type: int, size_bits: int,
                        align_bits: int, count: int) -> int:

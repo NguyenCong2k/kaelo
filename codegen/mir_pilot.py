@@ -1094,10 +1094,22 @@ def _debug_type(p: _MirPilot, typ: str, seen: tuple[str, ...] = ()) -> int:
         tid = dbg.add_array_type(typ, elem_id, size * 8, align * 8, count)
     elif typ in em.enums:
         slots = enum_slot_count(typ, em.enums, em.structs)
-        members = [("tag", dbg.add_basic_type("i32", 32, 7), 0)]
-        for i in range(slots):
-            members.append((f"slot{i}", dbg.add_basic_type("i64", 64, 7), (1 + i) * 64))
         size, align = em.elem_size_align(typ)
+        members = [("tag", dbg.add_basic_type("i32", 32, 7), 0)]
+        if slots:
+            variants = []
+            for vname, payload in em.enums[typ]:
+                if not payload:
+                    continue
+                fields, offset = [], 0
+                for i, pt in enumerate(payload):
+                    fields.append((str(i), _debug_type(p, pt, (*seen, typ)), offset * 64))
+                    offset += flat_slot_len(pt, em.structs, em.enums)
+                rid = dbg.add_struct_type(f"{typ}.{vname}", offset * 64, 64, fields)
+                variants.append((vname, rid, 0))
+            if variants:
+                union_id = dbg.add_union_type(f"{typ}.payload", slots * 64, 64, variants)
+                members.append(("payload", union_id, 64))
         tid = dbg.add_struct_type(typ, size * 8, align * 8, members)
     else:
         size, _align = em.elem_size_align(typ)

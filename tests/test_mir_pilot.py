@@ -974,6 +974,40 @@ class MirPilot(unittest.TestCase):
         lines = list(dict.fromkeys(int(n) for n in re.findall(r"frame #\d+: .*case\.klo:(\d+)", ran.stdout)))
         self.assertEqual([2, 3, 4, 5], lines, ran.stdout + ran.stderr)
 
+    def test_pilot_debug_enum_payload_types_describe_variants(self):
+        source = "\n".join([
+            "enum E { Empty",
+            "  One(int)",
+            "  Pair(i32, int) }",
+            "fn work(n: int) -> int {",
+            "  let e = E.Pair(n as i32, n + 1)",
+            "  match e {",
+            "    E.Empty => 0,",
+            "    E.One(x) => x,",
+            "    E.Pair(a, b) => a as int + b as int",
+            "  }",
+            "}",
+            "fn main() -> int { work(3) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True, profile="debug")
+        self.assertEqual("mir", result.pilot["work"])
+        self.assertIn('!DICompositeType(tag: DW_TAG_structure_type, name: "E"', text)
+        self.assertIn('!DICompositeType(tag: DW_TAG_union_type, name: "E.payload"', text)
+        self.assertIn('!DICompositeType(tag: DW_TAG_structure_type, name: "E.One"', text)
+        self.assertIn('!DICompositeType(tag: DW_TAG_structure_type, name: "E.Pair"', text)
+        self.assertIn('DW_TAG_member, name: "One"', text)
+        self.assertIn('DW_TAG_member, name: "Pair"', text)
+        for debug in (True,):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"enumdbg_{'p' if pilot else 'a'}", pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1])
+            self.assertEqual(7, built[0][0])
+
     def test_pilot_nested_debug_scopes_return_site_and_debugger_steps(self):
         source = "\n".join([
             "fn work(n: int) -> int {",
