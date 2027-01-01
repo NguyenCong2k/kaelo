@@ -182,3 +182,31 @@ Trạng thái: **đã hoàn tất trong phạm vi nhóm hàm thí điểm; phầ
 - Giai đoạn 4: `codegen/mir_pilot.py`, cho phép codegen đọc MIR trong kiến trúc, `mir/__init__.py` nạp lười, test native debug/release giá trị/ký ức/lỗi/vị trí dừng, báo cáo fallback; commit `df2028f`.
 - Giai đoạn 5: MIR→LLVM mặc định cho nhóm đủ điều kiện, gỡ CLI opt-in và fallback nửa chừng, giữ AST fallback/oracle/AST interpreter; commit Stage 5 trên `main`.
 - Giới hạn nêu trung thực: báo cáo quyết định ở cấp Kaelo/IR trước tối ưu, không chứng minh tương đương mã máy; pilot chưa phủ parallel/GPU/contract/struct/vec/call; `validate_builtin` còn nhánh kiểu riêng; chưa xóa AST codegen dùng chung vì fallback còn cần.
+
+## Sửa hai lỗi kiểm toán sau `6075f40`
+
+### P1 — Bằng chứng MIR phải được kiểm chứng độc lập
+
+- Thêm `mir/bounds_proof.py`: kiểm tra cấu trúc chứng chỉ (`loop_range_bounds` v1, đúng bộ trường, không chấp nhận cờ `proven_sema` trần) và **tự suy lại** chứng minh từ CFG MIR: bộ đếm vòng khởi tạo 0, chỉ tăng +1 ngoài thân, nhánh `<` thống trị thân với cận phải là `lib_len` của chuỗi ổn định (hoặc chuỗi có độ dài bằng nhau qua nhánh `==` thống trị với hai chuỗi ổn định), chỉ số là bộ đếm/copy hoặc `>>`/`&`/`/k` trên bộ đếm, không có lệnh đổi độ dài/gọi hàm trên Vec. Sửa lỗi thứ tự dominator (`dominates` dùng `dom[inner]`).
+- `mir/verify.py::verify_function` gọi `validate_evidence` sau khi kiểm tra instruction: chứng cứ thiếu trường, sai phiên bản, sai rule hoặc không được CFG chứng minh đều bị từ chối (`MirVerifyError`).
+- `mir/lower.py` gọi `filter_proven_evidence`: bằng chứng sema không tự chứng minh được trong MIR bị hạ xuống `unproven` (`sema_proof_not_certified_in_mir`) thay vì làm hỏng chương trình hợp lệ; các dạng vòng chuẩn (`Vec`, `Slice`, `Array`, `mut Slice`, `a.len == b.len`, `i>>1`, `i/2`) đều được checker chứng minh và giữ `proven_sema`.
+- `codegen/mir_pilot.py::_bounds` không còn tin `facts["status"]`: chỉ bỏ kiểm tra khi `certified_site` độc lập trả true; nếu không thì giữ kiểm tra (`kept_unproven`). Kể cả khi bằng chứng bị sửa sau khi verify, pilot vẫn không bỏ check.
+- Test mới trong `tests/test_decisions.py`: sửa `read` thành `proven_sema` trần hoặc chép đủ 9 trường chứng chỉ giả / sai `rule_version` đều bị verifier từ chối; chứng chỉ thật của vòng lặp bị từ chối nếu đổi phép so sánh trong CFG hoặc chép sang hàm `read`; `filter_proven_evidence` hạ cấp đúng; `_MirPilot._bounds` giữ kiểm tra với bằng chứng giả.
+
+### P1 — Phân biệt mất chứng minh với đổi cấu hình
+
+- `core/decisions.py` bổ sung `_proof_state(entry)` (`proven` / `unproven` / `not_evaluated`) tách khỏi `outcome` (kept/removed) và đưa vào `before/after.proof` của báo cáo so sánh.
+- `compare_reports` phân loại lại:
+  - cùng bằng chứng `proven` nhưng đổi chính sách debug/release/`--keep-contracts` → `configuration_changed` (không còn `proof_lost`/`proof_gained`);
+  - một bên debug không đánh giá proof caller (`not_evaluated`), bên kia release đánh giá (`proven`) → `configuration_changed`;
+  - nguồn đổi làm mất proof (`proven → unproven`) như thêm lời gọi chưa chứng minh hoặc thêm `v.push` → vẫn `proof_lost`; thêm tham chiếu hàm (`address_taken_indirect_call`) cũng `proof_lost`;
+  - debug → release mặc định vẫn `disabled_by_configuration`; release mặc định → debug là `enabled_by_configuration`.
+- Cập nhật test `tests/test_decisions.py`: Release→Debug và Debug→Release của vòng lặp đều `configuration_changed`, `proof` hai bên `proven`; debug↔`--keep-contracts` cũng `configuration_changed`; các ca mất proof thật vẫn `proof_lost`.
+
+### Kiểm chứng sau sửa
+
+- `python -B -m unittest tests.test_decisions` → `Ran 8 tests in 10.509s ... OK`.
+- `python -B -m unittest tests.test_mir_pilot tests.test_decisions tests.test_architecture` → `Ran 28 tests in 45.750s ... OK`.
+- `python -B -m unittest tests.test_mir tests.test_architecture tests.test_obligations` → `Ran 43 tests in 27.663s ... OK` (kiểm tra checker không từ chối chương trình MIR hợp lệ).
+- `python -B -m unittest tests.test_mir_parity` → `Ran 3 tests in 25.073s ... OK`.
+- `python -B tests/run_tests.py -k mir -j 2` → `32 cases in 32 jobs, 0 jobs failed, 81s`.

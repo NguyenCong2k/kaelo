@@ -14,6 +14,7 @@ from core.ops import mir_required_moved, mir_spec
 from sema.common import int_range
 
 from mir.aggregates import TypeTable
+from mir.bounds_proof import validate_evidence
 from mir.builtins import SUPPORTED_KINDS as BUILTIN_KINDS, validate_builtin
 from mir.ir import (
     Alias, Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField, FnRef, Invoke,
@@ -640,6 +641,11 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 _fail(fn, f"block {block.label} TrapText local has type {got.typ}, expected text")
         else:
             _fail(fn, f"block {block.label} has unknown terminator {type(term).__name__}")
+
+    try:
+        validate_evidence(fn, evidence)
+    except ValueError as wrong:
+        _fail(fn, str(wrong))
 
     missing_defs = [loc.id for loc in fn.locals if loc.id not in defined]
     if missing_defs:

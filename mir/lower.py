@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Iterable
 from types import SimpleNamespace
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from core.layout import FLOAT_TYPES, INT_TYPES
 from core.tree import (
@@ -28,6 +28,7 @@ from core.tree import (
 from core.ops import mir_move_operands, mir_required_moved
 from sema.common import int_range
 from mir.aggregates import TypeTable
+from mir.bounds_proof import filter_proven_evidence
 from mir.builtins import DESTRUCTIVE_KINDS, SUPPORTED_KINDS as BUILTIN_KINDS
 from mir.ir import (
     Alias, Binary as MirBinary, Block, Branch, Builtin, Call as MirCall, Cast as MirCast,
@@ -2803,8 +2804,12 @@ class _Builder:
                 raise MirUnsupported("unterminated block", self.name)
         params = tuple(self.decl_local[p.node_id] for p in self.tf.ast.params)
         evidence = tuple(sorted((node, tuple(pairs)) for node, pairs in self.check_evidence.items()))
-        return MirFunction(self.name, params, self.ret, tuple(self.locals), blocks, "entry",
-                           self.tf.ast.node_id, tuple(self.param_modes), evidence)
+        fn = MirFunction(self.name, params, self.ret, tuple(self.locals), blocks, "entry",
+                         self.tf.ast.node_id, tuple(self.param_modes), evidence)
+        checked = filter_proven_evidence(fn)
+        if checked != evidence:
+            fn = replace(fn, check_evidence=checked)
+        return fn
 
 
 class _Lowerer:

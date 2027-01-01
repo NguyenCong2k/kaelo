@@ -207,6 +207,7 @@ class _MirPilot:
         self.labels = {block.label: ("entry" if i == 0 else f"pilot_{i}")
                        for i, block in enumerate(self.blocks)}
         self.slot = {loc.id: f"%ml{loc.id}" for loc in fn.locals}
+        self._certified: dict[int, bool] = {}
 
     # ---- helpers ----
     def line(self, line: str):
@@ -295,7 +296,13 @@ class _MirPilot:
         if self.em.profile == "debug":
             return True, "debug_profile"
         if facts.get("status") == "proven_sema":
-            return False, "sema_bounds_proven"
+            if site not in self._certified:
+                from mir.bounds_proof import certified_site
+                self._certified[site] = certified_site(self.fn, site, facts)
+            if self._certified[site]:
+                return False, "sema_bounds_proven"
+            # Never trust an uncertified claim: keep the runtime check.
+            return True, "kept_unproven"
         return True, "kept_unproven"
 
     # ---- emission ----

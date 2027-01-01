@@ -124,6 +124,17 @@ class Decisions(unittest.TestCase):
         configured = compare_reports(debug_a, release_a)
         self.assertEqual(["disabled_by_configuration"], [c["classification"] for c in configured["changes"]])
         self.assertEqual("release_profile_default", configured["changes"][0]["after"]["reason"])
+        # Same source and evidence, only the build policy changes: debug keeps all checks without
+        # evaluating caller proofs, while release --keep-contracts evaluates them.
+        policy_on = compare_reports(kept_a, debug_a)
+        self.assertEqual(["configuration_changed"], [c["classification"] for c in policy_on["changes"]])
+        self.assertEqual(("proven", "not_evaluated"),
+                         (policy_on["changes"][0]["before"]["proof"],
+                          policy_on["changes"][0]["after"]["proof"]))
+        policy_off = compare_reports(debug_a, kept_a)
+        self.assertEqual(["configuration_changed"], [c["classification"] for c in policy_off["changes"]])
+        self.assertNotIn("proof_lost", [c["classification"] for c in policy_on["changes"]])
+        self.assertNotIn("proof_gained", [c["classification"] for c in policy_off["changes"]])
 
     def test_bounds_decisions_have_evidence_and_restore_on_length_change(self):
         from core.decisions import compare_reports
@@ -178,9 +189,18 @@ class Decisions(unittest.TestCase):
         lost = compare_reports(loop, mutated)
         self.assertEqual(["proof_lost"], [c["classification"] for c in lost["changes"]])
         self.assertIn("icmp ult i64", text_mut)
-        # debug keeps the proven check; release removes it by proof rather than by configuration
-        hidden = compare_reports(loop_debug, loop)
-        self.assertEqual(["proof_gained"], [c["classification"] for c in hidden["changes"]])
+        # The same source and evidence under different policies is a configuration change, not
+        # losing or gaining a proof: both reports carry the same sema rule.
+        for before, after, label in ((loop, loop_debug, "release->debug"),
+                                     (loop_debug, loop, "debug->release")):
+            changed = compare_reports(before, after)
+            self.assertEqual(["configuration_changed"],
+                             [c["classification"] for c in changed["changes"]], label)
+            self.assertEqual(("proven", "proven"),
+                             (changed["changes"][0]["before"]["proof"],
+                              changed["changes"][0]["after"]["proof"]), label)
+            self.assertNotIn("proof_lost", [c["classification"] for c in changed["changes"]], label)
+            self.assertNotIn("proof_gained", [c["classification"] for c in changed["changes"]], label)
 
     def test_bounds_fast_path_is_conditional_not_claimed_proven(self):
         _typed, text, _result, report = _generate(self.FAST_LOOP)
@@ -194,7 +214,9 @@ class Decisions(unittest.TestCase):
         self.assertNotEqual("removed", entry["outcome"])
 
     def test_mir_check_site_is_verified_against_per_function_evidence(self):
+        import dataclasses
         from mir import Block, Builtin, Const, Local, MirFunction, MirProgram, MirVerifyError, Return, verify_program
+        from mir.bounds_proof import certified_site
         fn = MirFunction("g", (), "i64",
                          (Local(0, "v", "Vec[i64]"), Local(1, "i", "usize"), Local(2, "w", "i64")),
                          (Block("entry", (
@@ -207,8 +229,81 @@ class Decisions(unittest.TestCase):
             verify_program(MirProgram((fn,)))
         self.assertIn("check_site 42 has no per-function evidence", str(raised.exception))
         good = MirFunction(fn.name, fn.params, fn.return_type, fn.locals, fn.blocks, fn.entry,
-                           check_evidence=((42, (("rule", "loop_range_bounds"), ("status", "proven_sema"))),))
+                           check_evidence=((42, (("rule", "none"), ("reason", "no_sema_bounds_rule"),
+                                                 ("status", "unproven"))),))
         verify_program(MirProgram((good,)))
+        # A bare proven_sema flag is not a certificate.
+        faked = dataclasses.replace(good, check_evidence=((42, (("status", "proven_sema"),)),))
+        with self.assertRaises(MirVerifyError) as raised:
+            verify_program(MirProgram((faked,)))
+        self.assertIn("not a complete certificate", str(raised.exception))
+
+    def test_forged_bounds_evidence_is_rejected_even_with_full_certificate_fields(self):
+        import dataclasses
+        from mir import MirProgram, MirVerifyError, lower_program, verify_program
+        from mir.bounds_proof import certified_site
+
+        read_src = "fn read(v: Slice[int], i: usize) -> int { v[i] }\n"
+        typed, errors = check(read_src)
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["read"])
+        verify_program(program)  # the honest lowering stays valid (unproven, check kept)
+        fn = program.function("read")
+        site = fn.check_evidence[0][0]
+        self.assertEqual("unproven", dict(fn.check_evidence[0][1])["status"])
+        full_fake = (
+            ("index_expr", "i"), ("index_relation", "direct"),
+            ("length_relation", "same_sequence"), ("loop_range", "0..<len"),
+            ("loop_var", "i"), ("rule", "loop_range_bounds"), ("rule_version", 1),
+            ("sequence", "v"), ("status", "proven_sema"),
+        )
+        for label, facts in (("status only", (("status", "proven_sema"),)),
+                             ("full fake fields", full_fake),
+                             ("wrong rule version", tuple((k, 2 if k == "rule_version" else v)
+                                                          for k, v in full_fake))):
+            bad = dataclasses.replace(fn, check_evidence=((site, facts),))
+            with self.assertRaises(MirVerifyError) as raised:
+                verify_program(MirProgram((bad,), program.structs, program.enums, program.owning))
+            self.assertIn("check_evidence", str(raised.exception), label)
+            self.assertFalse(certified_site(bad, site, dict(facts)), label)
+
+        # The same fake attributes on a real loop are still not trusted unless the CFG proves them.
+        loop_src = ("fn sum(v: Slice[int]) -> int {\n  var s = 0\n"
+                    "  for i in 0..v.len { s += v[i] }\n  s\n}\n")
+        ltyped, errors = check(loop_src)
+        self.assertEqual([], [d.message for d in errors])
+        lprogram = lower_program(ltyped, ["sum"])
+        lfn = lprogram.function("sum")
+        lsite = lfn.check_evidence[0][0]
+        lfacts = dict(lfn.check_evidence[0][1])
+        self.assertEqual("proven_sema", lfacts["status"])
+        self.assertTrue(certified_site(lfn, lsite, lfacts))
+        # Removing the loop compare from the CFG invalidates the certificate even with intact fields.
+        blocks = tuple(
+            dataclasses.replace(b, instructions=tuple(
+                dataclasses.replace(ins, op="==") if getattr(ins, "op", None) == "<" else ins
+                for ins in b.instructions))
+            if b.label == "for_cond" else b for b in lfn.blocks)
+        weakened = dataclasses.replace(lfn, blocks=blocks)
+        self.assertFalse(certified_site(weakened, lsite, lfacts))
+        # A certificate copied from the loop onto another function's non-loop index is rejected.
+        cross = dataclasses.replace(fn, check_evidence=((site, tuple(sorted(lfacts.items()))),))
+        with self.assertRaises(MirVerifyError):
+            verify_program(MirProgram((cross,), program.structs, program.enums, program.owning))
+        # The lowering safety net downgrades an uncertified claim instead of keeping it.
+        from mir.bounds_proof import filter_proven_evidence
+        filtered = dict(filter_proven_evidence(cross)[0][1])
+        self.assertEqual(("unproven", "none", "sema_proof_not_certified_in_mir"),
+                         (filtered["status"], filtered["rule"], filtered["reason"]))
+        # The pilot consults the same independent checker, never the bare status field.
+        from types import SimpleNamespace
+        from codegen.mir_pilot import _MirPilot
+        pilot = _MirPilot.__new__(_MirPilot)
+        pilot.fn = cross
+        pilot.evidence = {site: dict(full_fake)}
+        pilot._certified = {}
+        pilot.em = SimpleNamespace(profile="release")
+        self.assertEqual((True, "kept_unproven"), pilot._bounds(site))
 
     def test_cli_build_records_decisions_and_decisions_command_compares(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-decisions-") as tmp:

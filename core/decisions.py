@@ -187,7 +187,28 @@ def _summary(entry: dict | None) -> dict | None:
     if entry is None:
         return None
     return {"line": entry.get("line"), "outcome": entry.get("outcome"), "reason": entry.get("reason"),
-            "explanation": entry.get("explanation")}
+            "explanation": entry.get("explanation"), "proof": _proof_state(entry)}
+
+
+_REQUIRE_NOT_PROVEN = frozenset({
+    "unproven_call_site", "address_taken_indirect_call", "entry_point_main",
+    "library_export_public", "export_c_entry",
+})
+
+
+def _proof_state(entry: dict) -> str:
+    """Whether the evidence/proof still exists, independently of whether this build emits a check."""
+    if entry.get("kind") == "bounds":
+        rule = str(entry.get("evidence", {}).get("sema_rule", ""))
+        return "proven" if rule and rule != "none" else "unproven"
+    reason = entry.get("reason", "")
+    if reason in ("proven_at_all_callers", "no_unproven_callers"):
+        return "proven"
+    if reason in _REQUIRE_NOT_PROVEN:
+        return "unproven"
+    # debug/release policy, --fast and entry options do not evaluate caller proofs; do not
+    # turn "not checked here" into either "proven" or "unproven".
+    return "not_evaluated"
 
 
 def compare_reports(before: dict, after: dict) -> dict:
@@ -203,33 +224,74 @@ def compare_reports(before: dict, after: dict) -> dict:
             continue
         ao, bo = a.get("outcome"), b.get("outcome")
         ar, br = a.get("reason"), b.get("reason")
-        if ao == "removed" and ar in PROVEN_REASONS and bo == "kept":
-            classification = "proof_lost"
-            detail = "a check that was removed because of a proof is kept at run time again"
-        elif ao == "removed" and ar in PROVEN_REASONS and bo == "conditional_fast_path":
-            classification = "proof_lost_on_fast_path"
-            detail = "the check is no longer removed on the fast path; it remains on the fallback"
-        elif ao in ("kept", "conditional_fast_path") and bo == "removed" and br in PROVEN_REASONS:
+        pa, pb = _proof_state(a), _proof_state(b)
+        config_involved = ar in CONFIG_REASONS or br in CONFIG_REASONS
+        if pa == "proven" and pb == "unproven":
+            if bo == "conditional_fast_path":
+                classification = "proof_lost_on_fast_path"
+                detail = "the proof no longer holds on the fast path; a fallback check remains"
+            else:
+                classification = "proof_lost"
+                detail = "a proof that existed before no longer holds; the run-time check is kept again"
+        elif pa == "unproven" and pb == "proven":
             classification = "proof_gained"
-            detail = "the run-time check is removed because a proof now holds"
-        elif ao == "kept" and bo == "removed" and br in CONFIG_REASONS:
-            classification = "disabled_by_configuration"
-            detail = "the check is omitted because of the build configuration, not because a proof was found"
-        elif ao == "removed" and bo == "kept" and ar in CONFIG_REASONS:
-            classification = "enabled_by_configuration"
-            detail = "the check is kept again because of the build configuration"
-        elif ao == "removed" and bo == "removed" and ar in PROVEN_REASONS and br in PROVEN_REASONS:
-            classification = "proof_source_changed"
-            detail = "the check stays removed, but a different proof rule justifies it"
-        elif (ar in CONFIG_REASONS) != (br in CONFIG_REASONS) and ao == bo == "removed":
+            detail = "a proof now exists where the previous build had none"
+        elif pa == "proven" and pb == "proven":
+            if ao == "removed" and bo == "removed":
+                classification = "proof_source_changed" if ar != br else "decision_changed"
+                detail = ("the check stays removed, but a different proof rule justifies it"
+                          if ar != br else "both builds remove the check for the same proof")
+            elif ao != bo and (config_involved or "debug_profile" in (ar, br)):
+                classification = "configuration_changed"
+                detail = ("the proof is unchanged; only the build policy decides whether the check is kept "
+                          "(for example debug keeps all checks, release omits proven checks)")
+            elif ao == bo:
+                classification = "reason_changed"
+                detail = "the proof is unchanged and the same policy is used, but the reason text differs"
+            else:
+                classification = "decision_changed"
+                detail = "the build changed what it does with this check while the proof is unchanged"
+        elif {pa, pb} == {"proven", "not_evaluated"}:
+            # Debug skips caller-proof planning (keeps every check) while release evaluates proofs.
             classification = "configuration_changed"
-            detail = "whether the check is omitted because of configuration changed"
-        elif ao == bo:
-            classification = "reason_changed"
-            detail = "the same removal/keeping outcome has a different reason"
+            detail = ("one build does not evaluate caller proofs by policy (debug); the other evaluates them; "
+                      "evidence was not lost or newly created")
+        elif pa == pb == "not_evaluated":
+            if ao == "kept" and bo == "removed" and br in CONFIG_REASONS:
+                classification = "disabled_by_configuration"
+                detail = "the check is omitted because of the build configuration, not because a proof was found"
+            elif ao == "removed" and bo == "kept" and ar in CONFIG_REASONS:
+                classification = "enabled_by_configuration"
+                detail = "the check is kept because of the build configuration"
+            elif ao == bo and (ar in CONFIG_REASONS or br in CONFIG_REASONS) and ar != br:
+                classification = "configuration_changed"
+                detail = "the build configuration changed which policy reason applies"
+            elif ao == bo:
+                classification = "reason_changed"
+                detail = "the same removal/keeping outcome has a different reason"
+            else:
+                classification = "decision_changed"
+                detail = "the build changed what it does with this check"
         else:
-            classification = "decision_changed"
-            detail = "the build changed what it does with this check"
+            # unproven on both sides, or unproven on one and not evaluated on the other.
+            if ao == "kept" and bo == "removed" and br in CONFIG_REASONS:
+                classification = "disabled_by_configuration"
+                detail = "the check is omitted because of the build configuration, not because a proof was found"
+            elif ao == "removed" and bo == "kept" and ar in CONFIG_REASONS:
+                classification = "enabled_by_configuration"
+                detail = "the check is kept because of the build configuration"
+            elif ao == "removed" and bo == "removed" and (ar in PROVEN_REASONS and br in PROVEN_REASONS):
+                classification = "proof_source_changed"
+                detail = "the check stays removed, but a different proof rule justifies it"
+            elif (ar in CONFIG_REASONS) != (br in CONFIG_REASONS) and ao == bo == "removed":
+                classification = "configuration_changed"
+                detail = "whether the check is omitted because of configuration changed"
+            elif ao == bo:
+                classification = "reason_changed"
+                detail = "the same removal/keeping outcome has a different reason"
+            else:
+                classification = "decision_changed"
+                detail = "the build changed what it does with this check"
         changes.append({
             "id": identity, "function": a.get("function"), "kind": a.get("kind"),
             "line": b.get("line", a.get("line")), "text": b.get("text", a.get("text")),
