@@ -11,9 +11,22 @@ from pathlib import Path
 
 from core.diagnostics import ErrorCode
 from tools.build import build
-from tools.cert_note import FILES, FOLDERS, note_of, says_how
+from tools.cert_note import FILES, FOLDERS, note_of, says_how, trust_root
 from tools.cli import parser
 from tools.report import print_json, refuse
+
+
+def _inside(here: Path, root: Path, value, what: str) -> Path:
+    """A path a note speaks of, seen from `here`, within what the note may reach: nothing outside of it is read."""
+    if not isinstance(value, str) or "\x00" in value:
+        refuse(f"the note says {what} = {value!r}, and there is no such way to build")
+    try:
+        path = (here / value).resolve()
+    except (OSError, ValueError):
+        refuse(f"the note says {what} = {value!r}, and there is no such file or folder")
+    if not path.is_relative_to(root):
+        refuse(f"the note says {what} = {value!r}, which lies outside '{root}'", "a note reaches only the folder it lies in, or the project around it")
+    return path
 
 
 def options(how: dict) -> list[str]:
@@ -21,26 +34,40 @@ def options(how: dict) -> list[str]:
     known = {x.dest: x for x in parser()._subparsers._group_actions[0].choices["build"]._actions}
     out = []
     for name, value in how.items():
+        if name not in known:
+            refuse(f"the note says {name} = {value!r}, and there is no such way to build")
         flag, takes = known[name].option_strings[-1], known[name].nargs != 0
         for x in value if isinstance(value, list) else [value]:
             if takes != isinstance(x, str) or not takes and x is not True:
+                refuse(f"the note says {name} = {x!r}, and there is no such way to build")
+            if takes and known[name].choices is not None and x not in known[name].choices:
                 refuse(f"the note says {name} = {x!r}, and there is no such way to build")
             out.append(flag if not takes else f"{flag}={x}" if flag.startswith("--") else flag + x)
     return out
 
 
-def again(says: dict, note: Path) -> dict:
+def again(says: dict, note: Path, root: Path) -> dict:
     """Builds it once more, and says what there is to say about that."""
-    here, how = note.resolve().parent, {name: value for name, value in says["built"]["how"].items() if name in says_how() + FILES + FOLDERS + ("project_path",)}
-    how |= {name: [str(here / x) for x in how[name]] for name in FILES + FOLDERS if name in how}
+    here = note.resolve().parent
+    how = {name: value for name, value in says["built"]["how"].items() if name in says_how() + FILES + FOLDERS + ("project_path",)}
+    for name in FILES + FOLDERS:
+        if name in how:
+            value = how[name]
+            if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+                refuse(f"the note says {name} = {value!r}, and there is no such way to build")
+            how[name] = [str(_inside(here, root, x, name)) for x in value]
     if "project_path" in how:
-        if not isinstance(how["project_path"], str):
-            refuse(f"the note says project_path = {how['project_path']!r}, and there is no such way to build")
-        how["project_path"] = str(here / how["project_path"])
-    source = here / says["built"]["from"]
+        how["project_path"] = str(_inside(here, root, how["project_path"], "project_path"))
+    source = _inside(here, root, says["built"]["from"], "from")
     with tempfile.TemporaryDirectory(prefix="kaelo-cert-", dir=here) as tmp:  # beside the note, so that the source lies where it says
-        ns = parser().parse_args(["build", str(source), "-o", str(Path(tmp) / says["file"]), "--cert", *options(how)])
+        words = ["build", str(source), "-o", str(Path(tmp) / says["file"]), "--cert", *options(how)]
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                ns = parser().parse_args(words)
+            except SystemExit:
+                refuse("the note says how this was built in a way that can no longer be built")
         ns.with_test = None  # to look at a file must not run what is in it
+        ns.cert_root = root  # the rebuilt note reaches as far as the note being checked does
         with contextlib.redirect_stdout(io.StringIO()):
             build(ns)
         now = json.loads(note_of(Path(ns.out)).read_text(encoding="utf-8"))
@@ -50,6 +77,34 @@ def again(says: dict, note: Path) -> dict:
     now["sources"] = {moved(f): is_now for f, is_now in now["sources"].items()}
     now["unsafe"] = sorted(f"{moved(x.rpartition(':')[0])}:{x.rpartition(':')[2]}" for x in now["unsafe"])
     return now
+
+
+def _texts(x) -> bool:
+    return isinstance(x, list) and all(isinstance(v, str) for v in x)
+
+
+def _is_note(says) -> bool:
+    """Whether what was read has the shape of a note, before any of it is believed."""
+    if not isinstance(says, dict):
+        return False
+    name, built, sources, functions = says.get("file"), says.get("built"), says.get("sources"), says.get("functions")
+    if not (type(says.get("format")) is int and says["format"] == 2 and isinstance(name, str) and name not in ("", ".", "..")
+            and Path(name).name == name and isinstance(says.get("sha256"), str)
+            and isinstance(sources, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in sources.items())
+            and _texts(says.get("uses")) and _texts(says.get("unsafe"))
+            and isinstance(built, dict) and isinstance(built.get("how"), dict)
+            and all(isinstance(built.get(k), str) for k in ("from", "compiler", "clang"))
+            and isinstance(functions, list)):
+        return False
+    for f in functions:
+        if not (isinstance(f, dict) and isinstance(f.get("name"), str) and isinstance(f.get("signature"), str)
+                and _texts(f.get("uses")) and _texts(f.get("require")) and _texts(f.get("not_shown")) and isinstance(f.get("ensure"), list)):
+            return False
+        for p in f["ensure"]:
+            if not (isinstance(p, dict) and isinstance(p.get("text"), str) and isinstance(p.get("proven"), bool)
+                    and ("reason" not in p or isinstance(p["reason"], str))):
+                return False
+    return True
 
 
 def _comparable_functions(now_fns: list[dict], old_fns: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -68,10 +123,9 @@ def cert(ns) -> int:
     note = note if note.name.endswith(".cert.json") else note_of(note)
     try:
         says = json.loads(note.read_text(encoding="utf-8"))
-        known = says["format"] == 2 and Path(says["file"]).name == says["file"]
-        built = note.parent / says["file"]
+        known = _is_note(says)
+        built = note.parent / says["file"] if known else note
         same = known and sha256(built.read_bytes()).hexdigest() == says["sha256"]
-        sources = says["sources"].items()
     except OSError as wrong:
         refuse(f"cannot read '{wrong.filename}': {wrong.strerror}", "'kaelo build --cert' writes such a note next to what it builds")
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -80,12 +134,23 @@ def cert(ns) -> int:
         refuse(f"'{note}' is not a note of 'kaelo build --cert'")
     if not same:
         refuse(f"'{built.name}' is not the file that the note is about", "build it again, or get both from where they come from", code=ErrorCode.E402_CODEGEN_ERROR)
-    here = note.parent
-    missing = [f for f, _ in sources if not (here / f).is_file()]
-    changed = [f for f, was in sources if f not in missing and sha256((here / f).read_bytes()).hexdigest() != was]
+    here = note.resolve().parent
+    root = trust_root(here)
+    entries = [(f, was, _inside(here, root, f, "sources")) for f, was in says["sources"].items()]
+    missing = [f for f, _, path in entries if not path.is_file()]
+    changed = []
+    for f, was, path in entries:
+        if f in missing:
+            continue
+        try:
+            digest = sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+        if digest != was:
+            changed.append(f)
     differs = []
     if not missing and not changed:
-        now = again(says, note)
+        now = again(says, note, root)
         now_fns, says_fns = _comparable_functions(now["functions"], says["functions"])
         now_cmp, says_cmp = {**now, "functions": now_fns}, {**says, "functions": says_fns}
         keys = ["uses", "functions", "unsafe", "sources"]

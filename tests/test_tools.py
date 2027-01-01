@@ -1818,6 +1818,70 @@ pub fn save(x: int) -> bool uses fs { fs.write_file("a.txt", f"{x}") == 0 }
             self.assertEqual([f.name for f in out.parent.iterdir()], ["p.exe"])
         self.assertEqual(*found)
 
+    def test_a_note_reaches_only_its_folder_or_its_project(self):
+        """A note is read from where it lies: a path that goes outside of that, or outside the project around it, is refused unread."""
+        from hashlib import sha256
+        self.write("outside.txt", "secret\n")
+        source = self.write("sub/p.klo", "pub fn f(x: int) -> int { x }\n")
+        out, made = self.build(source, "sub/p.dll", "--cert")
+        note, secret = Path(made["cert"]), sha256(b"secret\n").hexdigest()
+        true = json.loads(note.read_text(encoding="utf-8"))
+        for change in (
+            lambda s: s["sources"].update({"../outside.txt": secret}),
+            lambda s: s["sources"].update({str((self.tmp / "outside.txt").resolve()): secret}),
+            lambda s: s["built"].update({"from": "../outside.txt"}),
+            lambda s: s["built"]["how"].update({"link_files": ["../outside.txt"]}),
+            lambda s: s["built"]["how"].update({"include_dirs": [".."]}),
+            lambda s: s["built"]["how"].update({"search_dirs": ["../missing"]}),
+            lambda s: s["built"]["how"].update({"project_path": "../kaelo.toml"}),
+        ):
+            says = json.loads(json.dumps(true))
+            change(says)
+            note.write_text(json.dumps(says), encoding="utf-8")
+            found = self.json("cert", out, ok=False)
+            self.assertIn("lies outside", found["diagnostics"][0]["message"], says)
+        note.write_text(json.dumps(true), encoding="utf-8")
+        self.assertTrue(self.json("cert", out)["ok"])
+        (self.tmp / "out").mkdir()
+        loose = self.write("loose.klo", "pub fn g() -> int { 1 }\n")
+        refused = self.json("build", loose, "-o", self.tmp / "out" / "loose.dll", "--cert", ok=False)
+        self.assertIn("lies outside", refused["diagnostics"][0]["message"])
+        self.assertFalse((self.tmp / "out" / "loose.dll.cert.json").exists())
+        self.write("proj/kaelo.toml", '[project]\nname = "p"\nentry = "src/p.klo"\n')
+        self.write("proj/src/p.klo", "pub fn f(x: int) -> int ensure result == x { x }\n")
+        self.assertTrue(self.json("cert", self.json("build", self.tmp / "proj", "--cert")["out"])["ok"])
+
+    def test_malformed_notes_are_refused_cleanly(self):
+        """A note missing what a note has is refused as not a note, and one naming a build option that does not exist is refused before any build."""
+        out, note = self.built()
+        true = json.loads(note.read_text(encoding="utf-8"))
+        for change in (
+            lambda s: s.pop("built"), lambda s: s.pop("functions"), lambda s: s.pop("uses"), lambda s: s.pop("unsafe"),
+            lambda s: s.pop("sha256"), lambda s: s.pop("file"), lambda s: s.pop("format"),
+            lambda s: s.update({"functions": [{"name": "clamp", "uses": []}]}),
+            lambda s: s.update({"functions": [{**s["functions"][0], "ensure": [{"text": "x"}]}, s["functions"][1]]}),
+            lambda s: s.update({"sources": {"less.klo": 1}}), lambda s: s.update({"sources": []}),
+            lambda s: s["built"].update({"how": []}), lambda s: s["built"].update({"from": 3}),
+            lambda s: s.update({"format": 2.0}), lambda s: s.update({"file": ".."}), lambda s: s.update({"file": "sub/lib.dll"}),
+        ):
+            says = json.loads(json.dumps(true))
+            change(says)
+            note.write_text(json.dumps(says), encoding="utf-8")
+            found = self.json("cert", out, ok=False)
+            self.assertIn("is not a note", found["diagnostics"][0]["message"], says)
+        for change in (
+            lambda s: s["built"]["how"].update({"target": "bogus"}),
+            lambda s: s["built"]["how"].update({"fast": 1}),
+            lambda s: s["built"]["how"].update({"link_files": "../less.klo"}),
+        ):
+            says = json.loads(json.dumps(true))
+            change(says)
+            note.write_text(json.dumps(says), encoding="utf-8")
+            found = self.json("cert", out, ok=False)
+            self.assertIn("there is no such way to build", found["diagnostics"][0]["message"], says)
+        note.write_text(json.dumps(true), encoding="utf-8")
+        self.assertTrue(self.json("cert", out)["ok"])
+
 
 class OtherSystems(ToolTest):
     def test_objects(self):

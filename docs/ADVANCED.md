@@ -228,7 +228,7 @@ If you hand a library to others, add `--cert`. Next to `fast.dll` there will be 
 - what each function requires, which `ensure` is proven and which is not, and which calls may break the `require` of the function they call;
 - from which files it was built and how, and where there is an `unsafe`.
 
-Nobody has to believe that note. `python -B kaelo.py cert fast.dll` builds the library again from its source and compares every byte, because the same source always gives the same file. Without the source, it can only say whether this is the file that the note speaks of. It runs nothing of somebody else: a project cannot bring extensions of its own. `--cert` does not go together with `--debug` or `--sanitize`.
+Nobody has to believe that note. `python -B kaelo.py cert fast.dll` builds the library again from its source and compares every byte, because the same source always gives the same file. Without the source, it can only say whether this is the file that the note speaks of. It runs nothing of somebody else: a project cannot bring extensions of its own. A note speaks only of what lies beside it or inside its project: `--cert` refuses a build whose note would point anywhere else. `--cert` does not go together with `--debug` or `--sanitize`.
 
 ## Projects
 

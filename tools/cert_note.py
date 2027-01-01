@@ -30,6 +30,15 @@ def note_of(out: Path) -> Path:
     return out.with_name(out.name + ".cert.json")
 
 
+def trust_root(folder: Path) -> Path:
+    """Where a note lying in `folder` may look: the project that holds it, or that folder alone."""
+    here = Path(folder).resolve()
+    for above in (here, *here.parents):
+        if (above / "kaelo.toml").is_file():
+            return above
+    return here
+
+
 def headers(units, folders, target) -> list[str]:
     """The C headers that these files import, with all that those include. Not what belongs to the system: that is another one on each machine."""
     asked = [(Path(u.path).parent / b.path, Path(b.target_path)) for u in units for b in u.imports if b.path.endswith(".h")]
@@ -56,13 +65,18 @@ def written(program) -> tuple:
 def certificate(checked, ns, out: Path, made: dict) -> dict:
     """What there is to say about `out`, which was just built: of what the file itself offers, and of whatever others can call in the library."""
     typed, found, prover, here = checked.typed, effects(checked.typed), Prover(checked.typed, checked=not ns.fast), out.resolve().parent
+    root = Path(ns.cert_root) if getattr(ns, "cert_root", None) else trust_root(here)
 
     def place(path):
         """Seen from where the note lies, so that it does not say where on this machine."""
+        there = Path(path).resolve()
         try:
-            return Path(os.path.relpath(Path(path).resolve(), here)).as_posix()
+            seen = Path(os.path.relpath(there, here)).as_posix()
         except ValueError:  # another drive
             refuse(f"'{path}' lies on another drive than '{out}'", "build it on the same one: the note says where the source is, seen from there")
+        if not there.is_relative_to(root):
+            refuse(f"'{path}' lies outside '{root}', so a note there could not reach it", "build it beside its source or inside a project, or leave out --cert")
+        return seen
     functions = []
     own = dict(checked.own_functions())
     for name, tf in {**own, **typed.functions}.items():
