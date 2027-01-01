@@ -542,3 +542,11 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
   - micro pilot: median **5.12 → 5.13 ms** (không đổi trong nhiễu; old `[5.12, 5.02, 5.18]`, new `[4.88, 5.13, 5.13]`) — lợi ích nằm ở chi phí per-function corpus/fallback.
   - Pilot/AST trên corpus còn ~**1.116×** (từ ~1.22–1.24× ở các số trước); micro pilot ~5.1 ms so AST ~7.0 ms.
 - **Kiểm chứng**: `tests.test_mir_pilot tests.test_mir tests.test_mir_parity tests.test_decisions tests.test_obligations tests.test_architecture` → **Ran 85 tests in 71.834s ... OK**.
+
+### Giai đoạn 9 (bổ sung) — `site` cho `Copy`/`Move` để debugger dừng đúng dòng gán
+
+- `mir/ir.py`: `Copy` và `Move` có thêm trường tuỳ chọn `site: int | None = None` (node AST nguồn); mặc định `None` nên MIR dựng tay trong test/verifier không đổi.
+- `mir/lower.py`: `_Builder` theo dõi `self.site`; `_lower_stmt` bọc thân câu lệnh để đặt `self.site = s.node_id` (khôi phục trong `finally`), `_emit` tự gắn `site` cho mọi `Copy`/`Move` phát ra trong câu lệnh nếu chưa có. Nhờ vậy mọi đường gán (`let`, gán biến/field/index, `+=`, vòng lặp, trả về, tuple let...) có site đúng dòng câu lệnh mà không phải sửa từng điểm phát.
+- `codegen/mir_pilot.py`: không cần sửa — `_emit_function` vốn đọc `instr.site` cho mọi instruction và đặt `_cur_node`, nên `DILocation` của store/copy theo dòng gán.
+- **Kiểm chứng**: test mới `test_pilot_debug_copy_move_sites_follow_assignment_lines`: hàm `assign(a, b) { var x = a; x = b; x = x + 1; x }` (debug pilot) có MIR `Copy` site phủ dòng 2,3,4,5; IR debug có store `!DILocation` ở cả dòng 2,3,4,5; `Move` của `let v = [n, 2]` có site; build debug pilot và `lldb --batch` break dòng 2 rồi 3 lần `thread step-over` dừng lần lượt dòng 2→3→4→5 (test tự skip nếu máy không có lldb).
+- **Kiểm chứng nhóm**: `tests.test_mir_pilot tests.test_mir tests.test_mir_parity tests.test_decisions tests.test_obligations tests.test_architecture` → **Ran 86 tests in 73.865s ... OK** (gồm cả lldb step mới).

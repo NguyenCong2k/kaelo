@@ -86,6 +86,7 @@ class _Builder:
         self.check_evidence: dict[int, tuple[tuple[str, object], ...]] = {}
         self.pending: set[str] = set()
         self.old_locals: dict[int, int] = {}
+        self.site: int | None = None  # enclosing statement node id for Copy/Move sites
         self.in_old = 0
         self.ensure_label: str | None = None
         self.result_local: int | None = None
@@ -136,6 +137,9 @@ class _Builder:
     def _emit(self, instr) -> None:
         if self.terminated:
             raise MirUnsupported("instruction after terminator", self.name)
+        if self.site is not None and isinstance(instr, (Copy, Move)) and instr.site is None:
+            instr = (Copy(instr.dest, instr.source, self.site) if isinstance(instr, Copy)
+                     else Move(instr.dest, instr.source, self.site))
         self.blocks[self.cur][0].append(instr)
 
     def _terminate(self, terminator) -> None:
@@ -525,6 +529,14 @@ class _Builder:
             self._lower_stmt(s)
 
     def _lower_stmt(self, s) -> None:
+        before = self.site
+        self.site = s.node_id
+        try:
+            self._lower_stmt_body(s)
+        finally:
+            self.site = before
+
+    def _lower_stmt_body(self, s) -> None:
         if isinstance(s, LetStmt):
             typ = self.tf.decl_types.get(s.node_id, self.tf.expr_types.get(s.value.node_id))
             self._require_type(typ, s)

@@ -62,6 +62,7 @@ class Const:
 class Copy:
     dest: int
     source: int
+    site: int | None = None  # source AST node id for debugging locations (optional)
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,7 @@ class Move:
     """Transfer the value of `source` into `dest`, leaving `source` empty."""
     dest: int
     source: int
+    site: int | None = None  # source AST node id for debugging locations (optional)
 
 
 @dataclass(frozen=True)

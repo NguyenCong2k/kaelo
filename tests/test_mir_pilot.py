@@ -913,6 +913,67 @@ class MirPilot(unittest.TestCase):
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], "debug build with variable metadata")
 
+    def test_pilot_debug_copy_move_sites_follow_assignment_lines(self):
+        source = "\n".join([
+            "fn assign(a: int, b: int) -> int {",
+            "  var x = a",
+            "  x = b",
+            "  x = x + 1",
+            "  x",
+            "}",
+            "fn main() -> int { assign(2, 5) }",
+            "",
+        ])
+        typed, text, result, _report = _generate(source, pilot=True, profile="debug")
+        self.assertEqual("mir", result.pilot["assign"])
+        from core.tree import walk
+        line_of = {n.node_id: n.span.line for n in walk(typed.functions["assign"].ast)
+                   if getattr(n, "span", None) is not None}
+        from mir import lower_program
+        fn = lower_program(typed, ["assign"]).function("assign")
+        copy_lines = {line_of[ins.site] for b in fn.blocks for ins in b.instructions
+                      if type(ins).__name__ in ("Copy", "Move") and ins.site in line_of}
+        self.assertTrue({2, 3, 4, 5} <= copy_lines, copy_lines)
+        locations = {int(m.group(1)): int(m.group(2)) for m in re.finditer(
+            r"^!(\d+) = !DILocation\(line: (\d+), column: (\d+)", text, re.M)}
+        start = text.index("; function assign (MIR pilot)")
+        end = text.find("\n; function ", start + 1)
+        fpart = text[start:end if end != -1 else len(text)]
+        store_lines = set()
+        for line in fpart.splitlines():
+            if "store i64" not in line:
+                continue
+            found = re.search(r"!dbg !(\d+)", line)
+            if found:
+                store_lines.add(locations[int(found.group(1))])
+        self.assertTrue({2, 3, 4, 5} <= store_lines, store_lines)
+        # Owned stores lower to Move with the same statement site.
+        owned_typed, errors = check("fn owned(n: int) -> int { let v = [n, 2]\n v[0] }\n")
+        self.assertEqual([], [d.message for d in errors])
+        owned_fn = lower_program(owned_typed, ["owned"]).function("owned")
+        moves = [ins for b in owned_fn.blocks for ins in b.instructions if type(ins).__name__ == "Move"]
+        self.assertTrue(moves)
+        self.assertTrue(all(ins.site is not None for ins in moves))
+        import shutil
+        from core.clang import clang, ensure_llvm_path
+        ensure_llvm_path()
+        lldb = Path(clang()).with_name("lldb.exe" if os.name == "nt" else "lldb")
+        if not lldb.is_file():
+            found_lldb = shutil.which("lldb")
+            if not found_lldb:
+                self.skipTest("lldb is not installed")
+            lldb = Path(found_lldb)
+        done, exe = _build(source, "dbgcopy", pilot=True, debug=True)
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        commands = ["--batch", "-o", "breakpoint set --file case.klo --line 2", "-o", "run",
+                    "-o", "frame info", "-o", "thread step-over", "-o", "frame info",
+                    "-o", "thread step-over", "-o", "frame info", "-o", "thread step-over",
+                    "-o", "frame info", str(exe)]
+        ran = subprocess.run([str(lldb), *commands], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(0, ran.returncode, ran.stdout + ran.stderr)
+        lines = list(dict.fromkeys(int(n) for n in re.findall(r"frame #\d+: .*case\.klo:(\d+)", ran.stdout)))
+        self.assertEqual([2, 3, 4, 5], lines, ran.stdout + ran.stderr)
+
     def test_pilot_nested_debug_scopes_return_site_and_debugger_steps(self):
         source = "\n".join([
             "fn work(n: int) -> int {",
