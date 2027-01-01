@@ -18,11 +18,13 @@ fn chain(k: usize) -> usize or str {
 }
 fn map_size(m: Map[str, int]) -> int { (m.get("a") ?? 0) + m.len as int }
 fn deep(v: [[int]]) -> int {
-  var s = 0 for r in v { s += row(r) }
+  var s = 0
+  for r in v { s += row(r) }
   s
 }
 fn row(v: [int]) -> int {
-  var s = 0 for x in v { s += x }
+  var s = 0
+  for x in v { s += x }
   s
 }
 # = 69

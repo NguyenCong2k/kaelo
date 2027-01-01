@@ -17,7 +17,7 @@ from core.tree import canonical_json
 from syntax.base import KEYWORDS
 from syntax.lexer import pieces
 from syntax.modules import instead, read_source
-from syntax.parser import parse_source
+from syntax.parser import parse_source, parse_source_with_starts
 from tools.front import Front
 from tools.report import print_json, refuse
 
@@ -26,12 +26,12 @@ LIBRARY = Path(__file__).resolve().parents[1] / "std"
 OPEN, CLOSE = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
 VALUES = {"self", "true", "false", "None"}
 ASKING = (KEYWORDS - VALUES - {"fn"}) | {"elif", "match", "implies", "require", "ensure", "uses", "step", "threads", "with"}  # a value follows
-MAYBE_UNARY = {"-", "*", "&", "!", "~"}
+MAYBE_UNARY = {"-", "~"}
 SIGNS = {"=", "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", "+%", "-%", "*%", "??", "->", "=>",
          "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "+%=", "-%=", "*%="}
 CLAUSES = ("require", "ensure", "uses")
 GOES_ON = SIGNS | {".", "and", "or", "as", "implies", *CLAUSES} - {"~"}  # a line that begins so belongs to the one before
-ASKS_ON = SIGNS | {"and", "or", "as", "in", "implies"}  # a line that ends so goes on in the next one
+ASKS_ON = SIGNS | {"and", "or", "as", "in", "implies", "."}  # a line that ends so goes on in the next one
 HEADS = {"if", "elif", "else", "while", "for", "match", "fn", "pub", "mut", "lock", "parallel", "unsafe", "struct", "enum", "interface",
          "extern", "}", "import", "spawn", "test", "bench"}
 
@@ -78,11 +78,15 @@ def rows_of(source: str) -> list[Row]:
 def marked(rows):
     """Says of each sign whether it stands in front of a value, and which bars belong to a closure."""
     before, bars, depth, open_ = None, [], 0, []
+    parens = 0
     for row in rows:
         for i, p in enumerate(row.pieces):
             if p.is_comment:
                 continue
             new = before is None or not before.ends_value
+            in_parens = parens > 0
+            if p.text in (")", "]"):
+                parens = max(0, parens - 1)
             depth += (p.text in OPEN) - (p.text in CLOSE)
             if p.text == "{":
                 p.holds = before is not None and (before.text in SIGNS - {"=>"} or before.text in ("(", "[", ",", ":", "return", "in", "fail", "and", "or"))
@@ -99,7 +103,9 @@ def marked(rows):
                     bars.append(depth)
             elif p.text in MAYBE_UNARY:
                 after = row.pieces[i + 1] if i + 1 < len(row.pieces) else None
-                p.unary = new or i == 0 and after is not None and after.start == p.end
+                p.unary = new or i == 0 and not in_parens and after is not None and after.start == p.end
+            if p.text in ("(", "["):
+                parens += 1
             before = p
 
 
@@ -147,8 +153,8 @@ def gap(before: Piece, p: Piece) -> str:
     a, b = before.text, p.text
     if p.is_comment:
         return "  "
-    if b == "?" and a == "?":
-        return " "  # keep 'int? ?' two tokens; 'int??' is a different token
+    if a.endswith("?") and b.startswith("?"):
+        return " "  # keep option marks apart from '??'/'???'
     if b in (",", ";", ")", "]", ":", "?") or a in ("(", "[", "@", ".") or a + b == "{}" \
             or a == "{" and before.holds or b == "}" and p.holds:
         return ""
@@ -169,8 +175,42 @@ def gap(before: Piece, p: Piece) -> str:
     return " "
 
 
-def laid_out(source: str) -> str:
+def _split_statements(rows, starts) -> list[Row]:
+    """Put adjacent statements that share a line on rows of their own, except inside same-line brackets."""
+    if not starts:
+        return rows
+    start_set = set(starts)
+    open_ranges: dict[int, list[tuple[int, int]]] = {}
+    for row in rows:
+        stack = []
+        for p in row.pieces:
+            if p.text in OPEN:
+                stack.append(p)
+            elif p.text in CLOSE and stack:
+                op = stack.pop()
+                open_ranges.setdefault(id(row), []).append((op.start, p.end))
+    out: list[Row] = []
+    for row in rows:
+        ranges = open_ranges.get(id(row), ())
+        current: list[Piece] = []
+        first_part = True
+        for p in row.pieces:
+            inside = any(a < p.start and p.start < b for a, b in ranges)
+            if current and p.start in start_set and not p.is_comment and not inside \
+                    and any(not q.is_comment for q in current):
+                out.append(Row(current, row.empty_before if first_part else False))
+                first_part = False
+                current = []
+            current.append(p)
+        if current:
+            out.append(Row(current, row.empty_before if first_part else False))
+    return out
+
+
+def laid_out(source: str, starts=None) -> str:
     rows = rows_of(source)
+    if starts:
+        rows = _split_statements(rows, set(starts))
     marked(rows)
     rows = cut(rows)
     out, open_, base, before = [], [], 0, None  # open_: the indent of what each open bracket holds, less one step
@@ -181,13 +221,31 @@ def laid_out(source: str) -> str:
         if first.text in CLOSE:
             indent = open_[-1]
         elif first.is_comment:
-            indent = inside
+            asks = before is not None and before.text in ASKS_ON and not before.bar
+            after_row = next((r for r in rows[n + 1:] if any(not q.is_comment for q in r.pieces)), None)
+            next_first = next((q for q in after_row.pieces if not q.is_comment), None) if after_row else None
+            if asks:
+                indent = base + STEP
+            elif next_first is not None and next_first.text in CLAUSES:
+                indent = inside + STEP
+            elif next_first is not None and next_first.text == "{" and base > inside:
+                indent = base
+            elif next_first is not None and next_first.text in GOES_ON and not next_first.unary and next_first.text not in CLOSE:
+                indent = base + STEP
+            else:
+                indent = inside
         else:
+            clause = first.text in CLAUSES
             goes_on = before is not None and (first.text in GOES_ON and not first.unary or before.text in ASKS_ON and not before.bar)
             if first.text == "{" and before is not None and before.text not in SIGNS | {",", "{", "(", "["}:
                 goes_on = False
-            indent = inside + STEP * goes_on
-            if not goes_on:
+            if clause:
+                indent = inside + STEP
+            elif goes_on:
+                indent = base + STEP
+            else:
+                indent = inside
+            if clause or not goes_on:
                 base = indent
         if first.text in CLOSE:
             base = indent
@@ -219,9 +277,24 @@ def _head(rows, n, indent, base) -> bool:
     """Does the `{` at the end of this row belong to an `if`, a `for`, .. that began some rows above?"""
     if indent == base:
         return False
-    while n and rows[n].pieces[0].text in GOES_ON or n and rows[n - 1].pieces[-1].text in ASKS_ON:
-        n -= 1
-    return rows[n].pieces[0].text in HEADS
+    def first_code(row):
+        return next((p for p in row.pieces if not p.is_comment), None)
+    def last_code(row):
+        return next((p for p in reversed(row.pieces) if not p.is_comment), None)
+    while True:
+        cur = first_code(rows[n])
+        prev = n - 1
+        while prev >= 0 and first_code(rows[prev]) is None:
+            prev -= 1
+        if prev < 0:
+            break
+        prev_last = last_code(rows[prev])
+        if cur is not None and cur.text in GOES_ON and not cur.unary or prev_last is not None and prev_last.text in ASKS_ON and not prev_last.bar:
+            n = prev
+            continue
+        break
+    cur = first_code(rows[n])
+    return cur is not None and cur.text in HEADS
 
 
 def same(a: str, b: str, path, library=False) -> bool:
@@ -242,9 +315,13 @@ def formatted(source: str, path) -> str:
 
 def _formatted(source: str, path) -> str:
     library = Path(path).resolve().parent == LIBRARY
-    parse_source(source, str(path), library=library)  # a mistake in it is told as always
-    out = laid_out(source.removeprefix("\ufeff"))
-    if not same(source, out, path, library):
+    _program, starts = parse_source_with_starts(source, str(path), library=library)
+    out = laid_out(source.removeprefix("\ufeff"), starts)
+    try:
+        ok = same(source, out, path, library)
+    except ParseError:
+        ok = False
+    if not ok:
         refuse(f"'{path}' is left as it was: laid out it would be another program", "this is a mistake of 'kaelo fmt'", code=ErrorCode.E104_INVALID_SYNTAX)
     return out
 

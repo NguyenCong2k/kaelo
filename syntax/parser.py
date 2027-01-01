@@ -344,7 +344,7 @@ class Parser(StatementParser, ExpressionParser, PatternParser, TypeParser, Parse
             rest = "..." if after[0].text == "," and after[1].text != ")" else ""
             self.fail("'self' is not written as a parameter", fix=f"write '{'mut ' * bool(mode)}fn {name}({rest}) {{ ... }}' inside the struct"
                       + ("" if mode else f", or 'mut fn {name}({rest}) {{ ... }}' if it changes the struct"))
-        name = self.name("a parameter")
+        name = self.value_name("a parameter")
         typ = None
         if self.accept(":"):
             typ = self.type(view=not mode)
@@ -422,6 +422,13 @@ def passes_errors(node) -> bool:
 
 def parse_source(source: str, filename: str = "<input>", library=False) -> Program:
     return Parser(tokenize(source, filename), library).program()
+
+
+def parse_source_with_starts(source: str, filename: str = "<input>", library=False) -> tuple[Program, tuple[int, ...]]:
+    """Parse and also return the token start offsets of statements (used by fmt to split adjacent statements)."""
+    parser = Parser(tokenize(source, filename), library)
+    program = parser.program()
+    return program, tuple(parser.statement_starts)
 
 
 def parse_library(sources) -> Program:

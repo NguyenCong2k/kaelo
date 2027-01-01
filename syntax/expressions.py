@@ -123,8 +123,8 @@ class ExpressionParser:
             self.fail("'??' beside another operator can be read in two ways", start, fix="write '(a ?? b) + c' or 'a ?? (b + c)'")
 
     def begins_line(self) -> bool:
-        """A line that starts with `-x` or `|x|` is a new expression; one that goes on is written `- x`."""
-        return not self.goes_on() and self.at("-", "|", "&") and self.peek(1).pos == self.peek().end
+        """A line that starts with `|x|` is a new expression (unary operators are `-` and `~`)."""
+        return not self.goes_on() and self.at("|") and self.peek(1).pos == self.peek().end
 
     def at_pattern_line(self) -> bool:
         """A line starting with `-1 =>`, `-1..` is a match pattern, not a subtraction."""
@@ -221,7 +221,7 @@ class ExpressionParser:
         name = self.hidden("found")
         pattern = self.a_pattern(start, "enum", variant=PRESENT, bindings=(self.node(PatternBind, start, name=name),))
         arm = self.node(MatchArm, start, pattern=pattern, body_kind="expr", body=self.var(start, name))
-        found = self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, (self.statement(),))))
+        found = self.node(Match, start, scrutinee=value, arms=(arm, self.otherwise(start, (self.statement(False),))))
         self.early_or = found
         return found
 
@@ -294,7 +294,9 @@ class ExpressionParser:
             if rule:
                 return rule(tok)
         elif tok.kind == "IDENT":
-            rule = {"if": self.if_value, "unsafe": self.unsafe_value, "match": self.match_expression, "true": self.truth, "false": self.truth}.get(tok.text)
+            rule = {"if": self.if_value, "match": self.match_expression, "true": self.truth, "false": self.truth}.get(tok.text)
+            if tok.text == "unsafe" and self.next_is(1, "{"):
+                rule = self.unsafe_value
             if rule:
                 return rule(tok)
             if tok.text in ("forall", "exists") and self.peek(1).kind == "IDENT" and self.next_is(2, "in"):
@@ -325,7 +327,7 @@ class ExpressionParser:
 
     def quantifier(self, tok):
         self.i += 1
-        var = self.name("a variable")
+        var = self.value_name("a variable")
         self.expect("in")
         items = self.value()
         self.expect(":")
@@ -366,7 +368,7 @@ class ExpressionParser:
                 before_arm = set(self.local)
                 patterns = self.alternatives()
                 self.expect("=>")
-                body = self.block() if self.at("{") and not self.at_map() else (self.statement(),)
+                body = self.block() if self.at("{") and not self.at_map() else (self.statement(False),)
                 arms += [self.node(MatchArm, first, pattern=p, body_kind="block", body=body if i == 0 else self.fresh(body))
                          for i, p in enumerate(patterns)]
                 self.accept(",")
@@ -451,14 +453,14 @@ class ExpressionParser:
                 seen.add(name)
         while not self.at("|"):
             if self.accept("("):
-                names = self.commas(")", lambda: self.name("a parameter"))
+                names = self.commas(")", lambda: self.value_name("a parameter"))
                 for n in names:
                     add_name(n)
                 hidden = self.hidden("pair")
                 params.append(hidden)
                 splits.append((hidden, names))
             else:
-                name = self.name("a parameter")
+                name = self.value_name("a parameter")
                 add_name(name)
                 params.append(name)
             types.append(self.type(view=True) if self.accept(":") else None)

@@ -236,162 +236,162 @@ Trạng thái: **đã hoàn tất trong phạm vi nhóm hàm thí điểm; phầ
   - `python -B -m unittest tests.test_decisions tests.test_architecture tests.test_obligations` → `Ran 35 tests in 33.705s ... OK`.
   - `python -B tests/run_tests.py -k mir -j 2` → `34 cases in 34 jobs, 0 jobs failed, 82s` (gồm test_mir, test_mir_parity, test_mir_pilot).
 
-## Giai ?o?n 6 ? Ho?n thi?n b?ng ch?ng v? b?o c?o quy?t ??nh
+## Giai đoạn 6 — Hoàn thiện bằng chứng và báo cáo quyết định
 
-Tr?ng th?i: **?? ho?n t?t v? nghi?m thu c?c b?** (bao g?m hai ph?t hi?n ki?m to?n t?i `3819840`).
+Trạng thái: **đã hoàn tất và nghiệm thu cục bộ** (bao gồm hai phát hiện kiểm toán tại `3819840`).
 
-### Quy?t ??nh k? thu?t
+### Quyết định kỹ thuật
 
-- **H?p ??ng b?ng ch?ng chung**: th?m `core/evidence.py` (`Evidence`, `RULE_VERSIONS`, `span`, `assumptions_from_facts`) l?m d?ng chu?n cho b?ng ch?ng/quy?t ??nh; `mir/bounds_proof.py` c? registry `CERTIFICATE_RULES` theo rule + version (`loop_range_bounds` v1), ki?m shape c?a t?ng rule v? dispatch checker ??c l?p theo `(rule, rule_version)`; rule/version l? b? t? ch?i.
-- **Tr??ng b?o c?o t?ch bi?t**: m?i record trong `check_decisions` c? `rule`, `rule_version`, `assumptions`, `dependencies`, `source_span` (`function`/`line`/`text`), `scope` (`function`/`loop`/`branch`), b?n c?nh `sema_proof` / `mir_certificate` / `proof` / `outcome`; `obligation_id` ?n ??nh g?m slot c?u tr?c + hash v?n b?n + version (`|v1`); `_summary` c?a so s?nh c?ng mang c?c tr??ng n?y.
-- **S?a ki?m to?n 1 ? chuy?n backend MIR ? AST fallback**: `compare_reports` t?ch 3 tr?c `backend` / `evidence` / `policy` (tr??ng `causes`), th?m ph?n lo?i `backend_changed`. Khi m?t b?n c? `mir_certificate=not_applicable` (AST fallback) th? kh?ng bao gi? b?o `mir_certification_lost`/`gained`; ch? b?o c?c ph?n lo?i ?? khi c? hai b?n ??u ch?y MIR. ??i backend k?m ??i policy ? `configuration_changed` (kh?ng ph?i m?t ch?ng ch? MIR); ??i b?ng ch?ng sema th?t v?n `proof_lost`/`proof_gained`/`proof_source_changed`.
-- **S?a ki?m to?n 2 ? `validate_evidence` kh?ng d?ng CFG v? ?i?u ki?n**: b? `_analysis_for(fn)` kh?i ??u `validate_evidence`; CFG analysis ch? ???c d?ng trong `_proof_problem` khi g?p certificate `proven_sema`. Cache ph?n t?ch d?ng chung theo kh?a `(id(locals), id(blocks), entry, params)`; test x?c nh?n kh?ng d?ng analysis cho evidence r?ng/unproven, d?ng l?i cache cho c?ng shape, t?o analysis m?i v? t? ch?i khi CFG ??i (k? c? alias ghi hai l?n).
-- **Ki?m ch?ng ti?u c?c**: rule l?, version t??ng lai/bool, thi?u `loop_var`, s?a CFG (??i `<` th?nh `==`), ch?p ch?ng ch? sang site kh?c, th?m `v.push` ??i ?? d?i, alias local ghi hai l?n ? t?t c? b? verifier t? ch?i ho?c b? `filter_proven_evidence` h? xu?ng `unproven` v? gi? ki?m tra runtime.
+- **Hợp đồng bằng chứng chung**: thêm `core/evidence.py` (`Evidence`, `RULE_VERSIONS`, `span`, `assumptions_from_facts`) làm dạng chuẩn cho bằng chứng/quyết định; `mir/bounds_proof.py` có registry `CERTIFICATE_RULES` theo rule + version (`loop_range_bounds` v1, `const_arith_safe` v1, `fnref_nonnull` v1, `const_slice_guard` v1), kiểm shape của từng rule và dispatch checker độc lập theo `(rule, rule_version)`; rule/version lạ bị từ chối.
+- **Trường báo cáo tách biệt**: mỗi record trong `check_decisions` có `rule`, `rule_version`, `assumptions`, `dependencies`, `source_span` (`function`/`line`/`text`), `scope` (`function`/`loop`/`branch`), bên cạnh `sema_proof` / `mir_certificate` / `proof` / `outcome`; `obligation_id` ổn định gồm slot cấu trúc + hash văn bản + version (`|v1`); `_summary` của so sánh cũng mang các trường này.
+- **Sửa kiểm toán 1 — chuyển backend MIR ↔ AST fallback**: `compare_reports` tách 3 trục `backend` / `evidence` / `policy` (trường `causes`), thêm phân loại `backend_changed`. Khi một bên có `mir_certificate=not_applicable` (AST fallback) thì không bao giờ báo `mir_certification_lost`/`gained`; chỉ báo các phân loại đó khi cả hai bên đều chạy MIR. Đổi backend kèm đổi policy là `configuration_changed` (không phải mất chứng chỉ MIR); đổi bằng chứng sema thật vẫn là `proof_lost`/`proof_gained`/`proof_source_changed`.
+- **Sửa kiểm toán 2 — `validate_evidence` không dựng CFG vô điều kiện**: bỏ `_analysis_for(fn)` khỏi đầu `validate_evidence`; CFG analysis chỉ được dựng trong `_proof_problem` khi gặp certificate `proven_sema`. Cache phân tích dùng chung theo khóa `(id(locals), id(blocks), entry, params)`; test xác nhận không dựng analysis cho evidence rỗng/unproven, dùng lại cache cho cùng shape, tạo analysis mới và từ chối khi CFG đổi (kể cả alias ghi hai lần).
+- **Kiểm chứng tiêu cực**: rule lạ, version tương lai/bool, thiếu `loop_var`, sửa CFG (đổi `<` thành `==`), chép chứng chỉ sang site khác, thêm `v.push` đổi độ dài, alias local ghi hai lần — tất cả bị verifier từ chối hoặc bị `filter_proven_evidence` hạ xuống `unproven` và giữ kiểm tra runtime.
 
-### T?p thay ??i ch?nh
+### Tập thay đổi chính
 
-- `core/evidence.py` (m?i), `core/decisions.py`, `mir/bounds_proof.py`, `tests/test_decisions.py`, `bench/phase6_evidence_bench.py` (m?i), `ARCHITECTURE.md`, `docs/ARCHITECTURE_PROGRESS.md`.
+- `core/evidence.py` (mới), `core/decisions.py`, `mir/bounds_proof.py`, `tests/test_decisions.py`, `bench/phase6_evidence_bench.py` (mới), `ARCHITECTURE.md`, `docs/ARCHITECTURE_PROGRESS.md`.
 
-### B?ng ch?ng ki?m ch?ng
+### Bằng chứng kiểm chứng
 
-- `python -B -m unittest tests.test_decisions` ? `Ran 14 tests ... OK` (g?m backend switch AST?MIR, mirror certified loss/gain only both-MIR, validate_evidence lazy CFG, fields/rule registry, negative alias/version/rule/CFG tests).
-- `python -B -m unittest tests.test_mir tests.test_decisions tests.test_mir_pilot tests.test_architecture tests.test_obligations` ? `Ran 62 tests in 58.114s ... OK`.
+- `python -B -m unittest tests.test_decisions` → `Ran 14 tests ... OK` (gồm backend switch AST↔MIR, chỉ báo certified loss/gain khi cả hai bên MIR, validate_evidence lazy CFG, trường/rule registry, negative alias/version/rule/CFG tests).
+- `python -B -m unittest tests.test_mir tests.test_decisions tests.test_mir_pilot tests.test_architecture tests.test_obligations` → `Ran 62 tests in 58.114s ... OK`.
 - Benchmark `python -B bench/phase6_evidence_bench.py`:
-  - kh?ng c? evidence: `validate_evidence({})` 0.0005 ms, unproven 0.0014 ms, `verify_program` d?ng **0** analysis (???ng c? ?p d?ng analysis 0.0134 ms ? nhanh h?n ~10? v? kh?ng c?n CFG work);
-  - c? evidence (12 site trong 1 v?ng l?p): cold `validate_evidence` 1.1182 ms d?ng ??ng **1** analysis; warm 0.0892 ms; `certified_site` 12 site 0.1104 ms (d?ng chung cache).
+  - không có evidence: `validate_evidence({})` 0.0005 ms, unproven 0.0014 ms, `verify_program` dựng **0** analysis (đường cũ ép dựng analysis 0.0134 ms, nhanh hơn khoảng 10 lần vì không còn CFG work);
+  - có evidence (12 site trong 1 vòng lặp): cold `validate_evidence` 1.1182 ms dựng đúng **1** analysis; warm 0.0892 ms; `certified_site` 12 site 0.1104 ms (dùng chung cache).
 
-### B? sung ho?n thi?n Giai ?o?n 6 ? overflow / shift / div / null / slice guard
+### Bổ sung hoàn thiện Giai đoạn 6 — overflow / shift / div / null / slice guard
 
-- `core/evidence.py`: th?m `EVIDENCE_KINDS` (`require`, `ensure`, `bounds`, `overflow`, `shift`, `div`, `null_guard`, `slice_guard`) v? `EVIDENCE_RULE_KINDS` ?nh x? rule -> lo?i; `Evidence` l? c?u tr?c chu?n d?ng chung cho m?i lo?i.
-- `mir/bounds_proof.py`: registry m? r?ng th?nh 4 rule versioned v1:
-  - `loop_range_bounds` (bounds, checker CFG c?);
-  - `const_arith_safe` (overflow/div/shift): checker ??c l?p t?m ??ng instruction `Binary`/`Unary` t?i `site`, t? ph?n gi?i to?n h?ng h?ng t? CFG (`Const`/`Copy`/`Alias`), ki?m `+ - *` kh?ng tr?n theo `int_range`, `/ %` chia kh?c 0 v? kh?ng `min / -1`, `<< >>` l??ng d?ch trong `[0, bits)`, `-` ??n kh?ng tr?n;
-  - `fnref_nonnull` (null guard): ki?m `Invoke` t?i `site` c? local h?m truy v? ??ng m?t `FnRef` (kh?ng null) v?i `callee` kh?p;
-  - `const_slice_guard` (slice guard): ki?m `__getitem`/`__setitem` t?i `check_site`, truy receiver v? `__const_seq`/`array_of` c? ?? d?i h?ng v? index h?ng trong `[0, length)`.
-- **Producer th?ng nh?t**: `static_guard_evidence(fn)` ?? xu?t ch?ng ch? t? CFG MIR; `mir/lower.py` g?p v?o `check_evidence` (ch? n?ng c?p entry `unproven` b?ng `const_slice_guard`, kh?ng ghi ?? ch?ng ch? kh?c), sau ?? `filter_proven_evidence`/`verify_program` ki?m ch?ng l?i ??c l?p. `Invoke` c? `site` ?? g?n ch?ng ch? null guard; `Binary`/`Unary` ?? c? `site`.
-- **Ki?m ch?ng ti?u c?c** (`test_versioned_rules_for_arith_null_and_slice_guards`): s?a `guard`/`op`/`typ`/`rule_version`/`index`/`length`/`callee` ??u b? t? ch?i; s?a CFG (??i literal `20 -> 40` l?m tr?n `i8`, ??i index `0 -> 5`, ??i `FnRef` callee) l?m `certified_site` False v? `verify_program` n?m `MirVerifyError`.
-- **B?ng ch?ng t?ng h?p**: `tests.test_decisions tests.test_mir tests.test_mir_pilot tests.test_architecture tests.test_obligations` ? `Ran 67 tests in 74.999s ... OK`; benchmark evidence gi? nguy?n (kh?ng evidence: 0 analysis build; 12 site: 1 build cold, warm 0.1133 ms).
+- `core/evidence.py`: thêm `EVIDENCE_KINDS` (`require`, `ensure`, `bounds`, `overflow`, `shift`, `div`, `null_guard`, `slice_guard`) và `EVIDENCE_RULE_KINDS` ánh xạ rule -> loại; `Evidence` là cấu trúc chuẩn dùng chung cho mọi loại.
+- `mir/bounds_proof.py`: registry mở rộng thành 4 rule versioned v1:
+  - `loop_range_bounds` (bounds, checker CFG cũ);
+  - `const_arith_safe` (overflow/div/shift): checker độc lập tìm đúng instruction `Binary`/`Unary` tại `site`, tự phân giải toán hạng hằng từ CFG (`Const`/`Copy`/`Alias`), kiểm `+ - *` không tràn theo `int_range`, `/ %` chia khác 0 và không `min / -1`, `<< >>` lượng dịch trong `[0, bits)`, `-` đơn không tràn;
+  - `fnref_nonnull` (null guard): kiểm `Invoke` tại `site` có local hàm truy về đúng một `FnRef` (không null) với `callee` khớp;
+  - `const_slice_guard` (slice guard): kiểm `__getitem`/`__setitem` tại `check_site`, truy receiver về `__const_seq`/`array_of` có độ dài hằng và index hằng trong `[0, length)`.
+- **Producer thống nhất**: `static_guard_evidence(fn)` đề xuất chứng chỉ từ CFG MIR; `mir/lower.py` gộp vào `check_evidence` (chỉ nâng cấp entry `unproven` bằng `const_slice_guard`, không ghi đè chứng chỉ khác), sau đó `filter_proven_evidence`/`verify_program` kiểm chứng lại độc lập. `Invoke` có `site` để gắn chứng chỉ null guard; `Binary`/`Unary` đã có `site`.
+- **Kiểm chứng tiêu cực** (`test_versioned_rules_for_arith_null_and_slice_guards`): sửa `guard`/`op`/`typ`/`rule_version`/`index`/`length`/`callee` đều bị từ chối; sửa CFG (đổi literal `20 -> 40` làm tràn `i8`, đổi index `0 -> 5`, đổi `FnRef` callee) làm `certified_site` trả False và `verify_program` ném `MirVerifyError`.
+- **Bằng chứng tổng hợp**: `tests.test_decisions tests.test_mir tests.test_mir_pilot tests.test_architecture tests.test_obligations` → `Ran 67 tests in 74.999s ... OK`; benchmark evidence giữ nguyên (không evidence: 0 analysis build; 12 site: 1 build cold, warm 0.1133 ms).
 
-### Ghi nh?n gi?i h?n c?n l?i
+### Ghi nhận giới hạn còn lại
 
-- Producer `static_guard_evidence` m?i ph? h?ng s?/array literal/index h?ng/FnRef ??n; phi?n b?n ch?ng ch? cho `Vec` literal sau `vec_push` ho?c guard null c?a Option/box ch?a c? rule ri?ng (v?n gi? ki?m tra runtime, kh?ng b? check).
-- `assumptions` hi?n l? c?c fact c?a ch?ng ch? (v? d? `sema_loop_range=0..<len`); v?i require l? c?c `plan_*` fact khi c?.
+- Producer `static_guard_evidence` mới phủ hằng số/array literal/index hằng/FnRef đơn; phiên bản chứng chỉ cho `Vec` literal sau `vec_push` hoặc guard null của Option/box chưa có rule riêng (vẫn giữ kiểm tra runtime, không bỏ check).
+- `assumptions` hiện là các fact của chứng chỉ (ví dụ `sema_loop_range=0..<len`); với require là các `plan_*` fact khi có.
 
-## Giai ?o?n 7 ? Contract, prover v? ph?n t?ch d?ng MIR
+## Giai đoạn 7 — Contract, prover và phân tích dùng MIR
 
-Tr?ng th?i: **ho?n t?t ph?n n?n t?ng (lowering h?p ??ng d?ng chung + obligation_id + facts)**; prover v?n ??c bi?u th?c h?p ??ng c?p ngu?n cho gi?i th?ch (MIR facts d?ng cho b?o c?o/verifier), ghi r? gi?i h?n.
+Trạng thái: **hoàn tất phần nền tảng (lowering hợp đồng dùng chung + obligation_id + facts)**; prover vẫn đọc biểu thức hợp đồng cấp nguồn cho giải thích, MIR facts dùng cho báo cáo/verifier, ghi rõ giới hạn.
 
-### Quy?t ??nh k? thu?t
+### Quyết định kỹ thuật
 
-- **H?p ??ng tr?n MIR**: `mir/lower.py` ?? h? `require`/`ensure`/`old()`/quantifier th?nh CFG + `Trap`/`TrapText` + snapshot s?u; b? sung `contract_policy` (map function -> ch? s? `requires`/`ensures` ???c ph?t) ?? codegen d?ng c?ng lowering v?i ch?nh s?ch `ContractPlan` thay v? t? d?ng l?i. M?i `Trap` h?p ??ng mang `site` (AST node) v? `obligation_id` ?n ??nh (`require_id`/`ensure_id`, g?m structural slot + hash v?n b?n + version `|v1`).
-- **MIR ? LLVM d?ng c?ng lowering cho contracts**: `codegen/mir_pilot.py` b? ch?n "attributes or contracts"; `_precheck` ch? c?n ch?n attributes; `_mir_gate` cho ph?p terminator `Trap`; `try_emit` truy?n `contract_policy` t?nh t? `ContractPlan.checked_requires(...)` v? `ContractPlan.kept` (debug gi? t?t c?; release theo plan). Pilot ghi decisions `require`/`ensure` qua `_note_require_decisions`/`_note_ensure_decisions`; th?ng b?o d?ng h?p ??ng (`'require ?' does not hold in 'fn'`) ?? ??ng nh?t gi?a AST codegen, MIR interpreter v? MIR pilot.
-- **Quy?t ??nh ensure**: `DecisionLog` th?m kind `ensure` (`ENSURE_REASONS`, `ensure_id`, `rule=ensure_plan`, `rule_version=1`, `scope=function`); debug ? `kept/debug_profile`; release m?c ??nh ? `removed/release_profile_default`; `--keep-contracts` gi? `kept/kept_ensure` cho ?i?u ki?n ch?a ch?ng minh.
-- **MIR facts**: `mir/facts.py` cung c?p `ContractObligation`, `contract_obligations(fn)`, `function_facts(fn)` (obligations + evidence counts + call edges + type counts) b?t bi?n, d?ng cho b?o c?o/ki?m tra ch?o thay v? ??c l?i AST.
-- **M?t ngu?n lu?t**: `core/ops.py::OpSpec` th?m `rule_version` + `rule_id` (`builtin:<kind>@vN`); `bounds_proof.py` registry rule versioned t? giai ?o?n 6.
+- **Hợp đồng trên MIR**: `mir/lower.py` đã hạ `require`/`ensure`/`old()`/quantifier thành CFG + `Trap`/`TrapText` + snapshot sâu; bổ sung `contract_policy` (map function -> chỉ số `requires`/`ensures` được phát) để codegen dùng cùng lowering với chính sách `ContractPlan` thay vì tự dựng lại. Mỗi `Trap` hợp đồng mang `site` (AST node) và `obligation_id` ổn định (`require_id`/`ensure_id`, gồm structural slot + hash văn bản + version `|v1`).
+- **MIR → LLVM dùng cùng lowering cho contracts**: `codegen/mir_pilot.py` bỏ chặn "attributes or contracts"; `_precheck` chỉ còn chặn attributes; `_mir_gate` cho phép terminator `Trap`; `try_emit` truyền `contract_policy` tính từ `ContractPlan.checked_requires(...)` và `ContractPlan.kept` (debug giữ tất cả; release theo plan). Pilot ghi decisions `require`/`ensure` qua `_note_require_decisions`/`_note_ensure_decisions`; thông báo dựng hợp đồng (`'require …' does not hold in 'fn'`) đồng nhất giữa AST codegen, MIR interpreter và MIR pilot.
+- **Quyết định ensure**: `DecisionLog` thêm kind `ensure` (`ENSURE_REASONS`, `ensure_id`, `rule=ensure_plan`, `rule_version=1`, `scope=function`); debug là `kept/debug_profile`; release mặc định là `removed/release_profile_default`; `--keep-contracts` giữ `kept/kept_ensure` cho điều kiện chưa chứng minh.
+- **MIR facts**: `mir/facts.py` cung cấp `ContractObligation`, `contract_obligations(fn)`, `function_facts(fn)` (obligations + evidence counts + call edges + type counts) bất biến, dùng cho báo cáo/kiểm tra chéo thay vì đọc lại AST.
+- **Một nguồn luật**: `core/ops.py::OpSpec` thêm `rule_version` + `rule_id` (`builtin:<kind>@vN`); `bounds_proof.py` registry rule versioned từ giai đoạn 6.
 
-### T?p thay ??i ch?nh
+### Tập thay đổi chính
 
-- `mir/ir.py` (`Trap.site`, `Trap.obligation_id`), `mir/lower.py` (`contract_policy`, obligation ids), `mir/facts.py` (m?i), `codegen/mir_pilot.py` (contracts qua MIR lowering, Trap terminator, contract policy), `codegen/base.py` (ensure decisions + message th?ng nh?t), `core/decisions.py` (`ensure_id`, `ENSURE_REASONS`), `core/evidence.py`, `core/ops.py`, `tests/test_mir_pilot.py`, `tests/test_decisions.py`, `ARCHITECTURE.md`.
+- `mir/ir.py` (`Trap.site`, `Trap.obligation_id`), `mir/lower.py` (`contract_policy`, obligation ids), `mir/facts.py` (mới), `codegen/mir_pilot.py` (contracts qua MIR lowering, Trap terminator, contract policy), `codegen/base.py` (ensure decisions + message thống nhất), `core/decisions.py` (`ensure_id`, `ENSURE_REASONS`), `core/evidence.py`, `core/ops.py`, `tests/test_mir_pilot.py`, `tests/test_decisions.py`, `ARCHITECTURE.md`.
 
-### B?ng ch?ng ki?m ch?ng
+### Bằng chứng kiểm chứng
 
-- `python -B -m unittest tests.test_architecture tests.test_mir tests.test_decisions tests.test_mir_pilot` ? `Ran 55 tests in 61.412s ... OK`.
-- Test m?i `test_pilot_contracts_require_ensure_old_match_ast`: h?m c? `require`, `ensure result == old(n)+1` ?i MIR pilot; native debug/release AST vs pilot kh?p returncode/stdout/stderr cho ca ??ng, `require` sai v? `ensure` sai; debug in ??ng th?ng b?o `'require ?' does not hold in 'inc'`; IR pilot ch?a ph?p so s?nh `icmp sge/eq`; release m?c ??nh b? require theo policy gi?ng AST.
-- Test `test_mir_facts_match_contract_obligation_ids_and_ensure_decisions`: obligation_id c?a `Trap` MIR kh?p `check_decisions` c?a c? require/ensure ? 4 t? h?p debug/release ? pilot/AST; ensure debug kept/debug_profile, release removed/release_profile_default.
+- `python -B -m unittest tests.test_architecture tests.test_mir tests.test_decisions tests.test_mir_pilot` → `Ran 55 tests in 61.412s ... OK`.
+- Test mới `test_pilot_contracts_require_ensure_old_match_ast`: hàm có `require`, `ensure result == old(n)+1` đi MIR pilot; native debug/release AST vs pilot khớp returncode/stdout/stderr cho ca đúng, `require` sai và `ensure` sai; debug in đúng thông báo `'require …' does not hold in 'inc'`; IR pilot chứa phép so sánh `icmp sge/eq`; release mặc định bỏ require theo policy giống AST.
+- Test `test_mir_facts_match_contract_obligation_ids_and_ensure_decisions`: obligation_id của `Trap` MIR khớp `check_decisions` của cả require/ensure ở 4 tổ hợp debug/release × pilot/AST; ensure debug `kept/debug_profile`, release `removed/release_profile_default`.
 
-### Ghi nh?n gi?i h?n
+### Ghi nhận giới hạn
 
-- Prover production v?n sinh ?i?u ki?n t? AST (c?n bi?u th?c ngu?n cho gi?i th?ch/editor); MIR facts cung c?p obligation/evidence/call edges cho verifier/b?o c?o, ch?a thay th? to?n b? ??u v?o prover.
-- Contracts c? snapshot s?u ki?u `Vec`/struct trong `ensure` v?n ch?a ?i pilot (g?p `__clone` ? fallback AST c? l? do).
+- Prover production vẫn sinh điều kiện từ AST (cần biểu thức nguồn cho giải thích/editor); MIR facts cung cấp obligation/evidence/call edges cho verifier/báo cáo, chưa thay thế toàn bộ đầu vào prover.
+- Contracts có snapshot sâu kiểu `Vec`/struct trong `ensure` vẫn chưa đi pilot (gặp `__clone` nên fallback AST có lý do).
 
-## Giai ?o?n 8 ? M? r?ng MIR ? LLVM
+## Giai đoạn 8 — Mở rộng MIR → LLVM
 
-Tr?ng th?i: **m? r?ng nh?m (1) g?i n?i b? ??n gi?n v? nh?m (5) contract trapping/ensure**; c?c nh?m composite/Vec/method/closure v?n fallback AST c? l? do.
+Trạng thái: **mở rộng nhóm (1) gọi nội bộ đơn giản và nhóm (5) contract trapping/ensure**; các nhóm composite/Vec/method/closure vẫn fallback AST có lý do.
 
-### Quy?t ??nh k? thu?t
+### Quyết định kỹ thuật
 
-- **Nh?m (5) contracts**: `codegen/mir_pilot.py` ch?p nh?n `require`/`ensure`/`old()` (scalar) qua c?ng MIR lowering (`contract_policy`); ph?t `Trap` th?nh `stop_at` (debug) / `llvm.trap` (release), gi? nguy?n th?ng b?o v? v? tr? d?ng nh? AST codegen; ghi decision `require`/`ensure`. Snapshot s?u ki?u `Vec`/struct trong `ensure` g?p `__clone` ? fallback `mir unsupported: builtin __clone` (c? l? do).
-- **Nh?m (1) g?i n?i b? ??n gi?n**: `_precheck` cho ph?p node `Call`; `_mir_gate` nh?n th?m `typed`, ch? nh?n `Call` kh?ng c? inout, tham s?/tr? v? scalar, callee t?n t?i trong `typed.functions`, kh?ng ph?i library/attribute/main; emitter ph?t `call` c?ng ABI `@kaelo_<name>`, gi? `c_ext` cho s? h?p. H?m c? inout (ho?c callee c? inout) fallback r? r?ng (`source node InOutArg outside pilot` / `callee has inout parameters` / `call with inout arguments`).
-- **Gate to?n ph?n**: m?i lo?i ngo?i ph?m vi v?n ghi l? do v?o `pilot`; kh?ng c? fallback n?a ch?ng sau khi nh?n h?m.
-- **Ki?m ch?ng**: `test_pilot_internal_scalar_calls_match_ast` (native debug/release AST vs pilot: `calc(5) == 14`, ABI k?t qu?/exit code kh?p; ca inout fallback); `test_pilot_routes...` c?p nh?t `with_contract`/`calls` ?i `mir`; whole `tests.test_mir_pilot` 9 test OK (n?m trong 66 test nh?m d??i).
+- **Nhóm (5) contracts**: `codegen/mir_pilot.py` chấp nhận `require`/`ensure`/`old()` (scalar) qua cổng MIR lowering (`contract_policy`); phát `Trap` thành `stop_at` (debug) / `llvm.trap` (release), giữ nguyên thông báo và vị trí dừng như AST codegen; ghi decision `require`/`ensure`. Snapshot sâu kiểu `Vec`/struct trong `ensure` gặp `__clone` nên fallback `mir unsupported: builtin __clone` (có lý do).
+- **Nhóm (1) gọi nội bộ đơn giản**: `_precheck` cho phép node `Call`; `_mir_gate` nhận thêm `typed`, chỉ nhận `Call` không có inout, tham số/trả về scalar, callee tồn tại trong `typed.functions`, không phải library/attribute/main; emitter phát `call` cùng ABI `@kaelo_<name>`, giữ `c_ext` cho số hẹp. Hàm có inout (hoặc callee có inout) fallback rõ ràng (`source node InOutArg outside pilot` / `callee has inout parameters` / `call with inout arguments`).
+- **Gate toàn phần**: mọi loại ngoài phạm vi vẫn ghi lý do vào `pilot`; không có fallback nửa chừng sau khi nhận hàm.
+- **Kiểm chứng**: `test_pilot_internal_scalar_calls_match_ast` (native debug/release AST vs pilot: `calc(5) == 14`, ABI kết quả/exit code khớp; ca inout fallback); `test_pilot_routes...` cập nhật `with_contract`/`calls` đi `mir`; toàn bộ `tests.test_mir_pilot` 9 test OK (nằm trong 66 test nhóm dưới).
 
-### Ghi nh?n gi?i h?n
+### Ghi nhận giới hạn
 
-- C?c nh?m (2) struct/enum/tuple, (3) Vec/slice method/fixed array, (4) method/closure/function pointer, (6) parallel/GPU v?n fallback AST (??ng th? t? RFC; ch?a m? r?ng trong ??t n?y). Kh?ng x?a AST codegen khi c?n fallback.
+- Các nhóm (2) struct/enum/tuple, (3) Vec/slice method/fixed array, (4) method/closure/function pointer, (6) parallel/GPU vẫn fallback AST (đúng thứ tự RFC; chưa mở rộng trong đợt này). Không xóa AST codegen khi còn fallback.
 
-## Giai ?o?n 9 ? Debug metadata, diagnostics, source mapping
+## Giai đoạn 9 — Debug metadata, diagnostics, source mapping
 
-Tr?ng th?i: **?? c? `!dbg` t?i thi?u cho h?m MIR pilot v? v? tr? d?ng h?p ??ng**.
+Trạng thái: **đã có `!dbg` tối thiểu cho hàm MIR pilot và vị trí dừng hợp đồng**.
 
-### Quy?t ??nh k? thu?t
+### Quyết định kỹ thuật
 
-- `codegen/mir_pilot.py`: khi `debug_info` t?n t?i, t?o `DISubprogram` cho h?m pilot (`!dbg !N` tr?n header), g?n `DILocation` cho t?ng instruction/branch/call theo `node.site` (Binary/Unary/Cast/Compare `site`, `check_site` c?a Builtin, `Trap.site` c?a contract) v? fallback v? span h?m; th?ng b?o/d?ng c?a contract d?ng ??ng message `'require ?' does not hold in 'fn'` v? node clause nh? AST.
-- Diagnostics/report: decision record c? `rule`, `rule_version`, `assumptions`, `dependencies`, `source_span` (`function`/`line`/`text`), `scope`; `ensure`/`require`/bounds ??u ghi c?ng c?u tr?c; `kaelo decisions` gi? ph?n bi?t backend/evidence/policy.
-- **Ki?m ch?ng**: `test_pilot_debug_metadata_and_contract_source_locations`: IR pilot debug c? `!dbg !`, `!DISubprogram`, `!DILocation` (line 1 c?a clause), `!llvm.dbg.cu`; c?c test build native debug (`test_pilot_contracts_require_ensure_old_match_ast`, trap matrix) bi?n d?ch/ch?y v?i `!dbg` v? kh?p AST.
+- `codegen/mir_pilot.py`: khi `debug_info` tồn tại, tạo `DISubprogram` cho hàm pilot (`!dbg !N` trên header), gắn `DILocation` cho từng instruction/branch/call theo `node.site` (Binary/Unary/Cast/Compare `site`, `check_site` của Builtin, `Trap.site` của contract) và fallback về span hàm; thông báo/dừng của contract dùng đúng message `'require …' does not hold in 'fn'` và node clause như AST.
+- Diagnostics/report: decision record có `rule`, `rule_version`, `assumptions`, `dependencies`, `source_span` (`function`/`line`/`text`), `scope`; `ensure`/`require`/bounds đều ghi cùng cấu trúc; `kaelo decisions` giữ phân biệt backend/evidence/policy.
+- **Kiểm chứng**: `test_pilot_debug_metadata_and_contract_source_locations`: IR pilot debug có `!dbg !`, `!DISubprogram`, `!DILocation` (line 1 của clause), `!llvm.dbg.cu`; các test build native debug (`test_pilot_contracts_require_ensure_old_match_ast`, trap matrix) biên dịch/chạy với `!dbg` và khớp AST.
 
-### Ghi nh?n gi?i h?n
+### Ghi nhận giới hạn
 
-- `!dbg` pilot m?i ? m?c line/column theo instruction/site, ch?a c? lexical scope/bi?n ??y ??; b??c step t?ng d?ng ph? thu?c clang/LLVM t?i ?u, ch?a c? test debugger t? ??ng (ch? test metadata IR + th?ng b?o d?ng/v? tr?).
+- `!dbg` pilot mới ở mức line/column theo instruction/site, chưa có lexical scope/biến đầy đủ; bước step từng dòng phụ thuộc clang/LLVM tối ưu, chưa có test debugger tự động (chỉ test metadata IR + thông báo dừng/vị trí).
 
-## Giai ?o?n 10 ? X?a codegen AST tr?ng l?p ?? ???c MIR thay th?
+## Giai đoạn 10 — Xóa codegen AST trùng lặp đã được MIR thay thế
 
-Tr?ng th?i: **gi? AST codegen d?ng chung c? l? do; ch?a x?a nh?nh n?o**.
+Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nào**.
 
-- MIR pilot ?? ph? th?m contracts v? g?i n?i b? scalar, nh?ng fallback v?n c?n AST cho struct/enum/tuple, Vec/slice methods, fixed array, method/closure/function pointer, parallel/GPU, library. V? v?y c?c h?m d?ng chung trong `codegen/base.py`, `expressions.py`, `statements.py`, `clear.py` kh?ng ph?i b?n sao ch? cho nh?m pilot; x?a s? ph? fallback.
-- ?? g? tr?ng l?p quy?t ??nh/th?c thi trong ph?m vi pilot: contract lowering d?ng chung `mir/lower.py` (kh?ng c?n codegen t? d?ng l?i require/ensure/old cho pilot), `Trap` mang obligation_id thay v? t? sinh l?i b?ng; c?c tr??ng h?p ngo?i ph?m vi ghi `mir_pilot` reason.
-- Theo d?i fallback qua `made["mir_pilot"]` (test `test_pilot_routes...` ki?m t?ng nh?m l? do: attribute, Vec parameter, field access, array, method/generic, parallel...). Ch?a c? nh?m n?o ?? ?i?u ki?n (a)-(d) ?? x?a nh?nh AST t??ng ?ng.
+- MIR pilot đã phủ thêm contracts và gọi nội bộ scalar, nhưng fallback vẫn còn AST cho struct/enum/tuple, Vec/slice methods, fixed array, method/closure/function pointer, parallel/GPU, library. Vì vậy các hàm dùng chung trong `codegen/base.py`, `expressions.py`, `statements.py`, `clear.py` không phải bản sao chép cho nhóm pilot; xóa sẽ phá fallback.
+- Đã gỡ trùng lặp quyết định/thực thi trong phạm vi pilot: contract lowering dùng chung `mir/lower.py` (không còn codegen tự dựng lại require/ensure/old cho pilot), `Trap` mang obligation_id thay vì tự sinh lại bằng; các trường hợp ngoài phạm vi ghi `mir_pilot` reason.
+- Theo dõi fallback qua `made["mir_pilot"]` (test `test_pilot_routes...` kiểm từng nhóm lý do: attribute, Vec parameter, field access, array, method/generic, parallel...). Chưa có nhóm nào đủ điều kiện (a)–(d) để xóa nhánh AST tương ứng.
 
-## Giai ?o?n 11 ? T?i ?u th?i gian bi?n d?ch, b? nh? v? hi?u n?ng th?c thi
+## Giai đoạn 11 — Tối ưu thời gian biên dịch, bộ nhớ và hiệu năng thực thi
 
-- **T?i ?u c? b?ng ch?ng (t? ki?m to?n 3819840)**: `validate_evidence` ch? d?ng CFG analysis khi c? certificate `proven_sema`; cache d?ng chung theo shape MIR; benchmark `bench/phase6_evidence_bench.py`:
-  - kh?ng evidence: `validate_evidence({})` 0.0005 ms, unproven 0.0014 ms, `verify_program` 0 analysis build (???ng c? ?p analysis 0.0134 ms);
-  - c? evidence (12 site): cold 1.1182 ms ? 1 analysis build, warm 0.0892 ms, `certified_site` 12 site 0.1104 ms.
-- **Gi?m vi?c l?p l?i**: contract policy ???c truy?n v?o `lower_program` ?? pilot kh?ng h? c?c clause ?? b? policy lo?i; `mir/facts.py` cung c?p view b?t bi?n (obligations/evidence/calls) thay v? qu?t l?i AST; `bounds_proof` cache per-site certificate v? shared analysis.
-- **?o hi?n t?i**: `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations` ? `Ran 66 tests in 74.619s ... OK`; `fuzz`/oracle to?n h?c prover gi? nguy?n (`tests.test_prover_math`, `test_prove` kh?ng ??i m? ngu?n prover).
-- **Ghi nh?n gi?i h?n**: ch?a c? benchmark b? nh? RSS/compile-time ??y ?? tr?n nhi?u m?y; c?c t?i ?u m?i d?a tr?n ?o ??n m?y, kh?ng tuy?n b? t??ng ???ng m? m?y; m?i quy?t ??nh b? check v?n d?a tr?n b?ng ch?ng ?? x?c minh (`certified_site`/`proof`), kh?ng ??nh ??i t?nh ??ng ??n.
+- **Tối ưu có bằng chứng (từ kiểm toán 3819840)**: `validate_evidence` chỉ dựng CFG analysis khi có certificate `proven_sema`; cache dùng chung theo shape MIR; benchmark `bench/phase6_evidence_bench.py`:
+  - không evidence: `validate_evidence({})` 0.0005 ms, unproven 0.0014 ms, `verify_program` 0 analysis build (đường cũ ép analysis 0.0134 ms);
+  - có evidence (12 site): cold 1.1182 ms → 1 analysis build, warm 0.0892 ms, `certified_site` 12 site 0.1104 ms.
+- **Giảm việc lặp lại**: contract policy được truyền vào `lower_program` để pilot không hạ các clause đã bị policy loại; `mir/facts.py` cung cấp view bất biến (obligations/evidence/calls) thay vì quét lại AST; `bounds_proof` cache per-site certificate và shared analysis.
+- **Đo hiện tại**: `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations` → `Ran 66 tests in 74.619s ... OK`; fuzz/oracle toán học prover giữ nguyên (`tests.test_prover_math`, `test_prove` không đổi nguồn prover).
+- **Ghi nhận giới hạn**: chưa có benchmark bộ nhớ RSS/compile-time đầy đủ trên nhiều máy; các tối ưu mới dựa trên đo đơn máy, không tuyên bố tương đương mọi máy; mọi quyết định bỏ check vẫn dựa trên bằng chứng đã xác minh (`certified_site`/`proof`), không đánh đổi tính đúng đắn.
 
-## C?p nh?t ti?p Giai ?o?n 8?11
+## Cập nhật tiếp Giai đoạn 8–11
 
-- **G?8 nh?m (4) function pointer**: `codegen/mir_pilot.py` h? tr? local/parameter ki?u `fn(...)`, `FnRef` (n?p ??a ch? `@kaelo_<callee>`), `Invoke` (null guard `icmp eq ptr fp, null` v?i c?ng th?ng b?o/v? tr? nh? AST, g?i gi?n ti?p c?ng ABI `c_ext`). Closure kh?ng escape ???c sema n?i tuy?n (v? d? `|y| y + x`) c?ng ?i pilot. Test `test_pilot_function_pointer_calls_match_ast`: native debug/release AST?pilot kh?p (`apply(9) + call_with(4, twice) == 12`), IR c? null guard, `half/twice/apply/call_with` ??u `"mir"`; closure capture boxed/Vec/struct v?n fallback `parameter ... / owned local ...`.
-- **C?n fallback G?8**: struct/enum/tuple, Vec/slice method, fixed array, closure c? capture boxed, method, parallel/GPU (ghi l? do trong `pilot`).
-- **G?9**: `Invoke.site` ???c g?n ?? `!dbg` c?a l?i g?i gi?n ti?p tr? ??ng node Call; debug metadata pilot v?n gi? line/column cho contract Trap v? bounds guard.
-- **G?10**: ch?a x?a AST codegen (fallback v?n c?n cho c?c nh?m tr?n); c?c nh?nh contract/function pointer ?? d?ng chung MIR lowering + `invoke` emitter thay cho ???ng ri?ng.
-- **G?11 benchmark ??y ?? h?n** (`bench/phase11_bench.py`, m?t ngu?n 8 h?m: contract, loop/slice, g?i n?i b?, function pointer, Vec fallback):
+- **GĐ8 nhóm (4) function pointer**: `codegen/mir_pilot.py` hỗ trợ local/parameter kiểu `fn(...)`, `FnRef` (nạp địa chỉ `@kaelo_<callee>`), `Invoke` (null guard `icmp eq ptr fp, null` với cùng thông báo/vị trí như AST, gọi gián tiếp cùng ABI `c_ext`). Closure không escape được sema nội tuyến (ví dụ `|y| y + x`) cũng đi pilot. Test `test_pilot_function_pointer_calls_match_ast`: native debug/release AST↔pilot khớp (`apply(9) + call_with(4, twice) == 12`), IR có null guard, `half/twice/apply/call_with` đều `"mir"`; closure capture boxed/Vec/struct vẫn fallback `parameter ... / owned local ...`.
+- **Còn fallback GĐ8**: struct/enum/tuple, Vec/slice method, fixed array, closure có capture boxed, method, parallel/GPU (ghi lý do trong `pilot`).
+- **GĐ9**: `Invoke.site` được gắn để `!dbg` của lời gọi gián tiếp trỏ đúng node Call; debug metadata pilot vẫn giữ line/column cho contract Trap và bounds guard.
+- **GĐ10**: chưa xóa AST codegen (fallback vẫn cần cho các nhóm trên); các nhánh contract/function pointer đã dùng chung MIR lowering + `invoke` emitter thay cho đường riêng.
+- **GĐ11 benchmark đầy đủ hơn** (`bench/phase11_bench.py`, một nguồn 8 hàm: contract, loop/slice, gọi nội bộ, function pointer, Vec fallback):
   - check (parse+sema): **229.57 ms**, peak traced **5.46 MB**;
-  - sinh IR Python: pilot **148.51 ms / 0.16 MB** (6 h?m `mir`, 2 fallback: `takes_vec: parameter v type Vec[i64]`, `main: entry point`), AST **118.86 ms / 0.12 MB**; cache: pilot 4 analysis builds, 4 certificate entries; AST 0 analysis builds;
-  - native compile (clang): debug pilot 688.87 ms vs AST 591.85 ms; release pilot 467.67 ms vs AST 474.98 ms; ch?y exe (median 5 l?n) ~16?17 ms c? hai; k?t qu? native kh?p `28` (exit code).
-  - Nh?n x?t trung th?c: pilot t?n th?m ~30 ms Python/codegen tr?n file nh? do sinh MIR + verify + static evidence; l?i ?ch hi?n t?i l? m?t ngu?n ng? ngh?a/ch?ng ch?, ch?a ph?i t?c ?? compile nhanh h?n; c?c s? l? ?o ??n m?y.
+  - sinh IR Python: pilot **148.51 ms / 0.16 MB** (6 hàm `mir`, 2 fallback: `takes_vec: parameter v type Vec[i64]`, `main: entry point`), AST **118.86 ms / 0.12 MB**; cache: pilot 4 analysis builds, 4 certificate entries; AST 0 analysis builds;
+  - native compile (clang): debug pilot 688.87 ms vs AST 591.85 ms; release pilot 467.67 ms vs AST 474.98 ms; chạy exe (median 5 lần) khoảng 16–17 ms cả hai; kết quả native khớp `28` (exit code).
+  - Nhận xét trung thực: pilot tốn thêm khoảng 30 ms Python/codegen trên file nhỏ do sinh MIR + verify + static evidence; lợi ích hiện tại là một nguồn ngữ nghĩa/chứng chỉ, chưa phải tốc độ compile nhanh hơn; các số là đo đơn máy.
 
-## C?p nh?t ti?p Giai ?o?n 8 ? nh?m (2) composite v? (3) fixed array
+## Cập nhật tiếp Giai đoạn 8 — nhóm (2) composite và (3) fixed array
 
-- **Struct/tuple** trong `codegen/mir_pilot.py`: `_is_data` cho ph?p struct/tuple kh?ng owned, kh?ng in-memory (kh?ng ch?a fixed array tr?c ti?p; struct ch?a array ?i theo ???ng by-address), ch?n boxed struct (`__held`) v? enum optional box; `MakeStruct`/`GetField`/`MakeTuple`/`GetTuple` ph?t `insertvalue`/`extractvalue` (ho?c GEP field cho gi? tr? in-memory), gi? nguy?n layout `%struct.X`/tuple `{...}` v? ABI truy?n/tr? theo gi? tr? nh? AST. Struct l?ng nhau, g?n field (MIR rebuild b?ng `GetField`+`MakeStruct`), tuple destructuring (`TupleLetStmt`), tuple index ??u qua pilot.
-- **Fixed array**: MIR coi array l? value type (`array_of`, `__getitem`, `__setitem` tr? array m?i), AST ABI truy?n/tr? by-address (`ptr` param, `sret` first ptr + `void` return). Pilot l?m theo ??ng ABI n?y: local in-memory l? alloca c?a `[N x T]`, `Array` param copy v?o alloca, return `memcpy` v?o `%result`, call in-memory truy?n `ptr` t?i alloca ??ch/ngu?n; `array_of` ghi t?ng ph?n t? b?ng GEP, `__getitem`/`__setitem` d?ng GEP + bounds guard/decision nh? slice, `lib_len` tr? h?ng `N`; struct/tuple ch?a array d?ng c?ng ???ng in-memory (field GEP + memcpy/`_store_at`/`_receive_ptr`).
-- **Enum** kh?ng owned/kh?ng pointer/kh?ng in-memory: `MakeEnum` ghi tag `i32` + payload v?o slot ph?ng `{i32, i64...}` ??ng offset `flat_slot_len` nh? AST; `EnumTest` so tag; `GetVariantField` GEP ??ng slot r?i n?p theo ki?u field; enum payload scalar/struct/tuple/slice/struct l?ng ??u kh?p AST (?? th? `E { A, B(int, int), C }` v? `F { N, P(P, int) }`). Match tr?n enum ?i qua pilot (`EnumInit`, `Match`/pattern ???c ph?p trong precheck).
-- **Ph??ng th?c (method) v? generic monomorphized**: `_precheck` cho ph?p `tf.is_method` (canonical `P__sum`) v? function canonical ?? monomorphize (`id__i64`, `BoxT__i64__get`); `MethodCall`/`InOutArg` ???c ph?p ? precheck; MIR h? l?i g?i method th?nh `Call` t?i canonical k?m `self` v? pilot ph?t ??ng symbol `@kaelo_<canonical>`. ?? ki?m ch?ng method tr?n struct l?ng, method tr? struct/scalar, generic free function v? generic method instantiated.
-- **Slice view**: th?m builtin `slice_view` (ch? d?ng `full`, v? d? `a.as_slice()` / `a.as_mut_slice()` tr?n fixed array ho?c slice): k?t qu? l? c?p `(ptr, len)` nh? ABI slice; v?i array l?y ??a ch? ph?n t? 0 + h?ng `N`, v?i slice sao ch?p c?p. `Call` trong pilot ch?p nh?n tham s? slice (`ptr, i64`) v? ph?t ??ng ABI v?i `_is_slice` callee/arg; `inout` slice call (writeback c? c?p) v?n fallback `call with inout arguments` c? l? do.
-- **Ki?m ch?ng**: test m?i `test_pilot_composites_struct_tuple_array_enum_match_ast` ph? struct l?ng, tuple, array s?a ph?n t?/??c ??ng, array tr? v?/truy?n v?o h?m, struct ch?a array, enum + match, enum truy?n/tr?; IR c? `insertvalue`/`extractvalue`, `llvm.memcpy`, GEP array, tag enum; test `test_pilot_methods_generics_and_slice_views_match_ast` ph? method/generic/slice view v? fallback inout slice; native debug/release AST?pilot kh?p returncode/stdout/stderr. `tests.test_mir_pilot` 11 test OK; nh?m `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations` ? **70 tests OK (84.414s)**.
-- **Fallback c?n l?i c? l? do**: `Vec` owned/text/boxed struct/optional box/in-memory enum; slice method kh?c/`slice_first`/`slice_last`; bounded `slice_view`; closure c? capture; parallel/GPU; inout scalar/struct call; c?c builtin ngo?i danh s?ch pilot.
-- **V?ng l?p for-each v? `slice.first/last`**: th?m builtin `__iter_item` cho Slice/fixed Array (GEP ph?n t? theo ch? s? v?ng l?p, kh?ng ph?t th?m bounds guard v? v?ng l?p ?? gi?i h?n b?i `lib_len`), v? `slice_first`/`slice_last` tr? `Option[T]` d?ng tr?c ti?p trong alloca ??ch (nh?nh r?ng ghi tag `None`, nh?nh kh?c ghi tag `Some` + payload GEP v?o slot 1 ??ng layout enum); d?ng cho c? `Slice[T]` v? fixed `Array` mi?n ph?n t? l? integer. Test `test_pilot_iteration_and_slice_first_last_match_ast`: native debug/release AST?pilot kh?p; `tests.test_mir_pilot` 12 test OK.
+- **Struct/tuple** trong `codegen/mir_pilot.py`: `_is_data` cho phép struct/tuple không owned, không in-memory (không chứa fixed array trực tiếp; struct chứa array đi theo đường by-address), chặn boxed struct (`__held`) và enum optional box; `MakeStruct`/`GetField`/`MakeTuple`/`GetTuple` phát `insertvalue`/`extractvalue` (hoặc GEP field cho giá trị in-memory), giữ nguyên layout `%struct.X`/tuple `{...}` và ABI truyền/trả theo giá trị như AST. Struct lồng nhau, gán field (MIR rebuild bằng `GetField`+`MakeStruct`), tuple destructuring (`TupleLetStmt`), tuple index đều qua pilot.
+- **Fixed array**: MIR coi array là value type (`array_of`, `__getitem`, `__setitem` trả array mới), AST ABI truyền/trả by-address (`ptr` param, `sret` first ptr + `void` return). Pilot làm theo đúng ABI này: local in-memory là alloca của `[N x T]`, `Array` param copy vào alloca, return `memcpy` vào `%result`, call in-memory truyền `ptr` tới alloca đích/nguồn; `array_of` ghi từng phần tử bằng GEP, `__getitem`/`__setitem` dùng GEP + bounds guard/decision như slice, `lib_len` trả hằng `N`; struct/tuple chứa array dùng cùng đường in-memory (field GEP + memcpy/`_store_at`/`_receive_ptr`).
+- **Enum** không owned/không pointer/không in-memory: `MakeEnum` ghi tag `i32` + payload vào slot phẳng `{i32, i64...}` đúng offset `flat_slot_len` như AST; `EnumTest` so tag; `GetVariantField` GEP đúng slot rồi nạp theo kiểu field; enum payload scalar/struct/tuple/slice/struct lồng đều khớp AST (đã thử `E { A, B(int, int), C }` và `F { N, P(P, int) }`). Match trên enum đi qua pilot (`EnumInit`, `Match`/pattern được phép trong precheck).
+- **Phương thức (method) và generic monomorphized**: `_precheck` cho phép `tf.is_method` (canonical `P__sum`) và function canonical đã monomorphize (`id__i64`, `BoxT__i64__get`); `MethodCall`/`InOutArg` được phép ở precheck; MIR hạ lời gọi method thành `Call` tới canonical kèm `self` và pilot phát đúng symbol `@kaelo_<canonical>`. Đã kiểm chứng method trên struct lồng, method trả struct/scalar, generic free function và generic method instantiated.
+- **Slice view**: thêm builtin `slice_view` (chỉ dạng `full`, ví dụ `a.as_slice()` / `a.as_mut_slice()` trên fixed array hoặc slice): kết quả là cặp `(ptr, len)` như ABI slice; với array lấy địa chỉ phần tử 0 + hằng `N`, với slice sao chép cặp. `Call` trong pilot chấp nhận tham số slice (`ptr, i64`) và phát đúng ABI với `_is_slice` callee/arg; `inout` slice call (writeback cả cặp) vẫn fallback `call with inout arguments` có lý do.
+- **Kiểm chứng**: test mới `test_pilot_composites_struct_tuple_array_enum_match_ast` phủ struct lồng, tuple, array sửa phần tử/đọc động, array trả về/truyền vào hàm, struct chứa array, enum + match, enum truyền/trả; IR có `insertvalue`/`extractvalue`, `llvm.memcpy`, GEP array, tag enum; test `test_pilot_methods_generics_and_slice_views_match_ast` phủ method/generic/slice view và fallback inout slice; native debug/release AST↔pilot khớp returncode/stdout/stderr. `tests.test_mir_pilot` 11 test OK; nhóm `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations` → **70 tests OK (84.414s)**.
+- **Fallback còn lại có lý do**: `Vec` owned/text/boxed struct/optional box/in-memory enum; slice method khác/`slice_first`/`slice_last`; bounded `slice_view`; closure có capture; parallel/GPU; inout scalar/struct call; các builtin ngoài danh sách pilot.
+- **Vòng lặp for-each và `slice.first/last`**: thêm builtin `__iter_item` cho Slice/fixed Array (GEP phần tử theo chỉ số vòng lặp, không phát thêm bounds guard vì vòng lặp đã giới hạn bởi `lib_len`), và `slice_first`/`slice_last` trả `Option[T]` dựng trực tiếp trong alloca đích (nhánh rỗng ghi tag `None`, nhánh khác ghi tag `Some` + payload GEP vào slot 1 đúng layout enum); dùng cho cả `Slice[T]` và fixed `Array` miễn phần tử là integer. Test `test_pilot_iteration_and_slice_first_last_match_ast`: native debug/release AST↔pilot khớp; `tests.test_mir_pilot` 12 test OK.
 
-### S?a ng? ngh?a alias b? nh? c?a pilot + benchmark Giai ?o?n 11 m? r?ng
+### Sửa ngữ nghĩa alias bộ nhớ của pilot + benchmark Giai đoạn 11 mở rộng
 
-- **Alias gi? tr? in-memory (array/struct/tuple ch?a array)**: ph?t hi?n qua `tests.test_mir_parity::s5_slice_field` (`h.arr.as_mut_slice(); s[0] = x; h.arr[0]`): b?n ??u pilot copy field array v?o local t?m n?n ghi qua slice view kh?ng t?i field g?c (native debug in `3` thay v? `9`). ?? s?a b?ng storage gi?n ti?p cho local in-memory: m?i local in-memory c? `alloca ptr` tr? t?i `alloca d? li?u` (kh?i t?o entry), `addr(lid)` l? ??a ch? storage th?t; `Alias` tr?n ki?u in-memory bind l?i con tr? t?i storage ngu?n (chia s? nh? interpreter), `Copy` v?n `memcpy` (gi? ng? ngh?a value-copy: `let b = a` r?i s?a `a` kh?ng ??i `b`); `GetField`/`GetTuple` tr?n struct/tuple in-memory tr? alias ??a ch? field cho ki?u in-memory (field array), c?n l?y gi? tr? th??ng v?n copy. Native debug/release gi? kh?p AST cho `fld/loc/cp` (`1023`), `s5_slice_field = 9`, to?n b? b?ng parity 318 ca OK.
-- **Test h?i quy**: `test_pilot_memory_aliases_and_copy_semantics_match_ast` (alias field, alias local, copy semantics; IR c? `maddr`); `tests.test_mir_pilot` 12 test OK.
-- **Ki?m ch?ng t?ng**: `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations tests.test_mir_parity tests.test_prover_math` ? **Ran 78 tests in 154.856s ... OK**.
-- **Benchmark Giai ?o?n 11 c?p nh?t** (`bench/phase11_bench.py`, 12 h?m g?m contract, loop/slice, method struct, enum+match, fixed array+for-each+`last()`, function pointer, Vec fallback; ch?y l?i sau s?a alias):
+- **Alias giá trị in-memory (array/struct/tuple chứa array)**: phát hiện qua `tests.test_mir_parity::s5_slice_field` (`h.arr.as_mut_slice(); s[0] = x; h.arr[0]`): bản đầu pilot copy field array vào local tạm nên ghi qua slice view không tới field gốc (native debug in `3` thay vì `9`). Đã sửa bằng storage gián tiếp cho local in-memory: mỗi local in-memory có `alloca ptr` trỏ tới `alloca dữ liệu` (khởi tạo entry), `addr(lid)` là địa chỉ storage thật; `Alias` trên kiểu in-memory bind lại con trỏ tới storage nguồn (chia sẻ như interpreter), `Copy` vẫn `memcpy` (giữ ngữ nghĩa value-copy: `let b = a` rồi sửa `a` không đổi `b`); `GetField`/`GetTuple` trên struct/tuple in-memory trả alias địa chỉ field cho kiểu in-memory (field array), còn lấy giá trị thường vẫn copy. Native debug/release giờ khớp AST cho `fld/loc/cp` (`1023`), `s5_slice_field = 9`, toàn bộ bảng parity 318 ca OK.
+- **Test hồi quy**: `test_pilot_memory_aliases_and_copy_semantics_match_ast` (alias field, alias local, copy semantics; IR có `maddr`); `tests.test_mir_pilot` 12 test OK.
+- **Kiểm chứng tổng**: `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations tests.test_mir_parity tests.test_prover_math` → **Ran 78 tests in 154.856s ... OK**.
+- **Benchmark Giai đoạn 11 cập nhật** (`bench/phase11_bench.py`, 12 hàm gồm contract, loop/slice, method struct, enum+match, fixed array+for-each+`last()`, function pointer, Vec fallback; chạy lại sau sửa alias):
   - check (parse+sema): **304.23 ms**, peak traced **5.49 MB**;
-  - sinh IR Python: pilot **408.79 ms / 0.21 MB**, `ir_chars=36071`, **10 h?m `mir`**, 2 fallback (`takes_vec: parameter v type Vec[i64]`, `main: entry point`), analysis_builds 4, 4 certificate entries; AST **312.6 ms / 0.16 MB**, `ir_chars=30740`, 0 analysis build;
-  - native clang: debug pilot **752.48 ms** vs AST 646.79 ms; release pilot **517.24 ms** vs AST 515.57 ms; ch?y exe median 5 l?n: debug 16.76 vs 16.94 ms, release 15.05 vs 16.15 ms; k?t qu? native c? b?n l??t kh?p exit code `74` (c?ng m?t k?t qu? ch??ng tr?nh).
-  - Nh?n x?t trung th?c: pilot v?n t?n th?m th?i gian sinh IR Python (do th?m MIR lowering/verify/static evidence) v? kh?ng nhanh h?n AST khi bi?n d?ch tr?n ch??ng tr?nh nh?; l?i ?ch l? m?t ngu?n ng? ngh?a/ch?ng ch? v? ph? MIR r?ng h?n (10/12 h?m so v?i tr??c 6/8). ??y l? s? ?o m?t m?y, m?t l?n ch?y, kh?ng suy r?ng.
+  - sinh IR Python: pilot **408.79 ms / 0.21 MB**, `ir_chars=36071`, **10 hàm `mir`**, 2 fallback (`takes_vec: parameter v type Vec[i64]`, `main: entry point`), analysis_builds 4, 4 certificate entries; AST **312.6 ms / 0.16 MB**, `ir_chars=30740`, 0 analysis build;
+  - native clang: debug pilot **752.48 ms** vs AST 646.79 ms; release pilot **517.24 ms** vs AST 515.57 ms; chạy exe median 5 lần: debug 16.76 vs 16.94 ms, release 15.05 vs 16.15 ms; kết quả native cả bốn lượt khớp exit code `74` (cùng một kết quả chương trình).
+  - Nhận xét trung thực: pilot vẫn tốn thêm thời gian sinh IR Python (do thêm MIR lowering/verify/static evidence) và không nhanh hơn AST khi biên dịch trên chương trình nhỏ; lợi ích là một nguồn ngữ nghĩa/chứng chỉ và phủ MIR rộng hơn (10/12 hàm so với trước 6/8). Đây là số đo một máy, một lần chạy, không suy rộng.
 
-### M? r?ng nh?m (1)/(4): tham s? `inout` non-slice v? method `mut`
+### Mở rộng nhóm (1)/(4): tham số `inout` non-slice và method `mut`
 
-- **H?p nh?t ABI**: `codegen/mir_pilot.py` h? tr? tham s? `inout` cho scalar, struct/tuple theo gi? tr? v? fixed array/struct ch?a array (in-memory):
-  - C? hai ph?a d?ng c?ng ABI v?i AST codegen: `ptr noalias %arg_<pid>` cho non-slice; slice `inout` v?n gi? c?p `(ptr, i64)` nh? c?.
-  - Callee copy-in t? con tr? v?o local (non-memory), ho?c bind th?ng storage in-memory v?o con tr? caller (array/struct ch?a array); `Return` ghi ng??c (`inout_writebacks`) m?i tham s? `inout` non-memory tr??c khi tr? v?; `Trap` kh?ng ghi ng??c (kh?p ngh?a d?ng ch??ng tr?nh).
-  - T?i call site, MIR `Call.inout` ?nh x? `(param_index, caller_local)`; pilot truy?n ??a ch? c?a `caller_local` (kh?ng ph?i local t?m c?a argument) n?n method `mut fn` nh? `p.bump(2)` (MIR t?o b?n copy t?m cho `self`) ghi ??ng v?o `p`. Gate ki?m tra ki?u, mode v? t?nh nh?t qu?n c?a t?ng c?p `inout`; **slice `inout` call** (c?n writeback c? c?p ptr/len) v?n fallback r? r?ng `call with inout slice arguments`.
-- **Ki?m ch?ng**: test m?i `test_pilot_inout_scalar_struct_array_method_match_ast` ph? `fn bump(mut y: int)`, `fn bump_p(mut p: P)`, method `mut fn bump`, `fn put(mut a: [int; 3])`; IR c? `ptr noalias %arg_`; native debug/release AST?pilot kh?p (`9331`); `test_pilot_internal_scalar_calls_match_ast` c?p nh?t ca `bump(mut a)` ?i MIR v? ca slice inout v?n fallback. `tests.test_mir_pilot` 13 test OK; nh?m `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations tests.test_mir_parity tests.test_prover_math` ? **Ran 79 tests in 160.410s ... OK** (ch?y b?ng Python 3.13, ghi log b?ng `*>`).
-- **Gi?i h?n c?n l?i**: `inout` slice call (writeback c?p), `inout` function pointer, Vec/closure capture/parallel v?n fallback AST c? l? do.
+- **Hợp nhất ABI**: `codegen/mir_pilot.py` hỗ trợ tham số `inout` cho scalar, struct/tuple theo giá trị và fixed array/struct chứa array (in-memory):
+  - Cả hai phía dùng cùng ABI với AST codegen: `ptr noalias %arg_<pid>` cho non-slice; slice `inout` vẫn giữ cặp `(ptr, i64)` như cũ.
+  - Callee copy-in từ con trỏ vào local (non-memory), hoặc bind thẳng storage in-memory vào con trỏ caller (array/struct chứa array); `Return` ghi ngược (`inout_writebacks`) mọi tham số `inout` non-memory trước khi trở về; `Trap` không ghi ngược (khớp nghĩa dừng chương trình).
+  - Tại call site, MIR `Call.inout` ánh xạ `(param_index, caller_local)`; pilot truyền địa chỉ của `caller_local` (không phải local tạm của argument) nên method `mut fn` như `p.bump(2)` (MIR tạo bản copy tạm cho `self`) ghi đúng vào `p`. Gate kiểm tra kiểu, mode và tính nhất quán của từng cặp `inout`; **slice `inout` call** (cần writeback cả cặp ptr/len) vẫn fallback rõ ràng `call with inout slice arguments`.
+- **Kiểm chứng**: test mới `test_pilot_inout_scalar_struct_array_method_match_ast` phủ `fn bump(mut y: int)`, `fn bump_p(mut p: P)`, method `mut fn bump`, `fn put(mut a: [int; 3])`; IR có `ptr noalias %arg_`; native debug/release AST↔pilot khớp (`9331`); `test_pilot_internal_scalar_calls_match_ast` cập nhật ca `bump(mut a)` đi MIR và ca slice inout vẫn fallback. `tests.test_mir_pilot` 13 test OK; nhóm `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations tests.test_mir_parity tests.test_prover_math` → **Ran 79 tests in 160.410s ... OK** (chạy bằng Python 3.13, ghi log bằng `*>`).
+- **Giới hạn còn lại**: `inout` slice call (writeback cặp), `inout` function pointer, Vec/closure capture/parallel vẫn fallback AST có lý do.
 
 ### Mở rộng nhóm (3): `slice.fill`, `slice.swap`, `slice.copy_from_slice`
 

@@ -64,6 +64,13 @@ struct Table {
   mut fn drop() { print(f"clear table {self.number}") }
 }
 
+# Conditions read like sentences: 'has_card implies total >= 10' means 'not has_card or total >= 10'
+fn discount(has_card: bool, total: int) -> int
+  require has_card implies total >= 0
+{
+  if has_card { total / 10 } else { 0 }
+}
+
 # ---- one way or another ----
 fn rank(total: int) -> str {
   if total >= 100 {
@@ -152,7 +159,7 @@ fn main() {
   while let x = queue.pop() { print(f"order {x} is done") }
 
   let even = (1..=10).filter(|n| n % 2 == 0)
-  print(even.sum(), count_digits(2026), factorial(5), largest([3, 9, 2]) ?? 0)
+  print(even.sum(), count_digits(2026), factorial(5), largest([3, 9, 2]) ?? 0, discount(true, 50))
   print(Folder { size: 1, children: [Folder { size: 2 }, Folder { size: 3 }] }.total())
 
   var squares = [0; 5]

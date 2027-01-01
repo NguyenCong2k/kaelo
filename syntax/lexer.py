@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass
 
@@ -151,6 +152,9 @@ class _Lexer:
             else:
                 symbol = (found := SYMBOL.match(src, start)) and found[0]
                 if symbol is None:
+                    if unicodedata.combining(ch):
+                        self.fail("a combining accent is written separately from its letter", code=ErrorCode.E101_UNEXPECTED_TOKEN,
+                                  fix="write the letter and accent as one character (for example 'é'), or use plain ASCII letters")
                     self.fail(f"unexpected character {ch!r}", code=ErrorCode.E101_UNEXPECTED_TOKEN, fix=CHAR_HINTS.get(ch))
                 depth += (symbol == "{") - (symbol == "}")
                 if depth < 0 and self.brace is not None:

@@ -28,6 +28,7 @@ class ParserBase:
         self.asked = {}       # name of an imported C header -> what the program uses of it: {name: Span}
         self.local = set()    # variables of the function being read
         self.self_type = None
+        self.statement_starts: list[int] = []  # source offsets where statements begin (for formatter splitting)
 
     # ---- tokens ----
     def peek(self, k: int = 0) -> Token:
@@ -54,6 +55,16 @@ class ParserBase:
             self.i += 1
             return True
         return False
+
+    def value_name(self, what: str = "a variable") -> str:
+        """A variable/parameter/loop name; UpperCamel names belong to types."""
+        tok = self.peek()
+        name = self.name(what)
+        if name[:1].isupper() and not name.isupper():
+            lower = name[0].lower() + name[1:]
+            fix = f"write '{lower}'" if lower not in KEYWORDS else "choose a name that begins with a small letter, not a word of the language"
+            self.fail(f"the name '{name}' begins like a type; a value's name begins with a small letter", tok, fix=fix)
+        return name
 
     def char_value(self, tok: Token) -> int:
         value = ord(tok.text)
@@ -174,6 +185,6 @@ class ParserBase:
 
 
 KEYWORDS = frozenset("""
-    and as break const continue defer else enum extern fail false fn for if import in interface let match mut not or
+    and as break const continue defer else enum extern fail false fn for if import in implies interface let match mut not or
     parallel pub return self struct true var while None
 """.split())

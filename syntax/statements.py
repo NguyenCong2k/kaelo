@@ -33,9 +33,17 @@ class StatementParser:
             self.local = outer_local
         return tuple(out)
 
-    def statement(self):
+    def statement(self, record: bool = True):
         start = self.peek()
+        if record:
+            self.statement_starts.append(start.pos)
         rule = STATEMENTS.get(start.text) if start.kind == "IDENT" else None
+        if start.text == "lock" and start.text in self.local \
+                and not (self.peek(1).kind == "IDENT" and self.next_is(2, "=")):
+            rule = None
+        if start.text == "unsafe" and not self.next_is(1, "{"):
+            if start.text in self.local:
+                rule = None
         if rule:
             return rule(self, start)
         if self.at("{") and not self.at_map():
@@ -69,15 +77,18 @@ class StatementParser:
         self.i += 1
         mutable = start.text == "var"
         if self.accept("("):
-            names = tuple(self.commas(")", lambda: self.name("a variable")))
+            names = tuple(self.commas(")", lambda: self.value_name("a variable")))
             self.expect("=")
             stmt = self.node(TupleLetStmt, start, names=names, mutable=mutable, value=self.value())
             self.local |= set(names)
             return self.or_leave(start, stmt) if self.at("else") else stmt
-        name = self.name("a variable")
+        name = self.value_name("a variable")
         typ = self.type() if self.accept(":") else None
         if not self.at("="):
             self.fail(f"variable '{name}' needs a value", fix=f"write '{start.text} {name} = ...'")
+        if not self.goes_on():
+            self.fail("'=' belongs on the same line as the variable", self.peek(),
+                      fix=f"write '{start.text} {name} =' and put the value on the next line")
         self.expect("=")
         stmt = self.node(LetStmt, start, name=name, mutable=mutable, type_ann=typ, value=self.value())
         if self.at("else"):
@@ -177,7 +188,7 @@ class StatementParser:
             nonlocal changes
             changes = self.accept("mut") or changes
             if not self.accept("("):
-                name = self.name("the variable of the loop")
+                name = self.value_name("the variable of the loop")
                 declared.append(name)
                 return name
             names = tuple(self.commas(")", variable))
@@ -192,7 +203,7 @@ class StatementParser:
         def variable():
             nonlocal changes
             changes = self.accept("mut") or changes
-            return self.name("a variable")
+            return self.value_name("a variable")
         try:
             var = one()
             if self.accept(","):
@@ -229,7 +240,7 @@ class StatementParser:
 
     def defer(self, start):
         self.i += 1
-        return self.node(DeferStmt, start, body=self.block() if self.at("{") else (self.statement(),))
+        return self.node(DeferStmt, start, body=self.block() if self.at("{") else (self.statement(False),))
 
     # ---- threads ----
     def parallel(self, start):
@@ -237,7 +248,7 @@ class StatementParser:
         outer = set(self.local)
         try:
             if self.accept("for"):
-                var = self.name("the variable of the loop")
+                var = self.value_name("the variable of the loop")
                 self.expect("in")
                 items = self.with_head(True, lambda: self.open_end(start, self.value()))
                 self.local.add(var)
@@ -258,9 +269,12 @@ class StatementParser:
         self.i += 1
         if self.at("("):
             self.fail("a lock needs no parentheses", fix="write 'lock value = shared { ... }'")
+        if not (self.peek().kind == "IDENT" and self.next_is(1, "=")):
+            self.fail("'lock' begins a lock statement: 'lock name = shared { ... }'", start,
+                      fix="write 'lock value = shared { ... }', or use another variable name")
         outer = set(self.local)
         try:
-            name = self.name("a name for what the lock protects")
+            name = self.value_name("a name for what the lock protects")
             self.expect("=")
             mutex = self.head()
             self.local.add(name)
@@ -270,6 +284,8 @@ class StatementParser:
 
     def unsafe(self, start):
         self.i += 1
+        if not self.at("{"):
+            self.fail("'unsafe' begins a block: 'unsafe { ... }'", start, fix="write 'unsafe { ... }', or use another variable name")
         return self.node(UnsafeStmt, start, body=self.block())
 
     def match_statement(self, start):

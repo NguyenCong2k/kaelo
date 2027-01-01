@@ -1246,7 +1246,7 @@ Console.WriteLine($"{lamp.on} {lamp.watt} {last} {string.Join('-', all)}");"""),
             return str(found.exception)
         for _ in range(200):
             self.assertIn("division by zero", why(m.half, 0))
-            self.assertIn("'require n >= 0' does not hold at t.klo:", why(m.half, -1))
+            self.assertIn("'require n >= 0' does not hold in 'half' at t.klo:", why(m.half, -1))
             self.assertIn("bảy: 7 at t.klo:", why(m.half, 7))
             self.assertIn("index out of bounds", why(m.far, 20))
             self.assertIn("by > 0", why(m.moved, m.Pair(1, 2), 0))
@@ -1348,7 +1348,7 @@ print(importlib.reload(quick).next(1), libraries())
         said = ran.stdout.splitlines()
         self.assertFalse(ran.stderr, ran.stderr)
         self.assertEqual((said[0], said[5:]), ("2 7 True", ["2", "2", "101 3"]), ran.stdout)
-        for line, words in zip(said[1:5], ("'require n > 0' does not hold at", "ImportError wrong.klo cannot be built error[E", "does not belong to this project", "ModuleNotFoundError")):
+        for line, words in zip(said[1:5], ("'require n > 0' does not hold in 'next' at", "ImportError wrong.klo cannot be built error[E", "does not belong to this project", "ModuleNotFoundError")):
             self.assertIn(words, line)
 
     def test_the_package(self):

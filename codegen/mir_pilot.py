@@ -23,7 +23,7 @@ from core.tree import (
     MatchArm, MatchPattern, MethodCall, PatternBind, RangeExpr, ReturnStmt, StructLit, TupleIndex,
     TupleLetStmt, TupleLit, Unary, Var, WhileStmt, walk,
 )
-from core.types import args_of, is_fn_ptr_type, is_owned_type, slice_elem, split_tuple_types
+from core.types import args_of, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types
 from sema.common import int_bits, is_unsigned
 from sema.facts.natural import NUMBERS as SORT_NUMBERS
 from sema.names.prelude import of_library
@@ -894,8 +894,7 @@ def _debug_type(p: _MirPilot, typ: str, seen: tuple[str, ...] = ()) -> int:
         tid = dbg.add_basic_type(typ, int_bits(typ), 7 if is_unsigned(typ) else 5)
     elif typ == "bool":
         tid = dbg.add_basic_type("bool", 8, 2)
-    elif is_fn_ptr_type(typ) or typ in ("RawPtr", "Ptr") or typ.startswith("CPtr") \
-            or typ.startswith("CMutPtr"):
+    elif is_fn_ptr_type(typ) or is_ptr(typ):
         tid = dbg.add_pointer_type(typ)
     elif _is_slice(typ):
         ptr_id = dbg.add_pointer_type("ptr")

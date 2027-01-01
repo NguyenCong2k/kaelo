@@ -24,7 +24,7 @@ cat: 2
 dog: 1
 ```
 
-No `;`, and no parentheses around a condition. A comment begins with `#`.
+No `;`, and no parentheses around a condition. A comment begins with `#`. Conditions use `and`, `or`, `not` and `implies`: `a implies b` means `not a or b`.
 
 ## Variables and types
 
@@ -57,6 +57,8 @@ Ann 5 12.96 300
 | `fn(A) -> B` | a function |
 
 A plain number such as `var n = 0` is always an `int`, and one with a point such as `0.0` is a `float`; no later line changes that. If you need another type, say so where the variable begins: `var h: u64 = 5`, `var v: [float] = [0; 10]`.
+
+A value's name begins with a small letter, as in `price`; `ALL_CAPS` is for constant-like names. A name such as `Price` is refused where it is declared, because `Price[0]` would read as a type. Names are kept exactly as written: `chiều_rộng` written with its accents as whole characters works, while a separate combining accent is refused. `implies` is a word of the language; `lock` and `unsafe` are still ordinary variable names when used as values, and the compiler tells a block by its form (`lock m = shared { ... }`, `unsafe { ... }`).
 
 `x as float` turns a number into another type. If a result is too large for its type, the program stops and names the line. It never goes on with a wrong number.
 
@@ -775,7 +777,7 @@ a.klo: one part is not written yet
 
 A program with a `???` still runs, and stops when it gets there. `kaelo build` does not make a finished program out of it.
 
-- `kaelo fmt folder` lays out all files in the one way there is; there is nothing to choose. Where you begin a new line, it stays.
+- `kaelo fmt folder` lays out all files in the one way there is; there is nothing to choose. Statements written next to each other on one line become separate lines, and a line you break inside an expression stays one step deeper. A comment takes the place of the code it explains.
 - `kaelo diff old.klo new.klo` says which function of the new version does something else, and for which input: `cut(1, 1): the old one gives 1; the new one gives 0`. Run it after you have made something shorter or faster.
 - `kaelo replace-fn file.klo Item.total < new.txt` replaces exactly one function. If the new one is wrong (including breaking a contract of an imported function), the file stays as it was. With `--strict`, it also refuses to lose any previously proven obligation or to introduce new `???` holes; without `--strict`, a `???` draft may still be written.
 

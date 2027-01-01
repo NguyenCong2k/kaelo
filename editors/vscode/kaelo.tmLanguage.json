@@ -15,7 +15,7 @@
         { "name": "variable.language.self.kaelo", "match": "\\bself\\b" },
         { "name": "keyword.other.contract.kaelo", "match": "\\b(?:require|ensure|old|result|forall|exists|uses)\\b" },
         { "name": "keyword.control.kaelo", "match": "\\b(?:as|break|continue|defer|else|fail|for|if|in|match|return|while|parallel|spawn|threads|lock|unsafe)\\b" },
-        { "name": "keyword.operator.word.kaelo", "match": "\\b(?:and|or|not)\\b" },
+        { "name": "keyword.operator.word.kaelo", "match": "\\b(?:and|or|not|implies)\\b" },
         { "name": "storage.modifier.kaelo", "match": "\\b(?:const|extern|import|let|mut|pub|var|fn|struct|enum|interface)\\b" },
         { "name": "storage.modifier.attribute.kaelo", "match": "@\\w+" },
         { "name": "support.type.kaelo", "match": "\\b(?:int|float|bool|str|usize|[iu](?:8|16|32|64|128)|f32|f64|Map|Set|Slice|Self)\\b" },

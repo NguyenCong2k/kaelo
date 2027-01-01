@@ -190,6 +190,62 @@ class AuditSyntax(unittest.TestCase):
         self.assertEqual(once, formatted(once, "x.klo"))
         self.assertEqual(src, once)
 
+    def test_formatter_comments_continuations_and_splits(self):
+        from tools.fmt import formatted, same
+        src = ("fn f() -> int {\n  let x=1\n  if x > 0 and\n  # keep this comment\n  x < 3 {\n"
+               "  x\n  } else {\n  0\n  }\n}\n")
+        out = formatted(src, "x.klo")
+        self.assertEqual(out, formatted(out, "x.klo"))
+        self.assertTrue(same(src, out, "x.klo"))
+        lines = out.splitlines()
+        self.assertIn("    # keep this comment", lines)
+        self.assertIn("  } else {", lines)
+        req = formatted("fn f(x: int) -> int\n  require x > 0\n  require x < 10 and\n  x != 5\n{\n  x\n}\n", "x.klo")
+        self.assertIn("    x != 5", req.splitlines())
+        split = formatted("fn f() -> int {\n  let a=1 let b=2 a+b\n}\n", "x.klo")
+        self.assertEqual(split, "fn f() -> int {\n  let a = 1\n  let b = 2\n  a + b\n}\n")
+        self.assertEqual(split, formatted(split, "x.klo"))
+        inline = "fn f() -> int {\n  if 1 > 0 { return 1 } else { return 2 }\n}\n"
+        self.assertEqual(inline, formatted(inline, "x.klo"))
+        src = "fn f(x: int) -> int {\n  let x\n  = 2\n  x\n}\n"
+        errors, _, _ = _run(src)
+        self.assertTrue(errors)
+        self.assertIn("same line", errors[0].message)
+
+    def test_contextual_names_binding_names_and_combining_marks(self):
+        ok = {
+            "lock_var": "fn f() -> int {\n  let lock = 4\n  lock\n}",
+            "unsafe_var": "fn f() -> int {\n  let unsafe = 4\n  unsafe\n}",
+            "lock_call": "fn f() -> int {\n  let lock = |x: int| x + 1\n  lock(2)\n}",
+            "unsafe_call": "fn f() -> int {\n  let unsafe = |x: int| x + 1\n  unsafe(2)\n}",
+            "lock_stmt": "fn f() -> int {\n  let m = Mutex.new(1)\n  lock s = m { return s }\n}",
+            "all_caps": "fn f(DIRS: [int; 2]) -> int {\n  DIRS[0]\n}",
+            "vietnamese_nfc": "fn f() -> int {\n  let chiều_rộng = 1200\n  chiều_rộng - 36\n}",
+        }
+        for name, src in ok.items():
+            if name == "all_caps":
+                _typed, errors = check(src)
+            else:
+                errors, ast, value = _run(src)
+                self.assertEqual([], [d.message for d in errors], name)
+                expected = 1164 if name == "vietnamese_nfc" else 3 if name.endswith("_call") else None
+                if expected is not None:
+                    self.assertEqual(("ok", expected), ast, name)
+                    self.assertEqual(expected, value, name)
+            self.assertEqual([], [d.message for d in errors], name)
+        for src, code, words in (
+            ("fn f() -> int {\n  let implies = 4\n  implies\n}", "E101", "word of the language"),
+            ("fn f() -> int {\n  let Price = [2, 3]\n  Price[0]\n}", "E101", "write 'price'"),
+            ("fn f() -> int {\n  let Self = 2\n  Self\n}", "E101", "word of the language"),
+            ("fn f() -> int {\n  let e\u0301 = 10\n  e\u0301\n}", "E101", "combining accent"),
+            ("fn f() -> int {\n  lock(2)\n}", "E101", "a lock needs no parentheses"),
+            ("fn f() -> int {\n  unsafe 2\n}", "E101", "begins a block"),
+        ):
+            errors, _, _ = _run(src)
+            self.assertTrue(errors, src)
+            self.assertTrue(str(errors[0].code).startswith(code), str(errors[0].code))
+            self.assertIn(words, (errors[0].message or "") + " " + (errors[0].suggested_fix or ""), src)
+
     def test_lsp_completion_uses_inner_scope(self):
         from tools.lsp import Server, Text, FIELD
         from tools.front import Front
