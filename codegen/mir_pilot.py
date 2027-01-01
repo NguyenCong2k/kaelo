@@ -411,6 +411,33 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                             or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
                         return "__iter_item element type"
                     continue
+                if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
+                    if not instr.has_receiver or instr.result_typ is not None or instr.dest is not None:
+                        return f"{instr.kind} result outside pilot"
+                    if len(instr.args) < 1:
+                        return f"{instr.kind} receiver"
+                    recv = locals_.get(instr.args[0])
+                    if recv is None or not _is_slice(recv.typ):
+                        return f"{instr.kind} receiver type"
+                    elem = slice_elem(recv.typ)
+                    if not _is_int(elem):
+                        return f"{instr.kind} element type"
+                    if instr.kind == "slice_fill":
+                        val = locals_.get(instr.args[1]) if len(instr.args) == 2 else None
+                        if val is None or val.typ != elem:
+                            return "slice_fill value type"
+                    elif instr.kind == "slice_swap":
+                        if len(instr.args) != 3:
+                            return "slice_swap arity"
+                        for lid in instr.args[1:]:
+                            iloc = locals_.get(lid)
+                            if iloc is None or not _is_int(iloc.typ):
+                                return "slice_swap index type"
+                    else:
+                        other = locals_.get(instr.args[1]) if len(instr.args) == 2 else None
+                        if other is None or other.typ != recv.typ:
+                            return "slice_copy_from_slice operand type"
+                    continue
                 if instr.kind == "array_of":
                     if typed is None:
                         return "array_of requires a typed program"
@@ -770,7 +797,7 @@ def _emit_function(p: _MirPilot) -> list[str]:
         f"; function {em.canonical} (MIR pilot)",
         f"define internal {ret_attr}{ret_ll} {sym}({', '.join(params_ll)}) #0{dbg_hdr} {{",
     ]
-    allocas = []
+    allocas = ["%mloop = alloca i64, align 8"]
     for loc in fn.locals:
         if _is_slice(loc.typ):
             allocas.append(f"{p.slot[loc.id]}_p = alloca ptr, align 8")
@@ -812,7 +839,8 @@ def _emit_function(p: _MirPilot) -> list[str]:
         for instr in block.instructions:
             site = getattr(instr, "site", None)
             if site is None and hasattr(instr, "meta"):
-                site = dict(instr.meta).get("check_site")
+                meta = dict(instr.meta)
+                site = meta.get("check_site", meta.get("site"))
             if site is not None:
                 p._cur_node = p.node_for(site)
             _emit_instr(p, instr)
@@ -1082,6 +1110,53 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         p._store(instr.dest, res)
         return
     if isinstance(instr, Builtin):
+        if instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
+            recv = instr.args[0]
+            recv_typ = p.locals[recv].typ
+            elem = slice_elem(recv_typ)
+            ptr, length = p._slice_of(recv)
+            site = dict(instr.meta).get("site")
+            node = p.node_for(site) if site is not None else p.em.fn
+            if instr.kind == "slice_fill":
+                val = p._load(instr.args[1])
+                p.line("store i64 0, ptr %mloop, align 8")
+                l_cond, l_body, l_done = p.label("fillc"), p.label("fillb"), p.label("filld")
+                p.line(f"br label %{l_cond}")
+                p.out.append(f"{l_cond}:")
+                idx = p.let("load i64, ptr %mloop, align 8", "fidx")
+                cmp = p.let(f"icmp ult i64 {idx}, {length}", "fcmp")
+                p.line(f"br i1 {cmp}, label %{l_body}, label %{l_done}")
+                p.out.append(f"{l_body}:")
+                eptr = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {idx}", "fep")
+                p.line(f"store {em.ll_type(elem)} {val}, ptr {eptr}, align {em.align_of(elem)}")
+                nxt = p.let(f"add i64 {idx}, 1", "fnxt")
+                p.line(f"store i64 {nxt}, ptr %mloop, align 8")
+                p.line(f"br label %{l_cond}")
+                p.out.append(f"{l_done}:")
+                return
+            if instr.kind == "slice_swap":
+                i_idx = p._to_i64(p._load(instr.args[1]), p.locals[instr.args[1]].typ)
+                j_idx = p._to_i64(p._load(instr.args[2]), p.locals[instr.args[2]].typ)
+                o1 = p.let(f"icmp uge i64 {i_idx}, {length}", "sw1")
+                o2 = p.let(f"icmp uge i64 {j_idx}, {length}", "sw2")
+                bad = p.let(f"or i1 {o1}, {o2}", "swbad")
+                p.guard(bad, "index out of bounds", node)
+                p1 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {i_idx}", "swp1")
+                p2 = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {ptr}, i64 {j_idx}", "swp2")
+                v1 = p.let(f"load {em.ll_type(elem)}, ptr {p1}, align {em.align_of(elem)}", "swv1")
+                v2 = p.let(f"load {em.ll_type(elem)}, ptr {p2}, align {em.align_of(elem)}", "swv2")
+                p.line(f"store {em.ll_type(elem)} {v2}, ptr {p1}, align {em.align_of(elem)}")
+                p.line(f"store {em.ll_type(elem)} {v1}, ptr {p2}, align {em.align_of(elem)}")
+                return
+            other = instr.args[1]
+            sptr, slen = p._slice_of(other)
+            eq = p.let(f"icmp eq i64 {length}, {slen}", "cpeq")
+            bad = p.let(f"xor i1 {eq}, true", "cpbad")
+            p.guard(bad, "slice bounds mismatch", node)
+            esz, _align = em.elem_size_align(elem)
+            nbytes = p.let(f"mul i64 {length}, {esz}", "cpbytes")
+            p.line(f"call void @llvm.memmove.p0.p0.i64(ptr {ptr}, ptr {sptr}, i64 {nbytes}, i1 false)")
+            return
         if instr.kind in ("slice_first", "slice_last"):
             recv = instr.args[0]
             recv_typ = p.locals[recv].typ

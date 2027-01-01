@@ -2214,7 +2214,10 @@ class _Builder:
                         "lib_unwrap_or"):
                 return self._lower_method_builtin(e, typ, bi)
             if kind in BUILTIN_KINDS:
-                return self._emit_generic_builtin(kind, e.obj, e.args, typ, bi=bi, has_receiver=True)
+                extra = ({"site": e.node_id}
+                         if kind in ("slice_fill", "slice_swap", "slice_copy_from_slice") else None)
+                return self._emit_generic_builtin(kind, e.obj, e.args, typ, bi=bi,
+                                                  has_receiver=True, meta_extra=extra)
             raise MirUnsupported(f"builtin {kind!r}", self.name, e)
         obj_t = self.tf.expr_types.get(e.obj.node_id)
         if obj_t in NUMERIC_TYPES:

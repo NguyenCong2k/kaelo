@@ -462,6 +462,58 @@ class MirPilot(unittest.TestCase):
         self.assertNotEqual("mir", sres.pilot["h"])
         self.assertIn("inout", sres.pilot["h"])
 
+    def test_pilot_slice_bulk_methods_match_ast(self):
+        source = "\n".join([
+            "fn f(x: int) -> int { var a: [int; 4] = [1, 2, 3, 4]",
+            "  var v = a.as_mut_slice()",
+            "  v.fill(x)",
+            "  v.swap(0, 2)",
+            "  var b: [int; 4] = [7, 8, 9, 10]",
+            "  let w = b.as_slice()",
+            "  v.copy_from_slice(w)",
+            "  a[0] * 1000 + a[1] * 100 + a[2] * 10 + a[3] }",
+            "fn g() -> int { var a: [int; 3] = [1, 2, 3]",
+            "  var v = a.as_mut_slice()",
+            "  v.fill(6)",
+            "  v.swap(0, 1)",
+            "  a[0] * 100 + a[1] * 10 + a[2] }",
+            "fn main() -> int { f(5) + g() * 10000 }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["f"])
+        self.assertEqual("mir", result.pilot["g"])
+        self.assertIn("llvm.memmove", text)
+        self.assertIn("%mloop", text)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"bulk_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+        # Out-of-range swap traps with the same message/location as AST codegen.
+        trap = "\n".join([
+            "fn f() -> int { var a: [int; 3] = [1, 2, 3]",
+            "  var v = a.as_mut_slice()",
+            "  v.swap(0, 9)",
+            "  a[0] }",
+            "fn main() -> int { f() }",
+            "",
+        ])
+        for debug in (False, True):
+            outcomes = []
+            for pilot in (False, True):
+                done, exe = _build(trap, f"bulk_trap_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                outcomes.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(outcomes[0], outcomes[1], f"trap debug={debug}")
+            self.assertIn("index out of bounds", outcomes[0][2] + outcomes[0][1])
+
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([
             "fn half(x: int) -> int { x / 2 }",

@@ -392,3 +392,13 @@ Tr?ng th?i: **gi? AST codegen d?ng chung c? l? do; ch?a x?a nh?nh n?o**.
   - T?i call site, MIR `Call.inout` ?nh x? `(param_index, caller_local)`; pilot truy?n ??a ch? c?a `caller_local` (kh?ng ph?i local t?m c?a argument) n?n method `mut fn` nh? `p.bump(2)` (MIR t?o b?n copy t?m cho `self`) ghi ??ng v?o `p`. Gate ki?m tra ki?u, mode v? t?nh nh?t qu?n c?a t?ng c?p `inout`; **slice `inout` call** (c?n writeback c? c?p ptr/len) v?n fallback r? r?ng `call with inout slice arguments`.
 - **Ki?m ch?ng**: test m?i `test_pilot_inout_scalar_struct_array_method_match_ast` ph? `fn bump(mut y: int)`, `fn bump_p(mut p: P)`, method `mut fn bump`, `fn put(mut a: [int; 3])`; IR c? `ptr noalias %arg_`; native debug/release AST?pilot kh?p (`9331`); `test_pilot_internal_scalar_calls_match_ast` c?p nh?t ca `bump(mut a)` ?i MIR v? ca slice inout v?n fallback. `tests.test_mir_pilot` 13 test OK; nh?m `tests.test_mir_pilot tests.test_mir tests.test_decisions tests.test_architecture tests.test_obligations tests.test_mir_parity tests.test_prover_math` ? **Ran 79 tests in 160.410s ... OK** (ch?y b?ng Python 3.13, ghi log b?ng `*>`).
 - **Gi?i h?n c?n l?i**: `inout` slice call (writeback c?p), `inout` function pointer, Vec/closure capture/parallel v?n fallback AST c? l? do.
+
+### Mở rộng nhóm (3): `slice.fill`, `slice.swap`, `slice.copy_from_slice`
+
+- **Pilot**: `codegen/mir_pilot.py` phát các builtin số lượng lớn trên `Slice[int]`:
+  - `slice_fill`: vòng lặp LLVM dùng scratch alloca `%mloop` và nhãn riêng, ghi giá trị vào từng phần tử;
+  - `slice_swap`: kiểm `i < len && j < len` bằng bounds guard (`index out of bounds`, vị trí node method nhờ meta `site`), đổi hai phần tử qua thanh ghi tạm;
+  - `slice_copy_from_slice`: kiểm hai độ dài bằng nhau (`slice bounds mismatch`, cùng vị trí AST), rồi `llvm.memmove`.
+- **MIR lowering**: `_lower_method_call` truyền `meta_extra={"site": e.node_id}` cho ba method này để trap/debug location trong pilot khớp AST; `_emit_function` nhận `meta["site"]` như `site` của instruction.
+- **Kiểm chứng**: test mới `test_pilot_slice_bulk_methods_match_ast` (fill/swap/copy_from_slice + trap out-of-range debug/release AST↔pilot khớp returncode/stdout/stderr, IR có `llvm.memmove`/`%mloop`); nhóm `tests.test_mir_pilot tests.test_mir_parity tests.test_architecture` → **Ran 33 tests in 112.931s ... OK**. `tests.test_mir_pilot` 14 test OK.
+- **Giới hạn còn lại**: slice method khác (`sort`, `split_at`, `copy_from_slice` từ slice có độ dài khác vẫn trap đúng), bounded `slice_view`, Vec/closure capture/parallel giữ fallback AST.
