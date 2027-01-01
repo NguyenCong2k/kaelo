@@ -200,6 +200,27 @@ class MirPilot(unittest.TestCase):
         # clear.plan is never paid for loops whose Index nodes are sema-proven or absent.
         self.assertEqual({"hoisted", "while_index"}, set(calls))
 
+    def test_lowering_session_defers_and_discards_rejected_functions(self):
+        from mir.lower import LoweringSession
+        source = "\n".join([
+            "fn ok(a: int) -> int { a + 1 }",
+            "fn bad(n: int) -> int { let v = [n, 2]",
+            "  v[0] }",
+            "",
+        ])
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+        fn = session.lower_unverified("bad")
+        self.assertEqual("bad", fn.name)
+        self.assertNotIn("bad", session._verified)
+        session.discard_pending()
+        self.assertNotIn("bad", session.lowerer.result)
+        ok = session.lower("ok")
+        self.assertEqual("ok", ok.name)
+        self.assertIn("ok", session._verified)
+        self.assertIs(ok, session.lower("ok"))
+
     def test_pilot_fallback_groups_report_explicit_reasons(self):
         source = "\n".join([
             "fn plain(a: int) -> int { a + 1 }",

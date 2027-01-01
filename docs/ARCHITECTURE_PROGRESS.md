@@ -524,3 +524,21 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
   - corpus pilot pass (98 file, 1326 hàm): total **~3902 ms → ~3729 ms** (old `[3930.9, 3873.4]`, new `[3654.7, 3802.6]`, 2 cặp xen kẽ) ~**4.4%**; phần lớn thời gian corpus là AST fallback + ghép chuỗi IR lớn nên hiệu quả nhỏ hơn micro.
 - **Test hồi quy**: `test_pilot_clear_plan_runs_only_for_unproven_index_loops` (spy `codegen.clear.plan`: `proven`/`foreach`/`plain_loop` đi MIR và không gọi plan; `hoisted`/`while_index` vẫn fallback đúng lý do `loop bounds hoist plan outside pilot`, plan chỉ được gọi cho hai hàm này).
 - **Kiểm chứng**: `tests.test_mir_pilot tests.test_decisions` → **Ran 38 tests in 69.243s ... OK**; `tests.test_mir_pilot.MirPilot.test_pilot_clear_plan_runs_only_for_unproven_index_loops` cùng các test fallback/routes liên quan qua.
+
+### Giai đoạn 11 — tối ưu 2: `parallel_info` O(1), bỏ slot map khi không có require, hoãn verify sau gate
+
+- **Vấn đề đo được** (profile pilot-mode trên corpus, cProfile 5.03s):
+  - `_precheck` walk toàn bộ AST lần hai chỉ để tìm `ParallelForStmt`/`ParallelScopeStmt`; sema đã ghi `tf.parallel_info` cho mọi node parallel (kiểm 15/15 hàm parallel trong corpus; `sema/types/parallel.py` đặt ở `_check_parallel_for`/`_check_parallel_scope`).
+  - `_note_require_decisions` gọi `_decision_slot_map()` (`structural_slots` duyệt AST) cho mọi hàm kể cả không có `require` (`structural_slots` ~0.23s trong profile 5.03s).
+  - `try_emit` gọi `session.lower` (lower + verify) trước rồi mới `_mir_gate`: 217 hàm qua `_precheck` nhưng chỉ 55 hàm được nhận; 161 hàm bị gate từ chối sau khi đã lower + verify (`verify_function` 423 lần / ~0.394s profile).
+- **Thay đổi**:
+  - `codegen/mir_pilot.py::_precheck`: `if tf.parallel_info: return "parallel code outside pilot"` thay walk parallel (vẫn giữ thứ tự ưu tiên cũ: generic/main/attributes/library/tham số/return rồi mới tới parallel; bỏ import `ParallelForStmt`/`ParallelScopeStmt`).
+  - `codegen/base.py::_note_require_decisions`: return ngay khi `not self.fn.requires` (vòng `zip` rỗng nên không đổi record nào; `_note_ensure_decisions` vốn đã có early return).
+  - `mir/lower.py::LoweringSession`: thêm `lower_unverified`, `verify_pending`, `discard_pending`; `lower()` giữ hành vi cũ = `lower_unverified` + `verify_pending`. `codegen/mir_pilot.py::try_emit` dùng `lower_unverified` → `_mir_gate` → nếu gate từ chối (hoặc lỗi) thì `discard_pending()` gỡ các hàm chưa verify khỏi session; nếu gate nhận mới `verify_pending()` trước khi phát IR. Hàm được nhận vẫn được verifier kiểm đầy đủ trước khi phát; không nới verifier/evidence.
+  - Test mới `test_lowering_session_defers_and_discards_rejected_functions` (lower `bad` chưa verified → discard gỡ khỏi session → `lower("ok")` verify và dùng lại cache).
+- **A/B cùng máy, 3 cặp tiến trình cũ/mới xen kẽ** (worktree `9c7aaac` ↔ working tree, cùng script bench micro + corpus):
+  - corpus pilot (98 file, 1326 hàm): median **1678.52 → 1492.69 ms** (~**-11.1%**; old `[1764.83, 1678.52, 1651.16]`, new `[1492.69, 1498.80, 1487.57]`).
+  - corpus AST: median **1376.13 → 1336.94 ms** (~**-2.9%**; old `[1368.45, 1376.13, 1391.07]`, new `[1336.94, 1354.10, 1335.61]`) nhờ bỏ slot map require.
+  - micro pilot: median **5.12 → 5.13 ms** (không đổi trong nhiễu; old `[5.12, 5.02, 5.18]`, new `[4.88, 5.13, 5.13]`) — lợi ích nằm ở chi phí per-function corpus/fallback.
+  - Pilot/AST trên corpus còn ~**1.116×** (từ ~1.22–1.24× ở các số trước); micro pilot ~5.1 ms so AST ~7.0 ms.
+- **Kiểm chứng**: `tests.test_mir_pilot tests.test_mir tests.test_mir_parity tests.test_decisions tests.test_obligations tests.test_architecture` → **Ran 85 tests in 71.834s ... OK**.

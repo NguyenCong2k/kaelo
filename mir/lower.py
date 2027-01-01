@@ -2965,6 +2965,7 @@ class LoweringSession:
         self.typed = typed
         self.lowerer = _Lowerer(typed, contract_policy)
         self._verified: set[str] = set()
+        self._pending: set[str] = set()
         struct_names = [s.name for s in self.lowerer.structs]
         enum_names = [e.name for e in self.lowerer.enums]
         if len(set(struct_names)) != len(struct_names):
@@ -2988,7 +2989,8 @@ class LoweringSession:
         return (selected(tf.ast.requires, entry.get("requires")),
                 selected(tf.ast.ensures, entry.get("ensures")))
 
-    def lower(self, name: str, contract_policy=None):
+    def lower_unverified(self, name: str, contract_policy=None):
+        """Lower `name` and its callees without verifying yet; call `verify_pending` or `discard_pending`."""
         entry = contract_policy.get(name) if contract_policy else None
         new_eff = self._effective(name, entry)
         prev_eff = self._effective(name, self.lowerer.contract_policy.get(name))
@@ -2996,6 +2998,7 @@ class LoweringSession:
         if name in self.lowerer.result and prev_eff != new_eff:
             self.lowerer.result.pop(name, None)
             self._verified.discard(name)
+            self._pending.discard(name)
             before.discard(name)
         if entry is not None and (name not in self.lowerer.result or prev_eff != new_eff):
             self.lowerer.contract_policy[name] = entry
@@ -3006,21 +3009,41 @@ class LoweringSession:
             for added in set(self.lowerer.result) - before:
                 self.lowerer.result.pop(added, None)
                 self._verified.discard(added)
+            self._pending.clear()
             self.lowerer.in_progress.clear()
             raise
-        added = [n for n in self.lowerer.result if n not in before or n not in self._verified]
-        if added:
-            functions = dict(self.lowerer.result)
-            try:
-                for n in added:
-                    verify_function(self.lowerer.result[n], functions, self.lowerer.types)
-            except Exception:
-                for n in added:
-                    self.lowerer.result.pop(n, None)
-                    self._verified.discard(n)
-                raise
-            self._verified.update(added)
+        self._pending = {n for n in self.lowerer.result if n not in before or n not in self._verified}
         return self.lowerer.result[name]
+
+    def discard_pending(self) -> None:
+        """Roll back functions lowered but not verified yet (e.g. the pilot gate rejected the caller)."""
+        for n in self._pending:
+            if n not in self._verified:
+                self.lowerer.result.pop(n, None)
+        self._pending.clear()
+
+    def verify_pending(self) -> None:
+        added = [n for n in self.lowerer.result if n in self._pending and n not in self._verified]
+        if not added:
+            self._pending.clear()
+            return
+        functions = dict(self.lowerer.result)
+        try:
+            for n in added:
+                verify_function(self.lowerer.result[n], functions, self.lowerer.types)
+        except Exception:
+            for n in added:
+                self.lowerer.result.pop(n, None)
+                self._verified.discard(n)
+            self._pending.clear()
+            raise
+        self._verified.update(added)
+        self._pending.clear()
+
+    def lower(self, name: str, contract_policy=None):
+        fn = self.lower_unverified(name, contract_policy)
+        self.verify_pending()
+        return fn
 
 
 def lower_program(typed, entries: str | Iterable[str], *, contract_policy=None) -> MirProgram:

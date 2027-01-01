@@ -493,7 +493,7 @@ class BaseMixin:
     def _note_require_decisions(self):
         """Record what this build does with each entry requirement, from the plan it was given."""
         log = getattr(self.result, "decision_log", None)
-        if log is None:
+        if log is None or not self.fn.requires:
             return
         slots = self._decision_slot_map()
         checked = set(self.contract_plan.checked_requires(self.typed, self.tf, self.config))

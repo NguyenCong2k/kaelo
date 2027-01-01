@@ -20,7 +20,7 @@ from core.layout import INT_TYPES, PRIM_SIZES, enum_slot_count, flat_slot_len, i
 from core.tree import (
     AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare, CompoundAssignStmt,
     ContinueStmt, EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt,
-    Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, ParallelForStmt, ParallelScopeStmt, PatternBind,
+    Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, PatternBind,
     RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
 from core.types import args_of, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types, vec_elem
@@ -177,9 +177,8 @@ def _precheck(emitter, tf) -> str | None:
                 return f"parameter {p.name} mode {p.mode!r}"
         else:
             return f"parameter {p.name} type {pt}"
-    for node in walk(tf.ast.body):
-        if isinstance(node, (ParallelForStmt, ParallelScopeStmt)):
-            return "parallel code outside pilot"
+    if tf.parallel_info:
+        return "parallel code outside pilot"
     for node in walk(tf.ast.body):
         if not isinstance(node, _ALLOWED_AST):
             return f"source node {type(node).__name__} outside pilot"
@@ -595,15 +594,23 @@ def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]
     else:
         session = LoweringSession(emitter.typed)
     try:
-        fn = session.lower(emitter.canonical, contract_policy)
+        fn = session.lower_unverified(emitter.canonical, contract_policy)
     except MirUnsupported as wrong:
+        session.discard_pending()
         return None, f"mir unsupported: {wrong.reason}"
     except KeyError:
+        session.discard_pending()
         return None, "mir function missing"
     evidence = {node: dict(pairs) for node, pairs in fn.check_evidence}
-    reason = _mir_gate(fn, evidence, emitter.typed)
+    try:
+        reason = _mir_gate(fn, evidence, emitter.typed)
+    except Exception:
+        session.discard_pending()
+        raise
     if reason is not None:
+        session.discard_pending()
         return None, reason
+    session.verify_pending()
     # Once the gate accepts a function, emission is total: there is no half-emitted fallback.
     lines = _MirPilot(emitter, fn, evidence).emit()
     return lines, "mir"
