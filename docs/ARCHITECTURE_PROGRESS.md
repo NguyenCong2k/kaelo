@@ -167,6 +167,7 @@ Trạng thái: **đã hoàn tất trong phạm vi nhóm hàm thí điểm; phầ
 - `python -B -m unittest tests.test_tools.Notes tests.test_tools.Tests` → `Ran 12 tests in 87.052s ... OK`.
 - `python -B tests/run_tests.py -k mir -j 2` → `32 cases in 32 jobs, 0 jobs failed, 80s` (gồm test_mir_pilot 23s, test_mir_parity 26s).
 - Đo lại mặc định (không cờ) trên cùng benchmark: build 1.302s, chạy 0.178s (AST oracle trước đó 1.238s / 0.193s); kết quả 8192000 khớp.
+- Full gate `python -B tests/run_tests.py -j 4` → `1498 cases in 423 jobs, 0 jobs failed, 744s` (cases, samples, programs và toàn bộ unittest, gồm MIR pilot mặc định, parity, tools, GPU/OpenCL có trên máy).
 
 ### Ghi nhận giới hạn / chưa xóa được
 
