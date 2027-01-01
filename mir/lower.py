@@ -2867,7 +2867,7 @@ class _Builder:
                 if old is None:
                     merged[site] = facts
                     changed = True
-                elif old.get("status") == "unproven" and facts.get("rule") == "const_slice_guard":
+                elif old.get("status") == "unproven" and facts.get("rule") in ("const_slice_guard", "vec_literal_guard"):
                     merged[site] = facts
                     changed = True
             if changed:

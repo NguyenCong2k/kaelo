@@ -755,6 +755,54 @@ class Decisions(unittest.TestCase):
         self.assertIs(False, tampered.mir_call_matches("main", call.call_site))
         self.assertEqual(clean_call.obligation_id, call.obligation_id)
 
+    def test_vec_literal_guard_certificate_is_independent_and_rejects_tampering(self):
+        from mir import MirProgram, lower_program, verify_program
+        from mir import bounds_proof
+        from mir.ir import Builtin
+        from mir.bounds_proof import certified_site
+        source = _source(
+            "fn literal() -> int { let v = [1, 2, 3]\n v[1] }",
+            "fn pushed() -> int { var v = [1, 2]\n v.push(3)\n v[1] }",
+            "fn branched(n: int) -> int { let v = [1, 2, 3]\n if n > 0 { v[1] } else { 0 } }",
+        )
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["literal", "pushed", "branched"])
+        verify_program(program)
+        literal = program.function("literal")
+        site, pairs = literal.check_evidence[0]
+        facts = dict(pairs)
+        self.assertEqual({"status": "proven_sema", "rule": "vec_literal_guard", "rule_version": 1,
+                          "index": 1, "length": 3}, facts)
+        self.assertTrue(certified_site(literal, site, facts))
+        pushed = program.function("pushed")
+        psite, ppairs = pushed.check_evidence[0]
+        self.assertEqual("vec_literal_guard", dict(ppairs).get("rule"))
+        self.assertEqual(3, dict(ppairs).get("length"))
+        self.assertTrue(certified_site(pushed, psite, dict(ppairs)))
+        branched = program.function("branched")
+        bsite, bpairs = branched.check_evidence[0]
+        self.assertEqual("unproven", dict(bpairs).get("status"))
+        self.assertFalse(certified_site(branched, bsite, {"status": "proven_sema", "rule": "vec_literal_guard",
+                                                          "rule_version": 1, "index": 1, "length": 3}))
+        # Tampered facts and a changed CFG (one more push before the index) must be rejected.
+        for changed in (dict(facts, length=4), dict(facts, index=2), dict(facts, rule_version=2),
+                        dict(facts, rule="const_slice_guard")):
+            self.assertFalse(certified_site(literal, site, changed), changed)
+            with self.assertRaises(ValueError):
+                bounds_proof.validate_evidence(literal, {site: changed})
+        block = literal.blocks[0]
+        site_ins = next(ins for ins in block.instructions if isinstance(ins, Builtin)
+                        and ins.kind == "__getitem")
+        site_pos = next(i for i, ins in enumerate(block.instructions) if ins is site_ins)
+        const_value = next(ins.dest for ins in block.instructions
+                           if type(ins).__name__ == "Const" and type(ins.value) is int)
+        extra_push = Builtin(None, "vec_push", (site_ins.args[0], const_value), None, True, (), ())
+        changed_ins = block.instructions[:site_pos] + (extra_push,) + block.instructions[site_pos:]
+        changed_block = dataclasses.replace(block, instructions=changed_ins)
+        changed_fn = dataclasses.replace(literal, blocks=(changed_block,))
+        self.assertFalse(certified_site(changed_fn, site, facts))
+
     def test_builtin_bounds_guards_are_recorded_in_both_backends(self):
         source = _source(
             "fn views(v: Slice[int]) -> int {",

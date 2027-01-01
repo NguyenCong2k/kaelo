@@ -22,7 +22,7 @@ from core.layout import INT_TYPES
 from core.types import slice_elem, vec_elem
 from sema.common import int_bits, int_range, is_unsigned
 from mir.ir import (
-    Alias, Binary, Branch, Builtin, Call, Compare, Const, Copy, Invoke, Jump, Unary,
+    Alias, Binary, Branch, Builtin, Call, Compare, Const, Copy, Invoke, Jump, Move, Return, Trap, Unary, Unreachable,
 )
 
 PROVEN_FACTS = frozenset({
@@ -42,6 +42,7 @@ CONST_ARITH_FACTS = frozenset({
 })
 FNREF_FACTS = frozenset({"status", "rule", "rule_version", "callee"})
 CONST_SLICE_FACTS = frozenset({"status", "rule", "rule_version", "index", "length"})
+VEC_LITERAL_FACTS = CONST_SLICE_FACTS
 _ARITH_GUARDS = frozenset({"overflow", "div", "shift"})
 
 
@@ -78,6 +79,17 @@ def _const_slice_shape(facts: dict[str, object]) -> str | None:
     index, length = facts.get("index"), facts.get("length")
     if type(index) is not int or type(length) is not int or index < 0 or length <= index:
         return "slice-guard certificate has malformed index/length"
+    return None
+
+
+def _vec_literal_shape(facts: dict[str, object]) -> str | None:
+    if set(facts) != VEC_LITERAL_FACTS:
+        missing = sorted(VEC_LITERAL_FACTS - set(facts))
+        extra = sorted(set(facts) - VEC_LITERAL_FACTS)
+        return f"vec-literal certificate is incomplete (missing {missing}, extra {extra})"
+    index, length = facts.get("index"), facts.get("length")
+    if type(index) is not int or type(length) is not int or index < 0 or length <= index:
+        return "vec-literal certificate has malformed index/length"
     return None
 
 
@@ -121,6 +133,11 @@ CERTIFICATE_RULES = {
     "const_slice_guard": {
         "versions": (1,),
         "shape": _const_slice_shape,
+        "kind": "slice_guard",
+    },
+    "vec_literal_guard": {
+        "versions": (1,),
+        "shape": _vec_literal_shape,
         "kind": "slice_guard",
     },
 }
@@ -691,6 +708,116 @@ def _origin_instruction(analysis: _Analysis, lid: int, kinds, depth: int = 0):
     return None
 
 
+_LOCAL_FIELDS = frozenset({"dest", "source", "left", "right", "operand", "func", "local", "obj"})
+_LOCAL_TUPLES = frozenset({"args", "fields", "items", "keep"})
+
+
+def _instr_locals(instr) -> set[int]:
+    out: set[int] = set()
+    for name in instr.__dataclass_fields__:
+        value = getattr(instr, name)
+        if name in _LOCAL_FIELDS and type(value) is int:
+            out.add(value)
+        elif name in _LOCAL_TUPLES and isinstance(value, (tuple, list)):
+            out.update(x for x in value if type(x) is int)
+        elif name == "inout" and isinstance(value, (tuple, list)):
+            out.update(x[1] for x in value if isinstance(x, tuple) and len(x) == 2 and type(x[1]) is int)
+    return out
+
+
+def _vec_literal_length(fn, site_instr, defs_of) -> int | None:
+    """Length of a Vec literal at `site_instr`: vec_new + pushes in one straight-line block."""
+    if len(fn.blocks) != 1:
+        return None
+    block = fn.blocks[0]
+    if block.label != fn.entry or not isinstance(block.terminator, (Return, Trap, Unreachable)):
+        return None
+    if not site_instr.has_receiver or len(site_instr.args) < 2:
+        return None
+    site_pos = next((i for i, ins in enumerate(block.instructions) if ins is site_instr), None)
+    if site_pos is None:
+        return None
+
+    def root_of(lid):
+        seen = set()
+        while lid not in seen:
+            seen.add(lid)
+            defs = defs_of(lid)
+            if len(defs) != 1:
+                return None
+            _label, dpos, ins = defs[0]
+            if isinstance(ins, (Alias, Move)):
+                lid = ins.source
+                continue
+            if isinstance(ins, Builtin) and ins.kind == "vec_new" and ins.dest == lid and ins.result_typ:
+                return lid, dpos, ins
+            return None
+        return None
+
+    found = root_of(site_instr.args[0])
+    if found is None:
+        return None
+    root_lid, root_pos, root_instr = found
+    if root_pos >= site_pos:
+        return None
+    locals_by_id = fn.local_map()
+    recv = locals_by_id.get(site_instr.args[0])
+    if recv is None or recv.typ != root_instr.result_typ or not root_instr.result_typ.startswith("Vec["):
+        return None
+    roots = {root_lid}
+    pushes = 0
+    for prev in block.instructions[:site_pos]:
+        if prev is root_instr:
+            continue
+        if isinstance(prev, Alias):
+            if prev.source in roots:
+                roots.add(prev.dest)
+            elif prev.dest in roots:
+                return None
+            continue
+        if isinstance(prev, Move):
+            if prev.source in roots:
+                roots.discard(prev.source)
+                roots.add(prev.dest)
+            elif prev.dest in roots:
+                return None
+            continue
+        if isinstance(prev, Builtin) and prev.has_receiver and prev.args and prev.args[0] in roots:
+            if prev.dest is not None and prev.dest in roots:
+                return None
+            if prev.kind == "vec_push":
+                if prev.dest is not None or len(prev.args) != 2 or any(a in roots for a in prev.args[1:]):
+                    return None
+                pushes += 1
+                continue
+            if prev.kind in ("lib_len", "__iter_item", "__getitem", "vec_capacity"):
+                if any(a in roots for a in prev.args[1:]):
+                    return None
+                continue
+            return None
+        if _instr_locals(prev) & roots:
+            return None
+    if any(a in roots for a in site_instr.args[1:]):
+        return None
+    return pushes
+
+
+def _check_vec_literal(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
+    ops = site_ops(fn, site)
+    if not ops:
+        return "vec-literal certificate has no check site instruction"
+    for _label, _pos, instr in ops:
+        length = _vec_literal_length(fn, instr, lambda lid: analysis.defs.get(lid, []))
+        if length is None:
+            return "MIR CFG does not prove the vector literal length at this check site"
+        index = analysis.const_int(instr.args[1])
+        if index is None or index != facts.get("index") or length != facts.get("length"):
+            return "vec-literal certificate does not match the constant length/index"
+        if not 0 <= index < length:
+            return "constant vector index is out of range"
+    return None
+
+
 def _check_const_slice(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
     ops = site_ops(fn, site)
     if not ops:
@@ -740,6 +867,8 @@ def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:
         problem = _check_fnref(fn, site, facts, analysis)
     elif rule == "const_slice_guard":
         problem = _check_const_slice(fn, site, facts, analysis)
+    elif rule == "vec_literal_guard":
+        problem = _check_vec_literal(fn, site, facts, analysis)
     else:
         problem = f"no independent checker for rule {rule!r} version {version!r}"
     analysis._certified[key] = problem
@@ -818,6 +947,13 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
     from mir.ir import FnRef
     defs = _scan_defs(fn)
     const_of = lambda lid: _const_from_defs(defs, lid)
+    pos_defs: dict[int, list] = {}
+    if len(fn.blocks) == 1:
+        b = fn.blocks[0]
+        for pos, ins in enumerate(b.instructions):
+            for lid in _writes(ins):
+                pos_defs.setdefault(lid, []).append((b.label, pos, ins))
+    defs_pos = lambda lid: pos_defs.get(lid, [])
     found: dict[int, dict[str, object] | None] = {}
 
     def propose(site: int, facts: dict[str, object]) -> None:
@@ -853,19 +989,26 @@ def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]
                     })
             elif isinstance(instr, Builtin) and instr.kind in ("__getitem", "__setitem"):
                 site = dict(instr.meta).get("check_site")
-                if type(site) is not int or not instr.args:
+                if type(site) is not int or len(instr.args) < 2:
                     continue
                 seq = _origin_from_defs(defs, instr.args[0], (Builtin,))
-                if seq is None or seq.kind not in ("__const_seq", "array_of") or len(instr.args) < 2:
-                    continue
-                length = (len(seq.args) if seq.kind == "__const_seq"
-                          else dict(seq.meta).get("len"))
-                if type(length) is not int:
+                if seq is not None and seq.kind in ("__const_seq", "array_of"):
+                    length = (len(seq.args) if seq.kind == "__const_seq"
+                              else dict(seq.meta).get("len"))
+                    rule = "const_slice_guard"
+                    if type(length) is not int:
+                        continue
+                elif pos_defs:
+                    length = _vec_literal_length(fn, instr, defs_pos)
+                    rule = "vec_literal_guard"
+                    if length is None:
+                        continue
+                else:
                     continue
                 index = const_of(instr.args[1])
                 if index is not None and 0 <= index < length:
                     propose(site, {
-                        "status": "proven_sema", "rule": "const_slice_guard",
+                        "status": "proven_sema", "rule": rule,
                         "rule_version": 1, "index": index, "length": length,
                     })
     out = []

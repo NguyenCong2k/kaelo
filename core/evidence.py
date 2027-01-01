@@ -20,6 +20,7 @@ RULE_VERSIONS = {
     "ensure_plan": 1,
     "bounds_check": 1,
     "loop_range_bounds": 1,
+    "vec_literal_guard": 1,
 }
 
 # Unified categories covered by Evidence records (Phase 6): contracts,
@@ -34,6 +35,7 @@ EVIDENCE_RULE_KINDS = {
     "const_arith_safe": "overflow/shift/div",
     "fnref_nonnull": "null_guard",
     "const_slice_guard": "slice_guard",
+    "vec_literal_guard": "slice_guard",
 }
 
 
