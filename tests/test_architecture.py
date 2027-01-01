@@ -425,5 +425,37 @@ class Architecture(unittest.TestCase):
         self.assertFalse(ours - named, "ARCHITECTURE.md does not say what these are for")
 
 
+class LocalImpact(unittest.TestCase):
+    def test_changed_sources_select_the_tests_that_cover_them(self):
+        import local
+        expected = {
+            "mir/bounds_proof.py": {"test_decisions", "test_mir_pilot", "test_mir"},
+            "sema/forms/arguments.py": {"test_audit_syntax"},
+            "core/decisions.py": {"test_decisions"},
+            "sema/types/contracts.py": {"test_tools.Commands.test_contract_hash_covers_referenced_entities",
+                                        "test_tools.Commands.test_contract_hash_tracks_generic_function_called_indirectly"},
+            "tests/test_audit_syntax.py": {"test_audit_syntax"},
+        }
+        for path, wanted in expected.items():
+            areas, _, _ = local.map_changes([path])
+            self.assertTrue(areas, path)
+            tests = {selector for area in areas for selector in local.AREAS[area].get("tests", ())}
+            self.assertLessEqual(wanted, tests, path)
+
+    def test_a_changed_sample_runs_its_cases_without_an_area(self):
+        import local
+        real_changed, real_run = local.git_changed, local.run_local
+        calls = []
+        local.git_changed = lambda base: ["tests/samples/generic_methods.klo"]
+        local.run_local = lambda areas, **kwargs: calls.append((areas, kwargs)) or 0
+        try:
+            self.assertEqual(0, local.main(["--changed"]))
+        finally:
+            local.git_changed, local.run_local = real_changed, real_run
+        self.assertEqual(1, len(calls))
+        areas, kwargs = calls[0]
+        self.assertEqual(([], ["generic_methods"], []), (areas, kwargs["extra_cases"], kwargs["extra_programs"]))
+
+
 if __name__ == "__main__":
     unittest.main()

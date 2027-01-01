@@ -30,11 +30,12 @@ AREAS = {
     "architecture": {
         "paths": ("ARCHITECTURE.md", "core/config.py", "core/cache_policy.py", "core/codegen_result.py",
                   "core/decisions.py", "core/ops.py", "tests/test_architecture.py", "tests/local.py"),
-        "tests": ("test_architecture",),
+        "tests": ("test_architecture", "test_decisions"),
     },
     "mir": {
         "paths": ("mir/", "tests/test_mir.py", "tests/test_mir_parity.py"),
-        "tests": ("test_mir", "test_mir_parity", "test_architecture.Architecture.test_layers"),
+        "tests": ("test_mir", "test_mir_parity", "test_mir_pilot", "test_decisions",
+                  "test_architecture.Architecture.test_layers"),
     },
     "builtins": {
         "paths": ("core/ops.py", "codegen/builtins.py", "codegen/library.py", "interp/builtins.py",
@@ -44,9 +45,22 @@ AREAS = {
         "cases": ("library",),
     },
     "sema": {
-        "paths": ("syntax/", "sema/", "tests/test_broken_text.py", "tests/test_order.py"),
-        "tests": ("test_architecture", "test_broken_text", "test_order"),
+        "paths": ("syntax/", "sema/", "tests/test_broken_text.py", "tests/test_order.py",
+                  "tests/test_audit_syntax.py"),
+        "tests": ("test_architecture", "test_broken_text", "test_order", "test_audit_syntax"),
         "cases": ("refused",),
+    },
+    "contracts": {
+        "paths": ("sema/types/contracts.py", "tools/contract.py", "tools/proof/contracts.py"),
+        "tests": ("test_tools.Writing.test_replace_fn_contract_guard_covers_methods_generics_and_broken_old_file",
+                  "test_tools.Writing.test_replace_a_function_with_attributes",
+                  "test_tools.Commands.test_contracts",
+                  "test_tools.Commands.test_contract_hash_covers_referenced_entities",
+                  "test_tools.Commands.test_contract_hash_tracks_generic_function_called_indirectly",
+                  "test_tools.Commands.test_a_contract_tries_methods_and_loops",
+                  "test_tools.Commands.test_contract_checks_follow_the_live_call_and_clause",
+                  "test_tools.Commands.test_contract_checks_survive_function_references",
+                  "test_obligations"),
     },
     "proof": {
         "paths": ("tools/proof/", "tools/prove.py", "tools/floats.py", "tools/linear.py",
@@ -297,7 +311,7 @@ def main(argv=None) -> int:
         extra_cases += case_words
         extra_programs += prog_words
         print("changed: " + ", ".join(paths))
-    if not selected and not explicit_paths:
+    if not selected and not explicit_paths and not extra_cases and not extra_programs:
         ap.error("pick an area, a path, or --changed; see --list")
     return run_local(selected, jobs=ns.j, extra_cases=extra_cases, extra_programs=extra_programs,
                      explicit_paths=explicit_paths)
