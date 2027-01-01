@@ -582,6 +582,16 @@ class _MirPilot:
         self.line(f"call void @llvm.memcpy.p0.p0.i64(ptr align {align} {dst}, "
                   f"ptr align {align} {src}, i64 {size}, i1 false)")
 
+    def addr(self, lid: int) -> str:
+        """The address of a local's storage (memory values indirect through a pointer slot)."""
+        loc = self.locals[lid]
+        if self._mem(loc.typ):
+            return self.let(f"load ptr, ptr {self.slot[lid]}, align 8", "maddr")
+        return self.slot[lid]
+
+    def _bind_storage(self, lid: int, ptr: str):
+        self.line(f"store ptr {ptr}, ptr {self.slot[lid]}, align 8")
+
     def _load(self, lid: int) -> str:
         loc = self.locals[lid]
         if not self._value_type(loc.typ) or _is_slice(loc.typ) or self._mem(loc.typ):
@@ -600,7 +610,7 @@ class _MirPilot:
         """The LLVM value of a local as the AST ABI passes it."""
         loc = self.locals[lid]
         if self._mem(loc.typ):
-            return self.slot[lid]
+            return self.addr(lid)
         if _is_slice(loc.typ):
             p, n = self._slice_of(lid)
             ty = self.em.ll_type(loc.typ)
@@ -623,7 +633,7 @@ class _MirPilot:
     def _store_at(self, lid: int, ptr: str, typ: str):
         """Copy the value held by local `lid` (of type `typ`) into memory at `ptr`."""
         if self._mem(typ):
-            self._memcpy(ptr, self.slot[lid], typ)
+            self._memcpy(ptr, self.addr(lid), typ)
         elif _is_slice(typ):
             value = self._value_of(lid)
             self.line(f"store {self.em.ll_type(typ)} {value}, ptr {ptr}, "
@@ -636,7 +646,7 @@ class _MirPilot:
     def _receive_ptr(self, lid: int, ptr: str, typ: str):
         """Copy the value lying at `ptr` into local `lid` of type `typ`."""
         if self._mem(typ):
-            self._memcpy(self.slot[lid], ptr, typ)
+            self._memcpy(self.addr(lid), ptr, typ)
         elif _is_slice(typ):
             ty = self.em.ll_type(typ)
             value = self.let(f"load {ty}, ptr {ptr}, align {self.em.align_of(typ)}", "ldsl")
@@ -652,11 +662,19 @@ class _MirPilot:
             p, n = self._slice_of(source)
             self._store_slice(dest, p, n)
         elif self._mem(typ):
-            self._memcpy(self.slot[dest], self.slot[source], typ)
+            self._memcpy(self.addr(dest), self.addr(source), typ)
         elif self._value_type(typ):
             self._store(dest, self._load(source))
         else:
             raise _PilotUnsupported(f"copy of {typ}")
+
+    def _alias(self, dest: int, source: int):
+        """Share storage for memory values (MIR Alias), like the interpreter object alias."""
+        typ = self.locals[dest].typ
+        if self._mem(typ):
+            self._bind_storage(dest, self.addr(source))
+        else:
+            self._copy(dest, source)
 
     def _literal(self, typ: str, value) -> str:
         if typ == "bool":
@@ -731,6 +749,10 @@ def _emit_function(p: _MirPilot) -> list[str]:
         if _is_slice(loc.typ):
             allocas.append(f"{p.slot[loc.id]}_p = alloca ptr, align 8")
             allocas.append(f"{p.slot[loc.id]}_l = alloca i64, align 8")
+        elif p._mem(loc.typ):
+            allocas.append(f"{p.slot[loc.id]} = alloca ptr, align 8")
+            allocas.append(f"{p.slot[loc.id]}_d = alloca {em.ll_type(loc.typ)}, "
+                           f"align {em.align_of(loc.typ)}")
         else:
             allocas.append(f"{p.slot[loc.id]} = alloca {em.ll_type(loc.typ)}, align {em.align_of(loc.typ)}")
     p.out = out
@@ -739,13 +761,16 @@ def _emit_function(p: _MirPilot) -> list[str]:
         if bi == 0:
             for line in allocas:
                 p.line(line)
+            for loc in fn.locals:
+                if p._mem(loc.typ):
+                    p.line(f"store ptr {p.slot[loc.id]}_d, ptr {p.slot[loc.id]}, align 8")
             for i, pid in enumerate(fn.params):
                 loc = p.locals[pid]
                 if _is_slice(loc.typ):
                     p.line(f"store ptr %arg_{pid}_ptr, ptr {p.slot[pid]}_p, align 8")
                     p.line(f"store i64 %arg_{pid}_len, ptr {p.slot[pid]}_l, align 8")
                 elif p._mem(loc.typ):
-                    p._memcpy(p.slot[pid], f"%arg_{pid}", loc.typ)
+                    p._memcpy(p.addr(pid), f"%arg_{pid}", loc.typ)
                 else:
                     p.line(f"store {em.ll_type(loc.typ)} %arg_{pid}, ptr {p.slot[pid]}, "
                            f"align {em.align_of(loc.typ)}")
@@ -798,7 +823,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         st = em.ll_type(instr.typ)
         ftypes = [ft for _n, ft in em.structs[instr.typ]]
         if p._mem(instr.typ):
-            base = p.slot[instr.dest]
+            base = p.addr(instr.dest)
             for i, (ft, lid) in enumerate(zip(ftypes, instr.fields)):
                 fptr = p.let(f"getelementptr inbounds {st}, ptr {base}, i32 0, i32 {i}", "gepf")
                 p._store_at(lid, fptr, ft)
@@ -813,10 +838,13 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         obj_typ = p.locals[instr.obj].typ
         dest_typ = p.locals[instr.dest].typ
         if p._mem(obj_typ):
-            base = p.slot[instr.obj]
+            base = p.addr(instr.obj)
             fptr = p.let(f"getelementptr inbounds {em.ll_type(obj_typ)}, ptr {base}, "
                          f"i32 0, i32 {instr.field}", "gfldp")
-            p._receive_ptr(instr.dest, fptr, dest_typ)
+            if p._mem(dest_typ):
+                p._bind_storage(instr.dest, fptr)
+            else:
+                p._receive_ptr(instr.dest, fptr, dest_typ)
         else:
             obj = p._load(instr.obj)
             value = p.let(f"extractvalue {em.ll_type(obj_typ)} {obj}, {instr.field}", "gfld")
@@ -826,7 +854,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         tt = em.ll_type(instr.typ)
         parts = split_tuple_types(instr.typ) or ()
         if p._mem(instr.typ):
-            base = p.slot[instr.dest]
+            base = p.addr(instr.dest)
             for i, (pt, lid) in enumerate(zip(parts, instr.items)):
                 eptr = p.let(f"getelementptr inbounds {tt}, ptr {base}, i32 0, i32 {i}", "gept")
                 p._store_at(lid, eptr, pt)
@@ -841,10 +869,13 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         obj_typ = p.locals[instr.obj].typ
         dest_typ = p.locals[instr.dest].typ
         if p._mem(obj_typ):
-            base = p.slot[instr.obj]
+            base = p.addr(instr.obj)
             eptr = p.let(f"getelementptr inbounds {em.ll_type(obj_typ)}, ptr {base}, "
                          f"i32 0, i32 {instr.index}", "gtplp")
-            p._receive_ptr(instr.dest, eptr, dest_typ)
+            if p._mem(dest_typ):
+                p._bind_storage(instr.dest, eptr)
+            else:
+                p._receive_ptr(instr.dest, eptr, dest_typ)
         else:
             obj = p._load(instr.obj)
             value = p.let(f"extractvalue {em.ll_type(obj_typ)} {obj}, {instr.index}", "gtpl")
@@ -880,7 +911,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         if em.is_told(callee_tf):
             raise _PilotUnsupported("call to function that takes a caller place")
         ret_mem = instr.return_type is not None and p._mem(instr.return_type)
-        args_ir = [f"ptr {p.slot[instr.dest]}"] if ret_mem else []
+        args_ir = [f"ptr {p.addr(instr.dest)}"] if ret_mem else []
         for lid in instr.args:
             loc = p.locals[lid]
             if _is_slice(loc.typ):
@@ -888,7 +919,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
                 args_ir.append(f"ptr {sp}")
                 args_ir.append(f"i64 {sn}")
             elif p._mem(loc.typ):
-                args_ir.append(f"ptr {p.slot[lid]}")
+                args_ir.append(f"ptr {p.addr(lid)}")
             else:
                 args_ir.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}{p._value_of(lid)}")
         if instr.return_type is None:
@@ -903,7 +934,10 @@ def _emit_instr(p: _MirPilot, instr) -> None:
     if isinstance(instr, Const):
         p._store(instr.dest, p._literal(instr.typ, instr.value))
         return
-    if isinstance(instr, (Copy, Alias)):
+    if isinstance(instr, Alias):
+        p._alias(instr.dest, instr.source)
+        return
+    if isinstance(instr, Copy):
         p._copy(instr.dest, instr.source)
         return
     if isinstance(instr, MBinary):
@@ -1017,7 +1051,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             else:
                 elem_typ, count = _array_parts(recv_typ)
                 arr_ty = em.ll_type(recv_typ)
-                base_ptr, length = p.slot[recv], str(count)
+                base_ptr, length = p.addr(recv), str(count)
             opt = instr.result_typ
             ot = em.ll_type(opt)
             out_base = p.slot[instr.dest]
@@ -1061,14 +1095,14 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             else:
                 elem, count = _array_parts(recv_typ)
                 arr_ty = em.ll_type(recv_typ)
-                sp = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.slot[recv]}, i64 0, i64 0", "slv")
+                sp = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 0", "slv")
                 sn = str(count)
             p._store_slice(instr.dest, sp, sn)
             return
         if instr.kind == "array_of":
             elem, count = _array_parts(instr.result_typ)
             arr_ty = em.ll_type(instr.result_typ)
-            base = p.slot[instr.dest]
+            base = p.addr(instr.dest)
             for i, lid in enumerate(instr.args):
                 eptr = p.let(f"getelementptr inbounds {arr_ty}, ptr {base}, i64 0, i64 {i}", "gepa")
                 p._store_at(lid, eptr, elem)
@@ -1079,7 +1113,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         if is_arr:
             elem_typ, count = _array_parts(recv_typ)
             arr_ty = em.ll_type(recv_typ)
-            ptr, length = p.slot[recv], str(count)
+            ptr, length = p.addr(recv), str(count)
         else:
             elem_typ = slice_elem(recv_typ)
             arr_ty = None
@@ -1091,7 +1125,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         idx = p._to_i64(p._load(instr.args[1]), idx_t)
         if instr.kind == "__iter_item":
             if is_arr:
-                ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.slot[recv]}, i64 0, i64 {idx}", "gep")
+                ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 {idx}", "gep")
             else:
                 ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
             p._receive_ptr(instr.dest, ptr_to, elem_typ)
@@ -1110,10 +1144,10 @@ def _emit_instr(p: _MirPilot, instr) -> None:
                                   extra=extra, mir_certificate=certificate)
         if is_arr:
             if instr.kind == "__setitem":
-                p._memcpy(p.slot[instr.dest], p.slot[recv], recv_typ)
-                base = p.slot[instr.dest]
+                p._memcpy(p.addr(instr.dest), p.addr(recv), recv_typ)
+                base = p.addr(instr.dest)
             else:
-                base = p.slot[recv]
+                base = p.addr(recv)
             ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {base}, i64 0, i64 {idx}", "gep")
             if instr.kind == "__getitem":
                 p._receive_ptr(instr.dest, ptr_to, elem_typ)
@@ -1147,7 +1181,7 @@ def _emit_term(p: _MirPilot, term) -> None:
                 raise _PilotUnsupported("void return with value")
             p.line("ret void")
         elif p._mem(p.fn.return_type):
-            p._memcpy("%result", p.slot[term.value], p.fn.return_type)
+            p._memcpy("%result", p.addr(term.value), p.fn.return_type)
             p.line("ret void")
         else:
             value = p._value_of(term.value)

@@ -41,7 +41,20 @@ fn sum_slice(v: Slice[int]) -> int {
   s
 }
 fn takes_vec(v: [int]) -> int { v.len as int }
-fn main() -> int { calc(5) + apply(9) + checked(3) + sum_slice([1, 2, 3]) }
+struct Pair { x: int
+  y: int
+  fn total() -> int { self.x + self.y } }
+enum Mode { Plain
+  Scaled(int) }
+fn mode_apply(m: Mode, v: int) -> int { match m { Mode.Plain => v, Mode.Scaled(k) => v * k } }
+fn pair_total(p: Pair) -> int { p.total() }
+fn array_total(n: int) -> int { var a: [int; 4] = [1, 2, 3, 4]
+  a[1] = n
+  var s = 0
+  for x in a { s += x }
+  s + (a.last() ?? 0) }
+fn main() -> int { calc(5) + apply(9) + checked(3) + sum_slice([1, 2, 3])
+  + pair_total(Pair { x: 4, y: 5 }) + mode_apply(Mode.Scaled(3), 6) + array_total(7) }
 """
 
 

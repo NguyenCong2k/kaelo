@@ -378,6 +378,40 @@ class MirPilot(unittest.TestCase):
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
 
+    def test_pilot_memory_aliases_and_copy_semantics_match_ast(self):
+        source = "\n".join([
+            "struct S5H { arr: [int; 3] }",
+            "fn fld(x: int) -> int { var h = S5H { arr: [3, 1, 2] }",
+            "  let s = h.arr.as_mut_slice()",
+            "  s[0] = x",
+            "  h.arr[0] }",
+            "fn loc(x: int) -> int { var a: [int; 3] = [3, 1, 2]",
+            "  var s = a.as_mut_slice()",
+            "  s[1] = x",
+            "  a[1] }",
+            "fn cp(x: int) -> int { var a: [int; 3] = [3, 1, 2]",
+            "  let b = a",
+            "  var s = a.as_mut_slice()",
+            "  s[0] = x",
+            "  a[0] * 10 + b[0] }",
+            "fn main() -> int { fld(9) * 100 + loc(7) * 10 + cp(5) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        for name in ("fld", "loc", "cp"):
+            self.assertEqual("mir", result.pilot[name], name)
+        self.assertIn("maddr", text)   # indirect storage slot for aliased memory values
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"alias_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+            self.assertEqual(1023, built[0][0])   # 9*100 + 7*10 + 53 = 1023
+
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([
             "fn half(x: int) -> int { x / 2 }",
