@@ -427,7 +427,7 @@ class Architecture(unittest.TestCase):
 
 class LocalImpact(unittest.TestCase):
     def test_changed_sources_select_the_tests_that_cover_them(self):
-        import local
+        from tests import local
         expected = {
             "mir/bounds_proof.py": {"test_decisions", "test_mir_pilot", "test_mir"},
             "sema/forms/arguments.py": {"test_audit_syntax"},
@@ -443,7 +443,7 @@ class LocalImpact(unittest.TestCase):
             self.assertLessEqual(wanted, tests, path)
 
     def test_a_changed_sample_runs_its_cases_without_an_area(self):
-        import local
+        from tests import local
         real_changed, real_run = local.git_changed, local.run_local
         calls = []
         local.git_changed = lambda base: ["tests/samples/generic_methods.klo"]
