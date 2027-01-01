@@ -23,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 TOGETHER = 24  # cases that share one library
+BATCH = 4      # unittest methods per isolated job; amortizes interpreter/module startup
 LIMIT = 600    # seconds for one job
 
 
@@ -42,9 +43,16 @@ def jobs(word: str, sanitize=None):
     def tests(suite):
         for t in suite:
             yield from tests(t) if isinstance(t, unittest.TestSuite) else (t.id(),)
+    grouped: dict[str, list[str]] = {}
     for name in tests(unittest.defaultTestLoader.discover(str(HERE), "test_*.py")):
         if word in name:
-            yield name.rpartition(".")[2], "unittest", name
+            grouped.setdefault(name.rsplit(".", 1)[0], []).append(name)
+    for cls, methods in grouped.items():
+        for start in range(0, len(methods), BATCH):
+            chunk = tuple(methods[start:start + BATCH])
+            short = cls.rsplit(".", 1)[1]
+            label = chunk[0].rsplit(".", 1)[1] if len(chunk) == 1 else f"{short}.{chunk[0].rsplit('.', 1)[1]}+{len(chunk)}"
+            yield label, "unittest", chunk
 
 
 def run(kind: str, what, sanitize=None) -> tuple[list[str], float]:
@@ -58,7 +66,9 @@ def run(kind: str, what, sanitize=None) -> tuple[list[str], float]:
             wrong = cases.run_program(what, *[f"--sanitize={sanitize}"] * bool(sanitize))
         else:
             shown = io.StringIO()
-            done = unittest.TextTestRunner(shown).run(unittest.defaultTestLoader.loadTestsFromName(what))
+            loader = unittest.defaultTestLoader
+            suite = loader.loadTestsFromNames(list(what)) if isinstance(what, (tuple, list)) else loader.loadTestsFromName(what)
+            done = unittest.TextTestRunner(shown).run(suite)
             wrong = [] if done.wasSuccessful() else [shown.getvalue()]
     except Exception:
         wrong = [traceback.format_exc()]
@@ -168,9 +178,9 @@ def main() -> int:
                 if wrong:
                     failed += 1
                     print(f"FAIL {running[job]}\n  " + "\n  ".join(wrong), flush=True)
-    cases = sum(len(what) if kind == "cases" else 1 for _name, kind, what in todo)
+    cases = sum(len(what) if kind in ("cases", "unittest") and isinstance(what, (list, tuple)) else 1 for _name, kind, what in todo)
     print(f"{cases} cases in {len(todo)} jobs, {failed} jobs failed, {time.perf_counter() - start:.0f}s; "
-          "slowest: " + ", ".join(f"{name} {s:.0f}s" for s, name in sorted(times, reverse=True)[:3]))
+          "slowest: " + ", ".join(f"{name} {s:.0f}s" for s, name in sorted(times, reverse=True)[:6]))
     return int(failed > 0)
 
 

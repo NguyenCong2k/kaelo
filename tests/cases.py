@@ -23,20 +23,6 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
-from codegen import generate
-from core.diagnostics import KaeloDiagnosticError
-from extensions.registry import build_default_registry
-from interp.machine import KaeloRuntimeError, ContractViolation, Interpreter
-from syntax.modules import load_program
-from core.clang import ensure_llvm_path
-from runtime.cache import linker_flags
-from sema import check_program
-from sema.facts.effects import effects
-from syntax.parser import parse_source
-
-ensure_llvm_path()
-REGISTRY = build_default_registry()
-ATTRIBUTE_POLICY = REGISTRY.attribute_policy()
 FOLDER = Path(__file__).parent / "cases"
 HEAD = re.compile(r"(?ms)^#(\S+) (=|refused|stops|fine) ?([^\n]*)\n(.*?)(?=^#\S+ (?:=|refused|stops|fine)|\Z)")
 VALUE = re.compile(r"(?m)^# = (-?\d+)\n(?:pub )?fn (\w+)\(\)")
@@ -64,10 +50,24 @@ def read(path: Path) -> list[Case]:
     return found
 
 
+_POLICY = None
+
+
+def _attribute_policy():
+    global _POLICY
+    if _POLICY is None:
+        from extensions.registry import build_default_registry
+        _POLICY = build_default_registry().attribute_policy()
+    return _POLICY
+
+
 def check(source: str, name="case.klo"):
     """(typed program or None, diagnostics)"""
+    from core.diagnostics import KaeloDiagnosticError
+    from sema import check_program
+    from syntax.parser import parse_source
     try:
-        return check_program(parse_source(source, name), attribute_policy=ATTRIBUTE_POLICY)
+        return check_program(parse_source(source, name), attribute_policy=_attribute_policy())
     except KaeloDiagnosticError as exc:
         return None, [exc.diagnostic]
 
@@ -79,8 +79,13 @@ def shown(d) -> str:
 
 def compile_library(program, path: Path, build="release", **options):
     """Build a checked program as a shared library; returns (LLVM text, typed program)."""
+    from codegen import generate
+    from core.clang import ensure_llvm_path
     from core.config import BuildConfig
-    typed, errors = check_program(program, attribute_policy=ATTRIBUTE_POLICY)
+    from runtime.cache import linker_flags
+    from sema import check_program
+    ensure_llvm_path()
+    typed, errors = check_program(program, attribute_policy=_attribute_policy())
     assert typed and not errors, "\n".join(map(shown, errors))
     cfg = BuildConfig(target="win64" if sys.platform == "win32" else "linux64", profile=build, clang_flags=("-mavx2",), **options)
     ir, errors, result = generate(typed, cfg)
@@ -102,6 +107,7 @@ def unload(lib):
 
 def one_program(cases, folder: Path, main: str, call) -> Path:
     """Every source is a module of one program. `call` writes how it calls the function of case number i, which is `module.function`."""
+    from sema.facts.effects import effects
     modules, lines, uses = {}, [], {}
     for i, c in enumerate(cases):
         if c.source not in modules:
@@ -122,6 +128,7 @@ def one_program(cases, folder: Path, main: str, call) -> Path:
 
 def one_library(cases, folder: Path, build: str) -> Path:
     """The function of case number i is kaelo_run_<i>."""
+    from syntax.modules import load_program
     main = one_program(cases, folder, f"all_{build}", lambda i, _case, function, uses: f"@export_c pub fn run_{i}() -> int{uses} {{ {function}() as int }}")
     path = main.with_suffix(".dll")
     compile_library(load_program(main), path, build)
@@ -160,6 +167,7 @@ def run_sanitized(cases, how) -> list[str]:
 
 def run_cases(cases) -> list[str]:
     """What is wrong with these cases."""
+    from interp.machine import KaeloRuntimeError, ContractViolation, Interpreter
     wrong, good, checked = [], {"=": [], "stops": [], "fine": []}, {}
     for c in cases:
         if c.source not in checked:
