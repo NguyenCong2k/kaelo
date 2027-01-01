@@ -731,6 +731,30 @@ class Decisions(unittest.TestCase):
         self.assertEqual((0, "proven_at_all_callers"),
                          next((i, r) for i, r, _e in plan.ensure_reasons["inc"]))
 
+    def test_mir_call_site_mismatch_is_not_trusted_for_call_obligation_ids(self):
+        import dataclasses
+        from tools.prove import Prover
+        source = _source(
+            "fn inc(n: int) -> int",
+            "  require n >= 0",
+            "{ n + 1 }",
+            "fn main() -> int { inc(4) }",
+        )
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        clean = Prover(typed)
+        clean_call = next(p for p in clean.promises("main")[1]
+                          if p.call_site and p.call_site.callee == "inc")
+        self.assertIs(True, clean.mir_call_matches("main", clean_call.call_site))
+        tampered = Prover(typed)
+        facts = tampered.mir_contract_facts("main")
+        tampered._mir_facts["main"] = dataclasses.replace(facts, call_sites=())
+        tampered._mir_call_results.clear()
+        call = next(p for p in tampered.promises("main")[1]
+                    if p.call_site and p.call_site.callee == "inc")
+        self.assertIs(False, tampered.mir_call_matches("main", call.call_site))
+        self.assertEqual(clean_call.obligation_id, call.obligation_id)
+
     def test_versioned_rules_for_arith_null_and_slice_guards(self):
         import dataclasses
         from mir import MirProgram, MirVerifyError, lower_program, verify_program

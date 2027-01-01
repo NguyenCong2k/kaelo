@@ -108,9 +108,11 @@ class Prover:
         if kind == "calls":
             site = getattr(p, "call_site", None)
             if site is not None and getattr(site, "callee", "*") != "*":
-                self.mir_call_matches(name, site)
+                # Only trust the caller's MIR facts for the callee obligation id when they do not
+                # contradict the source call site; otherwise identity falls back to AST slots.
+                confirmed = self.mir_call_matches(name, site)
                 callee_tf = self.typed.functions.get(site.callee)
-                if callee_tf is not None and callee_tf.ast.requires:
+                if confirmed is not False and callee_tf is not None and callee_tf.ast.requires:
                     clause = next((i for i, c in enumerate(callee_tf.ast.requires)
                                    if c.node_id == site.require_id), None)
                     callee_facts = self.mir_contract_facts(site.callee)
