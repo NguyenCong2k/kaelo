@@ -5,6 +5,7 @@ words, at most one empty line. What comes out is read again: it has to be the sa
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sys
@@ -18,8 +19,7 @@ from syntax.base import KEYWORDS
 from syntax.lexer import pieces
 from syntax.modules import instead, read_source
 from syntax.parser import parse_source
-from tools.front import Front
-from tools.report import print_json, refuse
+from tools.report import Refused, print_json, refuse
 
 STEP = 2
 LIBRARY = Path(__file__).resolve().parents[1] / "std"
@@ -287,25 +287,21 @@ def _attributes(found, i) -> int:
         i = k - 1
 
 
-def _one_function(text: str, name: str) -> bool:
-    """Is this the whole of one function of that name, and nothing else?"""
+def _one_function(text: str, name: str):
+    """The function in this text, if the text is the whole of one function of that name, and nothing else."""
     owner, _, last = name.rpartition(".")
     try:
         program = parse_source(f"struct {owner} {{\n{text}\n}}" if owner else text, "<function>")
     except ParseError:
-        return False
+        return None
     functions = [m for i in program.impls for m in i.methods] if owner else [
         *program.functions, *(d for d in program.generics.declared.values() if type(d).__name__ == "Function")]
-    return [f.name for f in functions] == [last]
+    return functions[0] if [f.name for f in functions] == [last] else None
 
 
-def _find_tf(checked, name: str):
-    """Locate the TypedFunction for `name` (plain function or `Type.method`) inside `checked`."""
-    for canonical, tf in checked.own_functions():
-        short = canonical.rpartition("::")[2]
-        if short == name or canonical == name or tf.ast.name == name:
-            return canonical, tf
-    return None, None
+def _promises(fn) -> tuple:
+    """What a function asks for and promises, as it is written: it can be read even where the program has a mistake."""
+    return tuple(canonical_json(c) for c in fn.requires), tuple(canonical_json(c) for c in fn.ensures)
 
 
 def _broken_lines(report: dict) -> list[str]:
@@ -355,31 +351,25 @@ def replace_fn(ns) -> int:
     allow_change = bool(getattr(ns, "allow_contract_change", False))
     strict = bool(getattr(ns, "strict", False))
 
+    # The contract is compared as it is written, before anything is checked: the old program may have a mistake, and a
+    # template has no checked function of its own. Neither may be a way around the contract.
+    if not allow_change:
+        was, now = _one_function(old, ns.name), _one_function(new, ns.name)
+        if _promises(was) != _promises(now) or set(now.uses or ()) - set(was.uses or ()):
+            refuse(
+                f"contract of '{ns.name}' changed (require, ensure, or uses cannot be silently altered)",
+                "keep the existing require/ensure/uses clauses, or pass --allow-contract-change to change them explicitly",
+            )
+
     from tools.check import examined
     from tools.obligations import describe_loss, strict_losses
 
-    before_checked = None
-    try:
-        before_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
-    except Exception:
-        before_checked = None
-    before_report = (examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
-                     if strict and before_checked is not None else None)
+    before_report = None
+    if strict:
+        with contextlib.suppress(Refused, ParseError):  # the old program has a mistake: then it has no proof to lose
+            before_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False)
 
     instead[resolved] = out  # the file changes only once all is well; kept on Refused so diagnostics show the candidate line
-    after_checked = Front(ns.file, ns.project_path, ns.include_dirs).read()
-    if before_checked is not None and not allow_change:
-        _, old_tf = _find_tf(before_checked, ns.name)
-        _, new_tf = _find_tf(after_checked, ns.name)
-        if old_tf is not None and new_tf is not None:
-            old_uses = set(old_tf.ast.uses or ())
-            new_uses = set(new_tf.ast.uses or ())
-            if old_tf.requires != new_tf.requires or old_tf.ensures != new_tf.ensures or new_uses - old_uses:
-                refuse(
-                    f"contract of '{ns.name}' changed (require, ensure, or uses cannot be silently altered)",
-                    "keep the existing require/ensure/uses clauses, or pass --allow-contract-change to change them explicitly",
-                )
-
     # The candidate is validated with the same obligation scope as `kaelo check`: own functions, calls to
     # imported functions with requires, indirect calls and reachable imported contracts (F-001).
     after_report = examined(ns.file, ns.project_path, ns.include_dirs, remember=False)

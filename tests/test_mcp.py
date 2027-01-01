@@ -447,6 +447,22 @@ fn with_defer(x: int) -> int
                          code="fn pure(n: int) -> int require n > 0 { n }")
         self.assertIn("contract of 'pure' changed", err6)
         self.assertEqual(self.file.read_text(encoding="utf-8"), "fn pure(n: int) -> int { n }\n")
+        # 9. A mistake in the old program, in the function itself or elsewhere, is no way around its contract
+        promise = "fn same(n: int) -> int\n  ensure result == n\n"
+        for broken in (promise + "{ n + nothing }\n", promise + "{ n }\nfn other() -> int { \"no\" }\n"):
+            for strict in (False, True):
+                self.file.write_text(broken, encoding="utf-8")
+                err7 = self.tool("replace_fn", ok=False, file=path, name="same", strict=strict, code="fn same(n: int) -> int { n }")
+                self.assertIn("contract of 'same' changed", err7)
+                self.assertEqual(self.file.read_text(encoding="utf-8"), broken)
+        self.file.write_text(promise + "{ n + nothing }\n", encoding="utf-8")
+        self.tool("replace_fn", file=path, name="same", strict=True, code=promise + "{ n }")
+        # 10. Nor is a function with type parameters, which is checked only where it is used
+        generic = "fn head[T](v: [T]) -> T\n  require v.len > 0\n{ v[0] }\nfn main() { print(head([1])) }\n"
+        self.file.write_text(generic, encoding="utf-8")
+        err8 = self.tool("replace_fn", ok=False, file=path, name="head", code="fn head[T](v: [T]) -> T { v[0] }")
+        self.assertIn("contract of 'head' changed", err8)
+        self.assertEqual(self.file.read_text(encoding="utf-8"), generic)
 
     def test_mcp_build_keep_contracts_and_cert(self):
         """R1: MCP build supports keep_contracts/cert flags and MCP cert verifies the resulting binary."""
