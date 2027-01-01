@@ -649,9 +649,13 @@ class MirPilot(unittest.TestCase):
         rich = "\n".join([
             "struct P { x: int",
             "  y: int }",
+            "enum E { A",
+            "  B(int) }",
             "fn work(n: int) -> int { var p = P { x: n, y: 2 }",
             "  var a: [int; 2] = [p.x, p.y]",
-            "  let m = a[0] + a[1]",
+            "  let t = (p.x, p.y)",
+            "  let e = E.B(n)",
+            "  let m = a[0] + a[1] + t.0",
             "  p.x = m",
             "  p.x + n }",
             "fn main() -> int { work(2) }",
@@ -659,9 +663,15 @@ class MirPilot(unittest.TestCase):
         ])
         _t, rtext, rresult, _r = _generate(rich, pilot=True, profile="debug")
         self.assertEqual("mir", rresult.pilot["work"])
-        for name in ('"n", arg: 1', '"p"', '"a"', '"m"'):
+        for name in ('"n", arg: 1', '"p"', '"a"', '"t"', '"e"', '"m"'):
             self.assertIn(f"!DILocalVariable(name: {name}", rtext)
-        self.assertGreaterEqual(rtext.count("@llvm.dbg.declare"), 4)
+        self.assertGreaterEqual(rtext.count("@llvm.dbg.declare"), 6)
+        self.assertIn("!DICompositeType(tag: DW_TAG_structure_type", rtext)
+        self.assertIn("!DICompositeType(tag: DW_TAG_array_type", rtext)
+        self.assertIn('DW_TAG_member, name: "x"', rtext)
+        self.assertIn('DW_TAG_member, name: "0"', rtext)
+        self.assertIn('!DICompositeType(tag: DW_TAG_structure_type, name: "E"', rtext)
+        self.assertIn("!DISubrange(count: 2)", rtext)
         for debug in (True,):
             built = []
             for pilot in (False, True):

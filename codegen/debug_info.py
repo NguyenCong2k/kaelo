@@ -89,6 +89,47 @@ class DebugInfoBuilder:
                 f'!DIBasicType(name: "{_esc(name)}", size: {key[1]}, encoding: {key[2]})')
         return self._types[key]
 
+    def add_struct_type(self, name: str, size_bits: int, align_bits: int,
+                        members: list[tuple[str, int, int]]) -> int:
+        """DICompositeType structure with member names/types/offsets (bits)."""
+        cid = self._alloc_id()
+        self._nodes.append((cid, ""))
+        member_ids = []
+        for idx, (field_name, type_id, offset_bits) in enumerate(members):
+            mid = self._add_node(
+                f'distinct !DIDerivedType(tag: DW_TAG_member, name: "{_esc(field_name)}", '
+                f'scope: !{cid}, file: !{self.root_file_id}, line: 1, baseType: !{type_id}, '
+                f'size: 0, align: 8, offset: {int(offset_bits)})')
+            member_ids.append(mid)
+        elements = ""
+        if member_ids:
+            eid = self._add_node("!{" + ", ".join(f"!{i}" for i in member_ids) + "}")
+            elements = f", elements: !{eid}"
+        body = (f'distinct !DICompositeType(tag: DW_TAG_structure_type, name: "{_esc(name)}", '
+                f'scope: !{self.root_file_id}, file: !{self.root_file_id}, line: 1, '
+                f'size: {max(1, int(size_bits))}, align: {max(1, int(align_bits))}{elements})')
+        self._nodes = [(nid, body if nid == cid else txt) for nid, txt in self._nodes]
+        return cid
+
+    def add_array_type(self, name: str, element_type: int, size_bits: int,
+                       align_bits: int, count: int) -> int:
+        """DICompositeType DW_TAG_array_type with a DISubrange count."""
+        sub = self._add_node(f"!DISubrange(count: {int(count)})")
+        elems = self._add_node(f"!{{!{sub}}}")
+        body = (f'distinct !DICompositeType(tag: DW_TAG_array_type, name: "{_esc(name)}", '
+                f'scope: !{self.root_file_id}, file: !{self.root_file_id}, line: 1, '
+                f'size: {max(1, int(size_bits))}, align: {max(1, int(align_bits))}, '
+                f'baseType: !{element_type}, elements: !{elems})')
+        return self._add_node(body)
+
+    def add_pointer_type(self, name: str = "ptr") -> int:
+        key = (name, 64, 7)
+        if key not in self._types:
+            self._types[key] = self._add_node(
+                f'distinct !DIDerivedType(tag: DW_TAG_pointer_type, name: "{_esc(name)}", '
+                f'baseType: null, size: 64, align: 64)')
+        return self._types[key]
+
     def add_variable(self, scope_id: int, name: str, line: int, type_id: int, *, arg: bool = False) -> int:
         fid = self._scope_file.get(scope_id, self.root_file_id)
         ln = max(1, int(line or 1))

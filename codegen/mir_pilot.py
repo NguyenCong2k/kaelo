@@ -16,7 +16,7 @@ Design constraints:
 from __future__ import annotations
 
 from core.c_abi import c_ext
-from core.layout import INT_TYPES, PRIM_SIZES, flat_slot_len, is_pointer
+from core.layout import INT_TYPES, PRIM_SIZES, enum_slot_count, flat_slot_len, is_pointer
 from core.tree import (
     AssignStmt, Binary, BoolOp, BreakStmt, Call, Cast, Compare, CompoundAssignStmt, ContinueStmt,
     EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt, Lit, Match,
@@ -577,6 +577,7 @@ class _MirPilot:
         self._certified: dict[int, bool] = {}
         self.dbg_sp: int | None = None
         self.dbg_scope: int | None = None
+        self._dbg_type_cache: dict[str, int] = {}
         self._cur_node = emitter.fn
 
     # ---- helpers ----
@@ -874,6 +875,67 @@ def _emit_function(p: _MirPilot) -> list[str]:
     return out
 
 
+def _debug_type(p: _MirPilot, typ: str, seen: tuple[str, ...] = ()) -> int:
+    """DIType node for a Kaelo type: basic types, struct/tuple/enum composites and arrays."""
+    em, dbg = p.em, p.em.debug_info
+    if dbg is None:
+        return 0
+    if typ in p._dbg_type_cache:
+        return p._dbg_type_cache[typ]
+    if _is_int(typ):
+        tid = dbg.add_basic_type(typ, int_bits(typ), 7 if is_unsigned(typ) else 5)
+    elif typ == "bool":
+        tid = dbg.add_basic_type("bool", 8, 2)
+    elif is_fn_ptr_type(typ) or typ in ("RawPtr", "Ptr") or typ.startswith("CPtr") \
+            or typ.startswith("CMutPtr"):
+        tid = dbg.add_pointer_type(typ)
+    elif _is_slice(typ):
+        ptr_id = dbg.add_pointer_type("ptr")
+        len_id = dbg.add_basic_type("i64", 64, 5)
+        tid = dbg.add_struct_type(typ, 128, 64, [("ptr", ptr_id, 0), ("len", len_id, 64)])
+    elif typ in em.structs:
+        fields = em.structs[typ]
+        if len(fields) == 1 and fields[0][0] == "__held" or typ in seen:
+            tid = dbg.add_pointer_type(typ)
+        else:
+            members = []
+            offset = 0
+            for fname, ftype in fields:
+                fsize, falign = em.elem_size_align(ftype)
+                offset = ((offset + falign - 1) // falign) * falign
+                members.append((fname, _debug_type(p, ftype, (*seen, typ)), offset * 8))
+                offset += fsize
+            size, align = em.elem_size_align(typ)
+            tid = dbg.add_struct_type(typ, size * 8, align * 8, members)
+    elif (parts := split_tuple_types(typ)) is not None:
+        members = []
+        offset = 0
+        for i, pt in enumerate(parts):
+            psize, palign = em.elem_size_align(pt)
+            offset = ((offset + palign - 1) // palign) * palign
+            members.append((str(i), _debug_type(p, pt, (*seen, typ)), offset * 8))
+            offset += psize
+        size, align = em.elem_size_align(typ)
+        tid = dbg.add_struct_type(typ, size * 8, align * 8, members)
+    elif (ap := _array_parts(typ)) is not None:
+        elem, count = ap
+        elem_id = _debug_type(p, elem, (*seen, typ))
+        size, align = em.elem_size_align(typ)
+        tid = dbg.add_array_type(typ, elem_id, size * 8, align * 8, count)
+    elif typ in em.enums:
+        slots = enum_slot_count(typ, em.enums, em.structs)
+        members = [("tag", dbg.add_basic_type("i32", 32, 7), 0)]
+        for i in range(slots):
+            members.append((f"slot{i}", dbg.add_basic_type("i64", 64, 7), (1 + i) * 64))
+        size, align = em.elem_size_align(typ)
+        tid = dbg.add_struct_type(typ, size * 8, align * 8, members)
+    else:
+        size, _align = em.elem_size_align(typ)
+        tid = dbg.add_basic_type(typ, max(8, size * 8), 7)
+    p._dbg_type_cache[typ] = tid
+    return tid
+
+
 def _debug_local_declarations(p: _MirPilot) -> list[str]:
     """DILocalVariable + llvm.dbg.declare for named parameters and let locals of the function."""
     em = p.em
@@ -894,14 +956,7 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
         node = p.nodes.get(loc.source_node) if loc.source_node is not None else None
         span = getattr(node, "span", None) or getattr(em.fn, "span", None)
         line = getattr(span, "line", 1) or 1
-        if _is_int(loc.typ):
-            bits, encoding = int_bits(loc.typ), (7 if is_unsigned(loc.typ) else 5)
-        elif loc.typ == "bool":
-            bits, encoding = 8, 2
-        else:
-            size, _align = em.elem_size_align(loc.typ)
-            bits, encoding = max(8, size * 8), 7
-        type_id = dbg.add_basic_type(loc.typ, bits, encoding)
+        type_id = _debug_type(p, loc.typ)
         var_id = dbg.add_variable(p.dbg_scope, loc.name, line, type_id, arg=loc.id in param_modes)
         ptr = f"{p.slot[loc.id]}_d" if p._mem(loc.typ) else p.slot[loc.id]
         out.append(dbg.declare_line(ptr, var_id))
