@@ -20,7 +20,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from cases import check  # noqa: E402
 from codegen import generate  # noqa: E402
-from core.config import BuildConfig, ContractPlan  # noqa: E402
+from core.config import BuildConfig  # noqa: E402
 from core.layout import host_target  # noqa: E402
 from mir import bounds_proof  # noqa: E402
 from tools.compile import compile_program, plan_contracts  # noqa: E402

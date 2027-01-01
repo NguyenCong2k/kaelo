@@ -141,10 +141,8 @@ class MirPilot(unittest.TestCase):
         self.assertEqual("mir", result.pilot["calls"])   # simple scalar internal call
         # `Box.get` arrives as a method canonical, everything else gives a clear reason.
         self.assertIn("parameter v type Vec[i64]", result.pilot["takes_vec"])
-        self.assertIn("with_array", result.pilot)
-        self.assertNotEqual("mir", result.pilot["with_array"])
+        self.assertEqual("mir", result.pilot["with_array"])   # fixed arrays cross MIR
         self.assertIn("method or generic function", result.pilot["Box__get"])
-        self.assertNotEqual("mir", result.pilot["with_array"])
         self.assertNotEqual("mir", result.pilot["par"])
         # The AST path is untouched when the flag is off.
         _typed, _text, old, _report = _generate(source, pilot=False)
@@ -214,6 +212,81 @@ class MirPilot(unittest.TestCase):
         _t, rel_text, rel_result, _rep = _generate(source, pilot=True, profile="release")
         self.assertEqual("mir", rel_result.pilot["inc"])
         self.assertNotIn("'require n >= 0' does not hold", rel_text)
+
+    def test_pilot_composites_struct_tuple_array_enum_match_ast(self):
+        source = "\n".join([
+            "struct P { x: int",
+            "  y: int }",
+            "struct Q { p: P",
+            "  z: int }",
+            "struct S { a: [int; 3]",
+            "  k: int }",
+            "enum E { A",
+            "  B(int, int)",
+            "  C }",
+            "enum F { N",
+            "  P(P, int) }",
+            "fn sum(p: P) -> int { p.x + p.y }",
+            "fn make(a: int) -> P { P { x: a, y: 2 } }",
+            "fn bump(p: P) -> int { var q = p",
+            "  q.x = q.x + 5",
+            "  sum(q) }",
+            "fn nest() -> int { var q = Q { p: P { x: 1, y: 2 }, z: 3 }",
+            "  q.p.y = 9",
+            "  q.p.x + q.p.y * 10 + q.z * 100 }",
+            "fn tuple_test(a: int) -> int { let t = (a, 2, 3)",
+            "  let (x, y, z) = t",
+            "  x * 100 + y * 10 + z + t.0 }",
+            "fn get(i: usize) -> int { var a: [int; 3] = [1, 2, 3]",
+            "  a[0] = 9",
+            "  a[2] = a[0] + a[1]",
+            "  let x = a[i]",
+            "  a.len as int * 1000 + a[1] * 100 + x * 10 + a[2] }",
+            "fn mk(n: int) -> [int; 2] { [n, n + 1] }",
+            "fn sum2(p: [int; 2]) -> int { p[0] * 10 + p[1] }",
+            "fn array_nest(n: int) -> int { var s = S { a: [1, 2, 3], k: 4 }",
+            "  s.a[1] = n",
+            "  s.k = s.k + s.a[1]",
+            "  s.a[0] * 100 + s.a[1] * 10 + s.k + sum2(mk(n)) }",
+            "fn enum_test(x: int) -> int {",
+            "  let e = if x > 0 { E.A } else { E.B(x, 2) }",
+            "  let n = match e { E.A => 1, E.B(a, b) => a * 10 + b, E.C => 7 }",
+            "  let g = F.P(P { x: 3, y: 4 }, 5)",
+            "  let m = match g { F.N => 0, F.P(p, k) => p.x * 100 + p.y * 10 + k }",
+            "  n + m }",
+            "fn pass(e: E) -> int { match e { E.A => 5, E.B(a, b) => a + b, E.C => 9 } }",
+            "fn mk_e(v: int) -> E { if v == 0 { E.A } else { E.C } }",
+            "fn main() -> int {",
+            "  sum(make(3)) + bump(make(1)) + nest() + tuple_test(1) + get(1)",
+            "  + array_nest(5) + enum_test(3) + enum_test(-1) + pass(E.B(2, 3)) + pass(mk_e(1)) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        for name in ("sum", "make", "bump", "nest", "tuple_test", "get", "mk", "sum2",
+                     "array_nest", "enum_test", "pass", "mk_e"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for needle in ("insertvalue %struct.P", "extractvalue %struct.P",
+                       "insertvalue { i64, i64, i64 }", "extractvalue { i64, i64, i64 }",
+                       "llvm.memcpy", "getelementptr inbounds [3 x i64]",
+                       "store %enum.E zeroinitializer", "extractvalue %enum.E"):
+            self.assertIn(needle, text, needle)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"comp_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:] + done.stderr[-1500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+        # Unsupported composite shapes keep explicit fallback reasons.
+        vec = "fn takes_vec(v: [int]) -> int { v[0] }\n"
+        _t, _txt, vres, _rep = _generate(vec, pilot=True)
+        self.assertIn("parameter v type", vres.pilot["takes_vec"])
+        box = "fn f(s: str) -> int { s.len as int }\n"
+        _t, _txt, bres, _rep = _generate(box, pilot=True)
+        self.assertNotEqual("mir", bres.pilot["f"])
+        self.assertTrue(bres.pilot["f"])
 
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([
