@@ -412,6 +412,56 @@ class MirPilot(unittest.TestCase):
             self.assertEqual(built[0], built[1], f"debug={debug}")
             self.assertEqual(1023, built[0][0])   # 9*100 + 7*10 + 53 = 1023
 
+    def test_pilot_inout_scalar_struct_array_method_match_ast(self):
+        source = "\n".join([
+            "struct P { x: int",
+            "  y: int",
+            "  mut fn bump(k: int) { self.x = self.x + k } }",
+            "fn bump(mut a: int, d: int) { a = a + d }",
+            "fn bump_p(mut p: P, k: int) { p.x = p.x + k",
+            "  p.y = p.y + 1 }",
+            "fn put(mut a: [int; 3], i: usize, v: int) { a[i] = v }",
+            "fn pair_sum(p: P) -> int { p.x * 10 + p.y }",
+            "fn f(x: int) -> int { var y = x",
+            "  bump(mut y, 3)",
+            "  var p = P { x: y, y: 2 }",
+            "  bump_p(mut p, 5)",
+            "  p.bump(2)",
+            "  var a: [int; 3] = [1, 2, 3]",
+            "  put(mut a, 1, 9)",
+            "  y * 1000 + pair_sum(p) * 10 + a[0] + a[1] * 100 }",
+            "fn main() -> int { f(4) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        for name in ("bump", "bump_p", "put", "pair_sum", "f", "P__bump"):
+            self.assertEqual("mir", result.pilot[name], name)
+        # Inout parameters use the same pointer ABI as AST codegen.
+        self.assertIn("ptr noalias %arg_", text)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"inout_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+        # Inout slice call writeback still falls back with a clear reason.
+        inout_slice = "\n".join([
+            "fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }",
+            "fn h(n: int) -> int { var a: [int; 4] = [1, 2, 3, 4]",
+            "  var v = a.as_mut_slice()",
+            "  fill(mut v, n)",
+            "  a[0] }",
+            "fn main() -> int { h(5) }",
+            "",
+        ])
+        _t, _txt, sres, _rep = _generate(inout_slice, pilot=True)
+        self.assertEqual("mir", sres.pilot["fill"])
+        self.assertNotEqual("mir", sres.pilot["h"])
+        self.assertIn("inout", sres.pilot["h"])
+
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([
             "fn half(x: int) -> int { x / 2 }",
@@ -482,8 +532,8 @@ class MirPilot(unittest.TestCase):
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
             self.assertEqual(14, built[0][0])   # main returns calc(5) = (5 + 2) * 2
-        # Calls with inout or unsupported callee signatures fall back explicitly.
-        unsupported = "\n".join([
+        # Non-slice inout calls now use the pointer ABI; slice-pair writeback still falls back.
+        inout = "\n".join([
             "fn bump(mut x: int) -> int { x += 1",
             "  x }",
             "fn use() -> int { var a = 1",
@@ -491,10 +541,21 @@ class MirPilot(unittest.TestCase):
             "fn main() -> int { use() }",
             "",
         ])
-        _t, _text, res2, _rep = _generate(unsupported, pilot=True)
-        self.assertNotEqual("mir", res2.pilot["use"])
-        reason = res2.pilot["use"].lower()
-        self.assertTrue("inout" in reason or "inoutarg" in reason, res2.pilot["use"])
+        _t, _text, res2, _rep = _generate(inout, pilot=True)
+        self.assertEqual("mir", res2.pilot["bump"])
+        self.assertEqual("mir", res2.pilot["use"])
+        unsupported = "\n".join([
+            "fn fill(mut v: Slice[int], x: int) { for i in 0..v.len { v[i] = x } }",
+            "fn use() -> int { var a: [int; 2] = [1, 2]",
+            "  var v = a.as_mut_slice()",
+            "  fill(mut v, 7)",
+            "  a[0] }",
+            "fn main() -> int { use() }",
+            "",
+        ])
+        _t, _text, res3, _rep = _generate(unsupported, pilot=True)
+        self.assertNotEqual("mir", res3.pilot["use"])
+        self.assertIn("inout", res3.pilot["use"].lower())
 
     def test_pilot_native_values_memory_and_traps_match_ast(self):
         for debug in (False, True):

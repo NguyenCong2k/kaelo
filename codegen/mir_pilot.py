@@ -135,8 +135,8 @@ def _precheck(emitter, tf) -> str | None:
     for p in tf.ast.params:
         pt = tf.param_types.get(p.node_id, p.type)
         if pt == "bool" or _is_int(pt):
-            if p.mode == "inout":
-                return f"inout scalar parameter {p.name}"
+            if p.mode not in ("", "inout"):
+                return f"parameter mode {p.mode!r}"
         elif _is_slice(pt):
             if p.mode not in ("", "read", "inout"):
                 return f"parameter mode {p.mode!r}"
@@ -144,7 +144,7 @@ def _precheck(emitter, tf) -> str | None:
             if p.mode == "inout":
                 return f"inout function pointer parameter {p.name}"
         elif _is_data(pt, typed) and not is_owned_type(pt, typed.owning_structs):
-            if p.mode:
+            if p.mode not in ("", "inout"):
                 return f"parameter {p.name} mode {p.mode!r}"
         else:
             return f"parameter {p.name} type {pt}"
@@ -188,8 +188,8 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
         loc = locals_.get(pid)
         if loc is None:
             return f"missing parameter local {pid}"
-        if mode == "inout" and not _is_slice(loc.typ):
-            return "inout scalar parameter"
+        if mode == "inout" and not _is_slice(loc.typ) and not data_type(loc.typ):
+            return f"inout parameter {loc.name} type {loc.typ}"
     allowed = (Const, Copy, Alias, MBinary, MUnary, MCompare, MCast, Builtin, MCall,
                FnRef, Invoke, MakeStruct, GetField, MakeTuple, GetTuple,
                MakeEnum, EnumTest, GetVariantField,
@@ -287,8 +287,6 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                         return "invoke argument type"
                 continue
             if isinstance(instr, MCall):
-                if instr.inout:
-                    return "call with inout arguments"
                 if typed is None:
                     return "typed program required for calls"
                 if instr.return_type is not None and not (
@@ -313,11 +311,23 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                 if len(cparams) != len(instr.args) or any(
                         not (data_type(t) or _is_slice(t)) for t in cparams):
                     return "callee parameters outside pilot"
-                if any(p.mode == "inout" and not _is_slice(callee.param_types.get(p.node_id, p.type))
-                       for p in callee.ast.params):
-                    return "callee has inout parameters"
-                if any(p.mode not in ("", "read", "inout") for p in callee.ast.params):
+                callee_modes = [p.mode for p in callee.ast.params]
+                if any(mode not in ("", "read", "inout") for mode in callee_modes):
                     return "callee parameter mode"
+                if any(mode == "inout" and _is_slice(t)
+                       for mode, t in zip(callee_modes, cparams)):
+                    return "call with inout slice arguments"
+                for arg_index, caller_lid in instr.inout:
+                    if not 0 <= arg_index < len(cparams) or caller_lid not in locals_:
+                        return "call with inout arguments"
+                    if callee_modes[arg_index] != "inout" or _is_slice(cparams[arg_index]):
+                        return "call with inout arguments"
+                    if locals_[caller_lid].typ != cparams[arg_index]:
+                        return "call with inout arguments"
+                inout_indices = {arg_index for arg_index, _lid in instr.inout}
+                for i, (mode, t) in enumerate(zip(callee_modes, cparams)):
+                    if mode == "inout" and not _is_slice(t) and i not in inout_indices:
+                        return "call with inout arguments"
                 if callee.ast.return_type not in (None, "void") and not (
                         data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type)):
                     return f"callee return type {callee.ast.return_type}"
@@ -714,6 +724,19 @@ class _MirPilot:
     def emit(self) -> list[str]:
         return _emit_function(self)
 
+    def inout_writebacks(self) -> None:
+        """Copy modified non-memory inout parameters back to the caller's storage."""
+        modes = self.fn.param_modes or ("",) * len(self.fn.params)
+        for i, pid in enumerate(self.fn.params):
+            if i >= len(modes) or modes[i] != "inout":
+                continue
+            loc = self.locals[pid]
+            if _is_slice(loc.typ) or self._mem(loc.typ):
+                continue  # slices pass their pair by value; memory params bind caller storage
+            ty = self.em.ll_type(loc.typ)
+            value = self._load(pid)
+            self.line(f"store {ty} {value}, ptr %arg_{pid}, align {self.em.align_of(loc.typ)}")
+
 
 def _emit_function(p: _MirPilot) -> list[str]:
     em, fn = p.em, p.fn
@@ -725,10 +748,13 @@ def _emit_function(p: _MirPilot) -> list[str]:
     params_ll = ["ptr noalias %result"] if ret_mem else []
     for i, pid in enumerate(fn.params):
         loc = p.locals[pid]
+        mode = modes[i] if i < len(modes) else ""
         if _is_slice(loc.typ):
-            attr = "noalias " if i < len(modes) and modes[i] == "inout" else "readonly nocapture "
+            attr = "noalias " if mode == "inout" else "readonly nocapture "
             params_ll.append(f"ptr {attr}%arg_{pid}_ptr")
             params_ll.append(f"i64 %arg_{pid}_len")
+        elif mode == "inout":
+            params_ll.append(f"ptr noalias %arg_{pid}")
         elif p._mem(loc.typ):
             params_ll.append(f"ptr %arg_{pid}")
         else:
@@ -766,9 +792,18 @@ def _emit_function(p: _MirPilot) -> list[str]:
                     p.line(f"store ptr {p.slot[loc.id]}_d, ptr {p.slot[loc.id]}, align 8")
             for i, pid in enumerate(fn.params):
                 loc = p.locals[pid]
+                mode = modes[i] if i < len(modes) else ""
                 if _is_slice(loc.typ):
                     p.line(f"store ptr %arg_{pid}_ptr, ptr {p.slot[pid]}_p, align 8")
                     p.line(f"store i64 %arg_{pid}_len, ptr {p.slot[pid]}_l, align 8")
+                elif mode == "inout":
+                    if p._mem(loc.typ):
+                        p._bind_storage(pid, f"%arg_{pid}")
+                    else:
+                        ll = em.ll_type(loc.typ)
+                        align = em.align_of(loc.typ)
+                        value = p.let(f"load {ll}, ptr %arg_{pid}, align {align}", "inl")
+                        p.line(f"store {ll} {value}, ptr {p.slot[pid]}, align {align}")
                 elif p._mem(loc.typ):
                     p._memcpy(p.addr(pid), f"%arg_{pid}", loc.typ)
                 else:
@@ -912,12 +947,17 @@ def _emit_instr(p: _MirPilot, instr) -> None:
             raise _PilotUnsupported("call to function that takes a caller place")
         ret_mem = instr.return_type is not None and p._mem(instr.return_type)
         args_ir = [f"ptr {p.addr(instr.dest)}"] if ret_mem else []
-        for lid in instr.args:
+        callee_modes = [p.mode for p in callee_tf.ast.params]
+        inout_targets = {arg_index: target for arg_index, target in instr.inout}
+        for index, lid in enumerate(instr.args):
             loc = p.locals[lid]
+            mode = callee_modes[index] if index < len(callee_modes) else ""
             if _is_slice(loc.typ):
                 sp, sn = p._slice_of(lid)
                 args_ir.append(f"ptr {sp}")
                 args_ir.append(f"i64 {sn}")
+            elif mode == "inout":
+                args_ir.append(f"ptr {p.addr(inout_targets.get(index, lid))}")
             elif p._mem(loc.typ):
                 args_ir.append(f"ptr {p.addr(lid)}")
             else:
@@ -1176,6 +1216,7 @@ def _emit_term(p: _MirPilot, term) -> None:
         cond = p._load(term.condition)
         p.line(f"br i1 {cond}, label %{p.labels[term.then_target]}, label %{p.labels[term.else_target]}")
     elif isinstance(term, Return):
+        p.inout_writebacks()
         if p.fn.return_type is None:
             if term.value is not None:
                 raise _PilotUnsupported("void return with value")
