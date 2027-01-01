@@ -827,3 +827,21 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 
 - `mir/lower.py`: `lower_expr` 338→28 dòng (typ + Match/Quantifier/OldExpr/void/require_type + dispatch theo nhóm node); tách `_lower_expr_apply` (MethodCall/EnumInit/StructLit/TupleLit/TupleIndex/Index/Field/Call), `_lower_expr_leaf` (Lit/Var), `_lower_expr_ops` (Unary/Binary/Compare/Cast/BoolOp/Implies), `_lower_expr_control` (IfExpr/BlockExpr); body giữ nguyên từng nhánh. Hàm lớn nhất trong `_Builder` còn lại `_lower_enum_match` ~120 dòng; bản thân `_Builder` vẫn là lớp lớn (còn ~2.8k dòng, 96 method) — ứng viên tách mixin trong đợt sau.
 - Kiểm chứng: `tests.test_mir tests.test_mir_pilot` → **Ran 46 tests in 57.872s OK**.
+
+#### Tổng kết đợt hợp nhất kiến trúc giai đoạn 2
+
+| Hạng mục | Trước (`df57802`) | Sau (`46a0910`) |
+|---|---:|---:|
+| `mir/verify.py::verify_function` | 779 dòng | 16 dòng (25 handler, lớn nhất 70) |
+| `mir/builtins.py::validate_builtin` | 729 | 15 (bảng `BUILTIN_RULES` 96 kind + 17 custom) |
+| `mir/builtins.py::execute` | 628 | 8 (6 handler, lớn nhất 145) |
+| `codegen/mir_pilot.py::_emit_instr` | 465 | 13 (4 handler, lớn nhất 212) |
+| `codegen/mir_pilot.py::_mir_gate` | 363 | 44 (4 handler, lớn nhất 175) |
+| `mir/interpret.py::_run_function` | 346 | 57 (26 handler) |
+| `mir/lower.py::_Builder.lower_expr` | 338 | 27 (4 handler) |
+| Checker mixin (method / cạnh chéo / tham chiếu) | 361 / 129 / 1692 | 356 / 126 / 1670 |
+| MIR pilot corpus: lần dựng `_Builder` | 552 | 278 |
+| MIR pilot corpus: hàm bị discard khi fallback | 435 | 161 |
+
+- **Full gate `46a0910`**: `Remove-Item Env:\PYTHONPATH -ErrorAction SilentlyContinue; & $py -B tests/run_tests.py -j 4` → **1560 cases in 241 jobs, 0 jobs failed, 285s** (slowest `Guides.test_advanced+4` 67s, `BrokenText.test_names_1+4` 48s, `Loops.test_no_check_is_left+4` 45s, `test_random_loops` 43s, `MemoryTest.test_edits_1+4` 36s, `test_left_to_right` 31s; +2 test mới: deferred callee + checker budget; máy chậm hơn các lần trước ~10–15%).
+- **Còn lại cho đợt sau (chưa làm, lý do rủi ro/khối lượng)**: tách lớp `mir/lower.py::_Builder` (~2.8k dòng, 96 method) thành mixin theo trách nhiệm; giảm tiếp cặp gọi qua lại Checker còn 32 (các cạnh lõi `check_expr`/`_new`/`_replace`/`_bind`); tách tiếp `_emit_builtin` 212 / `_gate_builtin` 175; chuyển hoàn toàn `validate_builtin` metadata phức tạp nếu cần; các khoảng trống MIR pilot (Vec sở hữu, closure, loop hoist) vẫn giữ trong kiểm kê `944761f`.
