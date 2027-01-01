@@ -691,6 +691,100 @@ class Decisions(unittest.TestCase):
             else:
                 self.assertEqual("pilot disabled", _result.pilot["inc"])
 
+    def test_versioned_rules_for_arith_null_and_slice_guards(self):
+        import dataclasses
+        from mir import MirProgram, MirVerifyError, lower_program, verify_program
+        from mir import bounds_proof
+        from mir.bounds_proof import certified_site
+
+        from core.evidence import EVIDENCE_KINDS, EVIDENCE_RULE_KINDS, Evidence
+        self.assertTrue({"require", "ensure", "bounds", "overflow", "shift", "div",
+                         "null_guard", "slice_guard"} <= EVIDENCE_KINDS)
+        self.assertTrue(set(EVIDENCE_RULE_KINDS) <= set(bounds_proof.supported_rules()))
+        record = Evidence(kind="overflow", status="proven_sema", rule="const_arith_safe",
+                          rule_version=1, assumptions=("op=+",), scope="loop")
+        report = record.to_report()
+        self.assertEqual(("proven_sema", "const_arith_safe", 1, "loop"),
+                         (report["status"], report["rule"], report["rule_version"], report["scope"]))
+        self.assertTrue({"loop_range_bounds", "const_arith_safe", "fnref_nonnull",
+                         "const_slice_guard"} <= set(bounds_proof.supported_rules()))
+
+        def lowered(src, entries):
+            typed, errors = check(src)
+            self.assertEqual([], [d.message for d in errors])
+            program = lower_program(typed, entries)
+            return program, program.function(entries[0])
+
+        def rule_facts(fn, rule):
+            return next((site, dict(pairs)) for site, pairs in fn.check_evidence
+                        if dict(pairs).get("rule") == rule)
+
+        # Arithmetic guards: overflow, div, shift from constant operands.
+        prog, fn = lowered("fn f() -> i8 { 100 + 20 }\n", ["f"])
+        site, facts = rule_facts(fn, "const_arith_safe")
+        self.assertEqual(("overflow", "+", "i8"),
+                         (facts["guard"], facts["op"], facts["typ"]))
+        self.assertTrue(certified_site(fn, site, facts))
+        # Tampered guard/op/typ/version metadata is rejected.
+        for mut in ({"guard": "div"}, {"op": "-"}, {"typ": "i16"}, {"rule_version": 2}):
+            self.assertFalse(certified_site(fn, site, {**facts, **mut}), mut)
+        # CFG tamper: 100 + 40 overflows i8 even though both literals fit.
+        blocks = tuple(dataclasses.replace(
+            b, instructions=tuple(dataclasses.replace(ins, value=40)
+                                  if type(ins).__name__ == "Const" and ins.value == 20 else ins
+                                  for ins in b.instructions))
+            for b in fn.blocks)
+        bad = dataclasses.replace(fn, blocks=blocks)
+        self.assertFalse(certified_site(bad, site, facts))
+        with self.assertRaises(MirVerifyError):
+            verify_program(MirProgram((bad,), prog.structs, prog.enums, prog.owning))
+
+        prog, fn = lowered("fn f(x: int) -> int { x / 2 }\n", ["f"])
+        site, facts = rule_facts(fn, "const_arith_safe")
+        self.assertEqual(("div", "/"), (facts["guard"], facts["op"]))
+        self.assertTrue(certified_site(fn, site, facts))
+        prog, fn = lowered("fn f(x: usize) -> usize { x << 3 }\n", ["f"])
+        site, facts = rule_facts(fn, "const_arith_safe")
+        self.assertEqual(("shift", "<<"), (facts["guard"], facts["op"]))
+        self.assertTrue(certified_site(fn, site, facts))
+
+        # Null guard: indirect call through a local known to be a non-null FnRef.
+        fp_src = ("fn half(x: int) -> int { x }\n"
+                  "fn f(x: int) -> int { let g = half\n  g(x) }\n")
+        prog, fn = lowered(fp_src, ["f"])
+        site, facts = rule_facts(fn, "fnref_nonnull")
+        self.assertEqual("half", facts["callee"])
+        self.assertTrue(certified_site(fn, site, facts))
+        self.assertFalse(certified_site(fn, site, {**facts, "callee": "f"}))
+        self.assertFalse(certified_site(fn, site, {**facts, "rule_version": 2}))
+        # Changing the FnRef callee in the CFG invalidates the certificate.
+        blocks = tuple(dataclasses.replace(
+            b, instructions=tuple(dataclasses.replace(ins, callee="f")
+                                  if type(ins).__name__ == "FnRef" else ins
+                                  for ins in b.instructions))
+            for b in fn.blocks)
+        bad = dataclasses.replace(fn, blocks=blocks)
+        self.assertFalse(certified_site(bad, site, facts))
+
+        # Slice guard: constant array index proven inside a constant-length array.
+        sl_src = "fn f() -> int { let a: [int; 3] = [1, 2, 3]\n  a[0] }\n"
+        prog, fn = lowered(sl_src, ["f"])
+        site, facts = rule_facts(fn, "const_slice_guard")
+        self.assertEqual((0, 3), (facts["index"], facts["length"]))
+        self.assertTrue(certified_site(fn, site, facts))
+        self.assertFalse(certified_site(fn, site, {**facts, "index": 1}))
+        self.assertFalse(certified_site(fn, site, {**facts, "length": 4}))
+        blocks = tuple(dataclasses.replace(
+            b, instructions=tuple(dataclasses.replace(ins, value=5)
+                                  if type(ins).__name__ == "Const" and ins.typ == "usize"
+                                  and ins.value == 0 else ins
+                                  for ins in b.instructions))
+            for b in fn.blocks)
+        bad = dataclasses.replace(fn, blocks=blocks)
+        self.assertFalse(certified_site(bad, site, facts))
+        with self.assertRaises(MirVerifyError):
+            verify_program(MirProgram((bad,), prog.structs, prog.enums, prog.owning))
+
     def test_cert_note_contains_build_decisions(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-decisions-cert-") as tmp:
             folder = Path(tmp)

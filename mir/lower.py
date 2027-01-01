@@ -29,7 +29,7 @@ from core.decisions import ensure_id, require_id, structural_slots
 from core.ops import mir_move_operands, mir_required_moved
 from sema.common import int_range
 from mir.aggregates import TypeTable
-from mir.bounds_proof import filter_proven_evidence
+from mir.bounds_proof import filter_proven_evidence, static_guard_evidence
 from mir.builtins import DESTRUCTIVE_KINDS, SUPPORTED_KINDS as BUILTIN_KINDS
 from mir.ir import (
     Alias, Binary as MirBinary, Block, Branch, Builtin, Call as MirCall, Cast as MirCast,
@@ -2726,7 +2726,7 @@ class _Builder:
         if ret is not None:
             self._require_type(ret, e)
         dest = None if ret is None else self._temp(ret, "_invoke", owned=self.types.is_owned(ret))
-        self._emit(Invoke(dest, func, tuple(args), ret))
+        self._emit(Invoke(dest, func, tuple(args), ret, e.node_id))
         return dest
 
     def _inout_place_temp(self, expr, node):
@@ -2837,6 +2837,23 @@ class _Builder:
         evidence = tuple(sorted((node, tuple(pairs)) for node, pairs in self.check_evidence.items()))
         fn = MirFunction(self.name, params, self.ret, tuple(self.locals), blocks, "entry",
                          self.tf.ast.node_id, tuple(self.param_modes), evidence)
+        static_ev = static_guard_evidence(fn)
+        if static_ev:
+            merged = {site: dict(pairs) for site, pairs in fn.check_evidence}
+            changed = False
+            for site, pairs in static_ev:
+                facts = dict(pairs)
+                old = merged.get(site)
+                if old is None:
+                    merged[site] = facts
+                    changed = True
+                elif old.get("status") == "unproven" and facts.get("rule") == "const_slice_guard":
+                    merged[site] = facts
+                    changed = True
+            if changed:
+                evidence = tuple(sorted((site, tuple((k, facts[k]) for k in sorted(facts)))
+                                        for site, facts in merged.items()))
+                fn = replace(fn, check_evidence=evidence)
         checked = filter_proven_evidence(fn)
         if checked != evidence:
             fn = replace(fn, check_evidence=checked)

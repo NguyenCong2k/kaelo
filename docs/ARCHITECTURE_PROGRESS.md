@@ -260,9 +260,21 @@ Tr?ng th?i: **?? ho?n t?t v? nghi?m thu c?c b?** (bao g?m hai ph?t hi?n ki?m to?
   - kh?ng c? evidence: `validate_evidence({})` 0.0005 ms, unproven 0.0014 ms, `verify_program` d?ng **0** analysis (???ng c? ?p d?ng analysis 0.0134 ms ? nhanh h?n ~10? v? kh?ng c?n CFG work);
   - c? evidence (12 site trong 1 v?ng l?p): cold `validate_evidence` 1.1182 ms d?ng ??ng **1** analysis; warm 0.0892 ms; `certified_site` 12 site 0.1104 ms (d?ng chung cache).
 
-### Ghi nh?n gi?i h?n
+### B? sung ho?n thi?n Giai ?o?n 6 ? overflow / shift / div / null / slice guard
 
-- Registry hi?n c? m?t rule certificate ho?n ch?nh (`loop_range_bounds` v1); c?c lo?i b?ng ch?ng kh?c (overflow/shift/div/null/slice guard) ?? c? khung `Evidence`/rule version nh?ng ch?a c? producer/checker ri?ng trong giai ?o?n n?y.
+- `core/evidence.py`: th?m `EVIDENCE_KINDS` (`require`, `ensure`, `bounds`, `overflow`, `shift`, `div`, `null_guard`, `slice_guard`) v? `EVIDENCE_RULE_KINDS` ?nh x? rule -> lo?i; `Evidence` l? c?u tr?c chu?n d?ng chung cho m?i lo?i.
+- `mir/bounds_proof.py`: registry m? r?ng th?nh 4 rule versioned v1:
+  - `loop_range_bounds` (bounds, checker CFG c?);
+  - `const_arith_safe` (overflow/div/shift): checker ??c l?p t?m ??ng instruction `Binary`/`Unary` t?i `site`, t? ph?n gi?i to?n h?ng h?ng t? CFG (`Const`/`Copy`/`Alias`), ki?m `+ - *` kh?ng tr?n theo `int_range`, `/ %` chia kh?c 0 v? kh?ng `min / -1`, `<< >>` l??ng d?ch trong `[0, bits)`, `-` ??n kh?ng tr?n;
+  - `fnref_nonnull` (null guard): ki?m `Invoke` t?i `site` c? local h?m truy v? ??ng m?t `FnRef` (kh?ng null) v?i `callee` kh?p;
+  - `const_slice_guard` (slice guard): ki?m `__getitem`/`__setitem` t?i `check_site`, truy receiver v? `__const_seq`/`array_of` c? ?? d?i h?ng v? index h?ng trong `[0, length)`.
+- **Producer th?ng nh?t**: `static_guard_evidence(fn)` ?? xu?t ch?ng ch? t? CFG MIR; `mir/lower.py` g?p v?o `check_evidence` (ch? n?ng c?p entry `unproven` b?ng `const_slice_guard`, kh?ng ghi ?? ch?ng ch? kh?c), sau ?? `filter_proven_evidence`/`verify_program` ki?m ch?ng l?i ??c l?p. `Invoke` c? `site` ?? g?n ch?ng ch? null guard; `Binary`/`Unary` ?? c? `site`.
+- **Ki?m ch?ng ti?u c?c** (`test_versioned_rules_for_arith_null_and_slice_guards`): s?a `guard`/`op`/`typ`/`rule_version`/`index`/`length`/`callee` ??u b? t? ch?i; s?a CFG (??i literal `20 -> 40` l?m tr?n `i8`, ??i index `0 -> 5`, ??i `FnRef` callee) l?m `certified_site` False v? `verify_program` n?m `MirVerifyError`.
+- **B?ng ch?ng t?ng h?p**: `tests.test_decisions tests.test_mir tests.test_mir_pilot tests.test_architecture tests.test_obligations` ? `Ran 67 tests in 74.999s ... OK`; benchmark evidence gi? nguy?n (kh?ng evidence: 0 analysis build; 12 site: 1 build cold, warm 0.1133 ms).
+
+### Ghi nh?n gi?i h?n c?n l?i
+
+- Producer `static_guard_evidence` m?i ph? h?ng s?/array literal/index h?ng/FnRef ??n; phi?n b?n ch?ng ch? cho `Vec` literal sau `vec_push` ho?c guard null c?a Option/box ch?a c? rule ri?ng (v?n gi? ki?m tra runtime, kh?ng b? check).
 - `assumptions` hi?n l? c?c fact c?a ch?ng ch? (v? d? `sema_loop_range=0..<len`); v?i require l? c?c `plan_*` fact khi c?.
 
 ## Giai ?o?n 7 ? Contract, prover v? ph?n t?ch d?ng MIR

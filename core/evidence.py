@@ -22,6 +22,20 @@ RULE_VERSIONS = {
     "loop_range_bounds": 1,
 }
 
+# Unified categories covered by Evidence records (Phase 6): contracts,
+# bounds, arithmetic guards and null/slice guards all use the same canonical
+# record and versioned checks instead of ad-hoc per-check descriptions.
+EVIDENCE_KINDS = frozenset({
+    "require", "ensure", "bounds", "overflow", "shift", "div",
+    "null_guard", "slice_guard",
+})
+EVIDENCE_RULE_KINDS = {
+    "loop_range_bounds": "bounds",
+    "const_arith_safe": "overflow/shift/div",
+    "fnref_nonnull": "null_guard",
+    "const_slice_guard": "slice_guard",
+}
+
 PROOF_STATES = frozenset({"proven", "sema_only", "unproven", "not_evaluated"})
 CERTIFICATE_STATES = frozenset({"certified", "not_certified", "not_applicable"})
 SCOPES = frozenset({"function", "loop", "branch"})

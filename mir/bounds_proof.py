@@ -18,9 +18,11 @@ from __future__ import annotations
 
 from collections import OrderedDict
 
+from core.layout import INT_TYPES
 from core.types import slice_elem, vec_elem
+from sema.common import int_bits, int_range, is_unsigned
 from mir.ir import (
-    Alias, Binary, Branch, Builtin, Call, Compare, Const, Copy, Invoke, Jump,
+    Alias, Binary, Branch, Builtin, Call, Compare, Const, Copy, Invoke, Jump, Unary,
 )
 
 PROVEN_FACTS = frozenset({
@@ -31,6 +33,50 @@ UNPROVEN_FACTS = frozenset({"status", "rule", "reason"})
 _SAFE_VEC_KINDS = frozenset({"lib_len", "__getitem", "__setitem", "__iter_item"})
 _ANALYSIS_LIMIT = 64
 _ANALYSIS_BUILDS = 0
+
+
+CONST_ARITH_FACTS = frozenset({
+    "status", "rule", "rule_version", "guard", "op", "typ",
+})
+FNREF_FACTS = frozenset({"status", "rule", "rule_version", "callee"})
+CONST_SLICE_FACTS = frozenset({"status", "rule", "rule_version", "index", "length"})
+_ARITH_GUARDS = frozenset({"overflow", "div", "shift"})
+
+
+def _const_arith_shape(facts: dict[str, object]) -> str | None:
+    if set(facts) != CONST_ARITH_FACTS:
+        missing = sorted(CONST_ARITH_FACTS - set(facts))
+        extra = sorted(set(facts) - CONST_ARITH_FACTS)
+        return f"proven evidence is not a complete certificate (missing {missing}, extra {extra})"
+    if facts.get("guard") not in _ARITH_GUARDS:
+        return "arithmetic certificate has an unsupported guard"
+    if not isinstance(facts.get("op"), str) or not facts.get("op"):
+        return "arithmetic certificate has malformed op"
+    typ = facts.get("typ")
+    if not isinstance(typ, str) or not typ:
+        return "arithmetic certificate has malformed typ"
+    return None
+
+
+def _fnref_shape(facts: dict[str, object]) -> str | None:
+    if set(facts) != FNREF_FACTS:
+        missing = sorted(FNREF_FACTS - set(facts))
+        extra = sorted(set(facts) - FNREF_FACTS)
+        return f"proven evidence is not a complete certificate (missing {missing}, extra {extra})"
+    if not isinstance(facts.get("callee"), str) or not facts.get("callee"):
+        return "null-guard certificate has malformed callee"
+    return None
+
+
+def _const_slice_shape(facts: dict[str, object]) -> str | None:
+    if set(facts) != CONST_SLICE_FACTS:
+        missing = sorted(CONST_SLICE_FACTS - set(facts))
+        extra = sorted(set(facts) - CONST_SLICE_FACTS)
+        return f"proven evidence is not a complete certificate (missing {missing}, extra {extra})"
+    index, length = facts.get("index"), facts.get("length")
+    if type(index) is not int or type(length) is not int or index < 0 or length <= index:
+        return "slice-guard certificate has malformed index/length"
+    return None
 
 
 def _loop_range_shape(facts: dict[str, object]) -> str | None:
@@ -58,6 +104,22 @@ CERTIFICATE_RULES = {
     "loop_range_bounds": {
         "versions": (1,),
         "shape": _loop_range_shape,
+        "kind": "bounds",
+    },
+    "const_arith_safe": {
+        "versions": (1,),
+        "shape": _const_arith_shape,
+        "kind": "overflow/shift/div",
+    },
+    "fnref_nonnull": {
+        "versions": (1,),
+        "shape": _fnref_shape,
+        "kind": "null_guard",
+    },
+    "const_slice_guard": {
+        "versions": (1,),
+        "shape": _const_slice_shape,
+        "kind": "slice_guard",
     },
 }
 
@@ -534,6 +596,117 @@ def site_ops(fn, site: int) -> list[tuple[str, int, object]]:
     return out
 
 
+def _site_instructions(fn, site: int, kinds) -> list[object]:
+    out = []
+    for block in fn.blocks:
+        for instr in block.instructions:
+            if isinstance(instr, kinds) and getattr(instr, "site", None) == site:
+                out.append(instr)
+    return out
+
+
+def _int_type(typ) -> bool:
+    return isinstance(typ, str) and typ in INT_TYPES
+
+
+def _arith_safe(instr, guard: str, const_of) -> bool:
+    """Re-derive that a checked integer operation cannot trap."""
+    if not _int_type(getattr(instr, "typ", None)):
+        return False
+    if isinstance(instr, Binary):
+        op, typ = instr.op, instr.typ
+        if guard == "overflow":
+            if op not in ("+", "-", "*"):
+                return False
+            a, b = const_of(instr.left), const_of(instr.right)
+            if a is None or b is None:
+                return False
+            value = a + b if op == "+" else (a - b if op == "-" else a * b)
+            lo, hi = int_range(typ)
+            return lo <= value <= hi
+        if guard == "div":
+            if op not in ("/", "%"):
+                return False
+            b = const_of(instr.right)
+            if b is None or b == 0:
+                return False
+            if is_unsigned(typ) or b != -1:
+                return True
+            a = const_of(instr.left)
+            return a is not None and a != -(1 << (int_bits(typ) - 1))
+        if guard == "shift":
+            if op not in ("<<", ">>"):
+                return False
+            b = const_of(instr.right)
+            return b is not None and 0 <= b < int_bits(typ)
+        return False
+    if isinstance(instr, Unary) and guard == "overflow" and instr.op == "-":
+        a = const_of(instr.operand)
+        if a is None:
+            return False
+        lo, hi = int_range(instr.typ)
+        return lo <= -a <= hi
+    return False
+
+
+def _check_const_arith(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
+    candidates = [ins for ins in _site_instructions(fn, site, (Binary, Unary))
+                  if ins.op == facts.get("op") and ins.typ == facts.get("typ")]
+    if len(candidates) != 1:
+        return "arithmetic certificate site does not match exactly one MIR instruction"
+    if not _arith_safe(candidates[0], facts.get("guard"), analysis.const_int):
+        return "MIR CFG does not prove the claimed arithmetic guard"
+    return None
+
+
+def _check_fnref(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
+    invokes = [ins for ins in _site_instructions(fn, site, (Invoke,))]
+    if not invokes:
+        return "null-guard certificate has no Invoke instruction at this site"
+    from mir.ir import FnRef
+    for inv in invokes:
+        target = _origin_instruction(analysis, inv.func, (FnRef,))
+        if target is None or target.callee != facts.get("callee"):
+            return "MIR CFG does not prove the function pointer is a non-null FnRef of this callee"
+    return None
+
+
+def _origin_instruction(analysis: _Analysis, lid: int, kinds, depth: int = 0):
+    if depth > 32:
+        return None
+    defs = analysis.defs.get(lid, [])
+    if len(defs) != 1:
+        return None
+    instr = defs[0][2]
+    if isinstance(instr, kinds):
+        return instr
+    if isinstance(instr, (Copy, Alias)):
+        return _origin_instruction(analysis, instr.source, kinds, depth + 1)
+    return None
+
+
+def _check_const_slice(fn, site: int, facts: dict, analysis: _Analysis) -> str | None:
+    ops = site_ops(fn, site)
+    if not ops:
+        return "slice-guard certificate has no check site instruction"
+    for _block, _pos, instr in ops:
+        seq = _origin_instruction(analysis, instr.args[0], (Builtin,))
+        if seq is None or seq.kind not in ("__const_seq", "array_of"):
+            return "slice-guard receiver is not a constant sequence in the MIR CFG"
+        if seq.kind == "__const_seq":
+            length = len(seq.args)
+        else:
+            length = dict(seq.meta).get("len")
+            if type(length) is not int:
+                return "constant array length is missing"
+        index = analysis.const_int(instr.args[1])
+        if length != facts.get("length") or index is None or index != facts.get("index"):
+            return "slice-guard certificate does not match the constant sequence/index"
+        if not 0 <= index < length:
+            return "constant slice index is out of range"
+    return None
+
+
 def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:
     if _shape_error(facts) is not None:
         return _shape_error(facts)
@@ -543,16 +716,24 @@ def _proof_problem(fn, site: int, facts: dict[str, object]) -> str | None:
     key = (site, tuple(sorted(facts.items())))
     if key in analysis._certified:
         return analysis._certified[key]
-    ops = site_ops(fn, site)
-    if not ops:
-        problem = "proven evidence has no check site instruction"
-    else:
-        rule = facts.get("rule")
-        version = facts.get("rule_version")
-        if (rule, version) != ("loop_range_bounds", 1):
-            problem = f"no independent checker for rule {rule!r} version {version!r}"
+    rule = facts.get("rule")
+    version = facts.get("rule_version")
+    if version != 1:
+        problem = f"no independent checker for rule {rule!r} version {version!r}"
+    elif rule == "loop_range_bounds":
+        ops = site_ops(fn, site)
+        if not ops:
+            problem = "proven evidence has no check site instruction"
         else:
             problem = _Proof(fn, ops, facts, analysis).prove()
+    elif rule == "const_arith_safe":
+        problem = _check_const_arith(fn, site, facts, analysis)
+    elif rule == "fnref_nonnull":
+        problem = _check_fnref(fn, site, facts, analysis)
+    elif rule == "const_slice_guard":
+        problem = _check_const_slice(fn, site, facts, analysis)
+    else:
+        problem = f"no independent checker for rule {rule!r} version {version!r}"
     analysis._certified[key] = problem
     return problem
 
@@ -581,6 +762,109 @@ def validate_evidence(fn, evidence: dict[int, dict[str, object]]) -> None:
             problem = _proof_problem(fn, site, facts)
             if problem is not None:
                 raise ValueError(f"check_evidence for node {site}: {problem}")
+
+
+def _scan_defs(fn) -> dict[int, list[object]]:
+    defs: dict[int, list[object]] = {}
+    for block in fn.blocks:
+        for instr in block.instructions:
+            for lid in _writes(instr):
+                defs.setdefault(lid, []).append(instr)
+    return defs
+
+
+def _const_from_defs(defs, lid: int, depth: int = 0) -> int | None:
+    if depth > 16:
+        return None
+    ds = defs.get(lid, [])
+    if len(ds) != 1:
+        return None
+    instr = ds[0]
+    if isinstance(instr, Const) and type(instr.value) is int:
+        return instr.value
+    if isinstance(instr, (Copy, Alias)):
+        return _const_from_defs(defs, instr.source, depth + 1)
+    return None
+
+
+def _origin_from_defs(defs, lid: int, kinds, depth: int = 0):
+    if depth > 16:
+        return None
+    ds = defs.get(lid, [])
+    if len(ds) != 1:
+        return None
+    instr = ds[0]
+    if isinstance(instr, kinds):
+        return instr
+    if isinstance(instr, (Copy, Alias)):
+        return _origin_from_defs(defs, instr.source, kinds, depth + 1)
+    return None
+
+
+def static_guard_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]], ...]:
+    """Derive certificates for statically safe arithmetic/null/slice guards.
+
+    These are claims proposed from the lowered CFG; the verifier still
+    re-checks each one through the versioned rule registry before trusting it.
+    """
+    from mir.ir import FnRef
+    defs = _scan_defs(fn)
+    const_of = lambda lid: _const_from_defs(defs, lid)
+    found: dict[int, dict[str, object] | None] = {}
+
+    def propose(site: int, facts: dict[str, object]) -> None:
+        if site in found:
+            found[site] = None   # ambiguous site: never guess
+        else:
+            found[site] = facts
+
+    for block in fn.blocks:
+        for instr in block.instructions:
+            if isinstance(instr, Binary) and instr.site is not None:
+                op = instr.op
+                guard = ("overflow" if op in ("+", "-", "*")
+                         else "div" if op in ("/", "%")
+                         else "shift" if op in ("<<", ">>") else None)
+                if guard and _arith_safe(instr, guard, const_of):
+                    propose(instr.site, {
+                        "status": "proven_sema", "rule": "const_arith_safe",
+                        "rule_version": 1, "guard": guard, "op": op, "typ": instr.typ,
+                    })
+            elif isinstance(instr, Unary) and instr.site is not None and instr.op == "-":
+                if _arith_safe(instr, "overflow", const_of):
+                    propose(instr.site, {
+                        "status": "proven_sema", "rule": "const_arith_safe",
+                        "rule_version": 1, "guard": "overflow", "op": "-", "typ": instr.typ,
+                    })
+            elif isinstance(instr, Invoke) and instr.site is not None:
+                target = _origin_from_defs(defs, instr.func, (FnRef,))
+                if target is not None:
+                    propose(instr.site, {
+                        "status": "proven_sema", "rule": "fnref_nonnull",
+                        "rule_version": 1, "callee": target.callee,
+                    })
+            elif isinstance(instr, Builtin) and instr.kind in ("__getitem", "__setitem"):
+                site = dict(instr.meta).get("check_site")
+                if type(site) is not int or not instr.args:
+                    continue
+                seq = _origin_from_defs(defs, instr.args[0], (Builtin,))
+                if seq is None or seq.kind not in ("__const_seq", "array_of") or len(instr.args) < 2:
+                    continue
+                length = (len(seq.args) if seq.kind == "__const_seq"
+                          else dict(seq.meta).get("len"))
+                if type(length) is not int:
+                    continue
+                index = const_of(instr.args[1])
+                if index is not None and 0 <= index < length:
+                    propose(site, {
+                        "status": "proven_sema", "rule": "const_slice_guard",
+                        "rule_version": 1, "index": index, "length": length,
+                    })
+    out = []
+    for site, facts in sorted(found.items()):
+        if facts is not None:
+            out.append((site, tuple((k, facts[k]) for k in sorted(facts))))
+    return tuple(out)
 
 
 def filter_proven_evidence(fn) -> tuple[tuple[int, tuple[tuple[str, object], ...]], ...]:

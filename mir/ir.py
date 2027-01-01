@@ -259,6 +259,7 @@ class Invoke:
     func: int
     args: tuple[int, ...]
     return_type: str | None
+    site: int | None = None  # source Call node id for diagnostics/evidence (optional)
 
 
 Instruction = (
