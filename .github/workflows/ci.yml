@@ -48,11 +48,7 @@ jobs:
           clang --version | grep -E 'clang version 22[.]'
           command -v ld.lld
           ld.lld --version | grep -E 'LLD 22[.]'
-      - name: Architecture and core checks
-        run: |
-          python3 -B -m unittest tests/test_architecture.py
-          python3 -B tests/run_tests.py -k "test_a_light_check"
-          python3 -B tests/run_tests.py -k "test_prove"
-          python3 -B tests/run_tests.py -k "test_mcp"
-          python3 -B tests/run_tests.py -k "test_lsp"
-          python3 -B tests/run_tests.py -k "test_memory"
+      - name: Architecture checks
+        run: python3 -B -m unittest tests/test_architecture.py
+      - name: Run Kaelo test suite
+        run: python3 -B tests/run_tests.py -j 4
