@@ -410,3 +410,10 @@ Tr?ng th?i: **gi? AST codegen d?ng chung c? l? do; ch?a x?a nh?nh n?o**.
 - **Kiến trúc**: `tests/test_architecture.py` mở `MAY_USE["tools"]` cho phép `mir` (import lazy trong prover, không đưa MIR lowering vào đường `kaelo check` top-level; test `checking_needs_neither_interpreter_nor_llvm` vẫn xanh).
 - **Bằng chứng**: `tests.test_decisions tests.test_obligations tests.test_architecture` → **Ran 40 tests in 39.214s ... OK**; `tests.test_prove tests.test_mir_pilot` → **Ran 47 tests in 121.100s ... OK** (gồm `test_strict_prepending_ensure_does_not_change_old_ensure_identity`).
 - **Giới hạn còn lại**: prover vẫn phân tích biểu thức/vòng lặp/số học từ AST (MIR mới cung cấp obligation facts/ensure ids); call obligations giữ định danh riêng chưa gộp vào `require_id` của MIR; `ContractPlan` vẫn chưa có đầy đủ trạng thái `hoisted`/`disabled_by_configuration` cho từng obligation.
+
+### Mở rộng nhóm (3): bounded `slice_view` (`a[lo..hi]`, cắt slice)
+
+- **Pilot**: `codegen/mir_pilot.py` chấp nhận `slice_view` có biên trên `Array`/`Slice`: chuyển `lo`,`hi` về `i64`, kiểm `lo <= hi && hi <= len` (guard `slice bounds out of range`, cùng message/vị trí AST nhờ `meta["site"]`), rồi `getelementptr` tại `lo`, độ dài `hi - lo`; hỗ trợ cả view từ fixed array và từ slice khác.
+- **MIR lowering**: `meta_extra={"site": e.node_id}` mở rộng cho method `slice_view` (giữ cho `slice_fill`/`slice_swap`/`slice_copy_from_slice`).
+- **Kiểm chứng**: test mới `test_pilot_bounded_slice_views_match_ast`: view `[1..4]` từ fixed array, cắt tiếp `s[1..3]`, view từ `as_mut_slice`, native debug/release AST↔pilot khớp (`352`); trap `a[1..9]` khớp cả message + dòng/cột (`case.klo:2:11`). `tests.test_mir_pilot tests.test_mir_parity tests.test_architecture` → **Ran 34 tests in 107.265s ... OK**; `tests.test_mir_pilot` 15 test OK.
+- **Giới hạn còn lại**: split_at đã dùng slice_view bounded thành công; Vec/closure capture/parallel vẫn fallback AST.

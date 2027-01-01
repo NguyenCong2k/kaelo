@@ -514,6 +514,48 @@ class MirPilot(unittest.TestCase):
             self.assertEqual(outcomes[0], outcomes[1], f"trap debug={debug}")
             self.assertIn("index out of bounds", outcomes[0][2] + outcomes[0][1])
 
+    def test_pilot_bounded_slice_views_match_ast(self):
+        source = "\n".join([
+            "fn f(n: int) -> int { var a: [int; 5] = [1, 2, 3, 4, 5]",
+            "  let s = a[1..4]",
+            "  let t = s[1..3]",
+            "  var b: [int; 3] = [9, 8, 7]",
+            "  let w = b.as_mut_slice()",
+            "  let u = w[0..2]",
+            "  return t[0] * 100 + t[1] * 10 + u[1] + n }",
+            "fn main() -> int { f(4) }",
+            "",
+        ])
+        _typed, text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["f"])
+        self.assertIn("icmp ule i64", text)   # bounds guard for lo <= hi <= len
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"bslice_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+        trap = "\n".join([
+            "fn f() -> int { var a: [int; 4] = [1, 2, 3, 4]",
+            "  let s = a[1..9]",
+            "  s[0] }",
+            "fn main() -> int { f() }",
+            "",
+        ])
+        for debug in (False, True):
+            outcomes = []
+            for pilot in (False, True):
+                done, exe = _build(trap, f"bslice_trap_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                outcomes.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(outcomes[0], outcomes[1], f"trap debug={debug}")
+            self.assertIn("slice bounds out of range", outcomes[0][2] + outcomes[0][1])
+
     def test_pilot_function_pointer_calls_match_ast(self):
         source = "\n".join([
             "fn half(x: int) -> int { x / 2 }",

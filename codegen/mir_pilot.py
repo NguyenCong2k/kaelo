@@ -355,10 +355,11 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                 if instr.kind == "slice_view":
                     if typed is None:
                         return "slice_view requires a typed program"
-                    if not instr.has_receiver or len(instr.args) != 1:
+                    if not instr.has_receiver or not instr.args:
                         return "slice_view receiver"
-                    if not bool(dict(instr.meta).get("full")):
-                        return "bounded slice_view outside pilot"
+                    full = bool(dict(instr.meta).get("full"))
+                    if len(instr.args) != (1 if full else 3):
+                        return "slice_view arity"
                     recv = locals_.get(instr.args[0])
                     if recv is None:
                         return "slice_view receiver type"
@@ -372,6 +373,11 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                         return "slice_view result type"
                     if instr.dest not in locals_ or locals_[instr.dest].typ != instr.result_typ:
                         return "slice_view destination type"
+                    if not full:
+                        for lid in instr.args[1:]:
+                            bloc = locals_.get(lid)
+                            if bloc is None or not _is_int(bloc.typ):
+                                return "slice_view bound type"
                     continue
                 if instr.kind in ("slice_first", "slice_last"):
                     if typed is None:
@@ -1205,14 +1211,30 @@ def _emit_instr(p: _MirPilot, instr) -> None:
         if instr.kind == "slice_view":
             recv = instr.args[0]
             recv_typ = p.locals[recv].typ
+            full = bool(dict(instr.meta).get("full"))
             if _is_slice(recv_typ):
-                sp, sn = p._slice_of(recv)
+                base, length = p._slice_of(recv)
+                elem = slice_elem(recv_typ)
             else:
                 elem, count = _array_parts(recv_typ)
                 arr_ty = em.ll_type(recv_typ)
-                sp = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 0", "slv")
-                sn = str(count)
-            p._store_slice(instr.dest, sp, sn)
+                base = p.let(f"getelementptr inbounds {arr_ty}, ptr {p.addr(recv)}, i64 0, i64 0", "slv")
+                length = str(count)
+            if full:
+                p._store_slice(instr.dest, base, length)
+                return
+            lo = p._to_i64(p._load(instr.args[1]), p.locals[instr.args[1]].typ)
+            hi = p._to_i64(p._load(instr.args[2]), p.locals[instr.args[2]].typ)
+            ok1 = p.let(f"icmp ule i64 {lo}, {hi}", "slok1")
+            ok2 = p.let(f"icmp ule i64 {hi}, {length}", "slok2")
+            ok = p.let(f"and i1 {ok1}, {ok2}", "slok")
+            bad = p.let(f"xor i1 {ok}, true", "slbad")
+            site = dict(instr.meta).get("site")
+            node = p.node_for(site) if site is not None else p.em.fn
+            p.guard(bad, "slice bounds out of range", node)
+            sp = p.let(f"getelementptr inbounds {em.ll_type(elem)}, ptr {base}, i64 {lo}", "sptr")
+            ln = p.let(f"sub i64 {hi}, {lo}", "slen")
+            p._store_slice(instr.dest, sp, ln)
             return
         if instr.kind == "array_of":
             elem, count = _array_parts(instr.result_typ)
