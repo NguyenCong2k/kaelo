@@ -804,3 +804,8 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 - `mir/verify.py`: `verify_function` 779→16 dòng. Thêm `_Verify` (state `defined`/`writes`/`local`), `_verify_header` (47), `_verify_evidence`, `_verify_blocks`, `_verify_terminator`, `_verify_definitions`, `_verify_definite_assignment` (71), `_reads_of`/`_writes_of`/`_kills_of`, và 25 `_check_<instruction>` (lớn nhất `_check_builtin` 70, `_check_call` 63) tra qua `_HANDLERS[type(instr)]`; body từng handler giữ nguyên mã kiểm tra cũ để không đổi hành vi/thông báo lỗi.
 - `mir/builtins.py`: `execute` 628→8 dòng, giữ `_Exec` (recv/rest/rtypes/rtype/targs/callback) + 6 handler `_execute_core` (68), `_execute_vectors` (131), `_execute_sequences` (107), `_execute_maps` (110), `_execute_shared` (74), `_execute_text` (145) và bảng `_EXEC_HANDLERS` phủ đúng 96 `SUPPORTED_KINDS`.
 - Kiểm chứng: `tests.test_mir tests.test_stdlib_parity tests.test_mir_pilot` → **Ran 52 tests in 95.407s OK**; `tests.test_mir` riêng sau khi tách verifier → **Ran 19 tests in 2.755s OK**; architecture/ops contract giữ nguyên.
+
+#### P2 — Tách `_run_function` của MIR interpreter
+
+- `mir/interpret.py`: `_run_function` 346→~50 dòng (kiểm depth/arity, tạo `_Run`, vòng block + terminator). `_Run` giữ env/locals/blocks/funcs/budget/capture/depth và các method `read`, `destroy` (đệ quy drop), `drop_local`; instruction tra qua `_RUN_HANDLERS[type(instr)]` với 26 handler `_run_<kind>` (lớn nhất `_run_builtin` ~58 dòng); terminator vẫn trong `_run_function`.
+- Kiểm chứng: `tests.test_mir tests.test_same_everywhere` → **Ran 20 tests in 105.944s OK**.
