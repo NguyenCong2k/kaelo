@@ -296,6 +296,8 @@ class Unreachable:
 class Trap:
     """A deliberate runtime stop reached on purpose (failed contract, impossible match arm, ...)."""
     reason: str = "trap"
+    site: int | None = None
+    obligation_id: str | None = None
 
 
 @dataclass(frozen=True)

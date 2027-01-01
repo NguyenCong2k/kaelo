@@ -647,6 +647,50 @@ class Decisions(unittest.TestCase):
         with self.assertRaises(Exception):
             verify_program(bad_prog)
 
+    def test_mir_facts_match_contract_obligation_ids_and_ensure_decisions(self):
+        from mir import lower_program
+        from mir.facts import contract_obligations, function_facts
+
+        source = _source(
+            "fn inc(n: int) -> int",
+            "  require n >= 0",
+            "  ensure result == old(n) + 1",
+            "{ n + 1 }",
+            "fn main() -> int { inc(4) }",
+        )
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["inc"])
+        fn = program.function("inc")
+        obligations = contract_obligations(fn)
+        self.assertEqual(["require", "ensure"], [o.kind for o in obligations])
+        self.assertTrue(obligations[1].obligation_id.startswith("inc|ensure|0|"))
+        facts = function_facts(fn)
+        self.assertEqual(obligations, facts.contracts)
+        self.assertEqual("inc", facts.name)
+        self.assertGreaterEqual(facts.blocks, 4)
+        for profile, pilot in (("debug", True), ("debug", False),
+                               ("release", True), ("release", False)):
+            _t, _text, _result, report = _generate(source, profile=profile, mir_pilot=pilot)
+            req = next(c for c in report["checks"]
+                       if c["function"] == "inc" and c["kind"] == "require")
+            ensure = next(c for c in report["checks"]
+                          if c["function"] == "inc" and c["kind"] == "ensure")
+            self.assertEqual(obligations[0].obligation_id, req["obligation_id"])
+            self.assertEqual(obligations[1].obligation_id, ensure["obligation_id"])
+            self.assertEqual("ensure_plan", ensure["rule"])
+            self.assertEqual(1, ensure["rule_version"])
+            if profile == "debug":
+                self.assertEqual(("kept", "debug_profile"),
+                                 (ensure["outcome"], ensure["reason"]))
+            else:
+                self.assertEqual(("removed", "release_profile_default"),
+                                 (ensure["outcome"], ensure["reason"]))
+            if pilot:
+                self.assertEqual("mir", _result.pilot["inc"])
+            else:
+                self.assertEqual("pilot disabled", _result.pilot["inc"])
+
     def test_cert_note_contains_build_decisions(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-decisions-cert-") as tmp:
             folder = Path(tmp)

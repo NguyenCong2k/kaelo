@@ -136,8 +136,9 @@ class MirPilot(unittest.TestCase):
         _typed, _text, result, _report = _generate(source, pilot=True)
         self.assertEqual("mir", result.pilot["plain"])
         self.assertEqual("mir", result.pilot["loop"])
+        # Contracts are lowered to MIR (Trap + obligation_id) and use the same pilot path.
+        self.assertEqual("mir", result.pilot["with_contract"])
         # `Box.get` arrives as a method canonical, everything else gives a clear reason.
-        self.assertIn("attributes or contracts", result.pilot["with_contract"])
         self.assertIn("parameter v type Vec[i64]", result.pilot["takes_vec"])
         self.assertIn("source node Call outside pilot", result.pilot["calls"])
         self.assertIn("with_array", result.pilot)
@@ -149,6 +150,71 @@ class MirPilot(unittest.TestCase):
         _typed, _text, old, _report = _generate(source, pilot=False)
         self.assertTrue(all(v == "pilot disabled" for v in old.pilot.values()))
         self.assertIn("source node Call outside pilot", result.pilot["calls"])
+
+    def test_pilot_contracts_require_ensure_old_match_ast(self):
+        source = "\n".join([
+            "fn inc(n: int) -> int",
+            "  require n >= 0",
+            "  ensure result == old(n) + 1",
+            "{ n + 1 }",
+            "fn main() -> int { inc(4) }",
+            "",
+        ])
+        bad_call = source.replace("inc(4)", "inc(-1)")
+        bad_ensure = "\n".join([
+            "fn bad(n: int) -> int",
+            "  ensure result > n",
+            "{ n }",
+            "fn main() -> int { bad(5) }",
+            "",
+        ])
+        for debug in (False, True):
+            for snippet, name in ((source, "ok"), (bad_call, "req"), (bad_ensure, "ens")):
+                done, exe = _build(snippet, f"contract_{name}_{'dbg' if debug else 'rel'}",
+                                   pilot=True, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+                built = []
+                for pilot in (False, True):
+                    d, e = _build(snippet, f"contract_{name}_{'dbg' if debug else 'rel'}_{'p' if pilot else 'a'}",
+                                  pilot=pilot, debug=debug)
+                    self.assertEqual(0, d.returncode, d.stdout[-1500:] + d.stderr[-1500:])
+                    ran = subprocess.run([str(e)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                    built.append((ran.returncode, ran.stdout, ran.stderr))
+                self.assertEqual(built[0], built[1],
+                                 f"{name} debug={debug} pilot differs from AST")
+        # Debug native runs stop with the same contract message/location as AST builds.
+        for snippet, expected, label in (
+                (bad_call, "'require n >= 0' does not hold in 'inc'", "req_msg"),
+                (bad_ensure, "'ensure result > n' does not hold in 'bad'", "ens_msg")):
+            done, exe = _build(snippet, label, pilot=True, debug=True)
+            self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+            ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertNotEqual(0, ran.returncode, label)
+            self.assertIn(expected, ran.stdout + ran.stderr, label)
+        _typed, text, result, report = _generate(source, pilot=True, profile="debug")
+        self.assertEqual("mir", result.pilot["inc"])
+        self.assertIn("icmp sge i64", text)   # require n >= 0 lowered to a real comparison
+        self.assertIn("icmp eq i64", text)    # ensure result == old(n) + 1 comparison
+        req = next(c for c in report["checks"] if c["function"] == "inc" and c["kind"] == "require")
+        self.assertEqual(("kept", "debug_profile"), (req["outcome"], req["reason"]))
+        self.assertEqual(req["id"], req["obligation_id"])
+        # The same contract clauses use stable obligation ids in the MIR Trap terminators.
+        from cases import check
+        from mir import lower_program
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["inc"],
+                                contract_policy={"inc": {"requires": (0,), "ensures": (0,)}})
+        fn = program.function("inc")
+        traps = [b.terminator for b in fn.blocks if type(b.terminator).__name__ == "Trap"]
+        self.assertEqual(2, len(traps))
+        self.assertEqual(req["obligation_id"], traps[0].obligation_id)
+        self.assertTrue(traps[1].obligation_id.startswith("inc|ensure|0|"))
+        self.assertIsNotNone(traps[0].site)
+        # Release default omits the require (policy) exactly like AST codegen.
+        _t, rel_text, rel_result, _rep = _generate(source, pilot=True, profile="release")
+        self.assertEqual("mir", rel_result.pilot["inc"])
+        self.assertNotIn("'require n >= 0' does not hold", rel_text)
 
     def test_pilot_native_values_memory_and_traps_match_ast(self):
         for debug in (False, True):

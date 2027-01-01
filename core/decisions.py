@@ -57,6 +57,10 @@ def bounds_id(function: str, slot: str, text: str) -> str:
     return f"{function}|bounds|{slot}|{_hash(text)}|v{DECISION_RULE_VERSION}"
 
 
+def ensure_id(function: str, index: int, text: str, slot: str) -> str:
+    return f"{function}|ensure|{index}|{_hash(text)}|{slot}|v{DECISION_RULE_VERSION}"
+
+
 # Human explanations for built builds; the code strings are the stable part.
 REQUIRE_REASONS = {
     "debug_profile": "profile debug keeps every contract check",
@@ -72,6 +76,16 @@ REQUIRE_REASONS = {
     "unchecked_entry_config": "configured to omit entry checks for C callers (--unchecked-entry)",
     "proven_at_all_callers": "every call site proves this requirement",
     "no_unproven_callers": "no call site leaves this requirement unproven",
+}
+
+ENSURE_REASONS = {
+    "debug_profile": "profile debug keeps every postcondition check",
+    "kept_ensure": "a postcondition is kept in this build (--keep-contracts / proven-only policy)",
+    "fast_mode_no_proofs": "built with --fast, so postcondition proofs are not trusted",
+    "release_profile_default": "release builds omit postcondition checks unless --keep-contracts is used",
+    "proven_at_all_callers": "the postcondition was proven and omitted",
+    "unproven_postcondition": "the postcondition is kept because it was not proven",
+    "disabled_by_configuration": "the postcondition check is omitted by the build configuration",
 }
 
 BOUNDS_REASONS = {
@@ -114,7 +128,8 @@ class DecisionLog:
                rule: str | None = None, rule_version: int | None = None,
                assumptions: tuple[str, ...] | None = None,
                source_span: dict | None = None, scope: str | None = None) -> None:
-        meanings = REQUIRE_REASONS if kind == "require" else BOUNDS_REASONS
+        meanings = (REQUIRE_REASONS if kind == "require"
+                    else ENSURE_REASONS if kind == "ensure" else BOUNDS_REASONS)
         explanation = meanings.get(reason, reason)
         entry = self._by_id.get(identity)
         evidence = dict(evidence or {})
@@ -127,7 +142,8 @@ class DecisionLog:
         raw_rule = evidence.get("sema_rule")
         if rule is None:
             rule = (str(raw_rule) if kind == "bounds" and raw_rule and raw_rule != "none"
-                    else ("bounds_check" if kind == "bounds" else "require_plan"))
+                    else ("bounds_check" if kind == "bounds"
+                          else "ensure_plan" if kind == "ensure" else "require_plan"))
         if rule_version is None:
             raw_version = evidence.get("sema_rule_version")
             rule_version = rule_version_for(
@@ -248,7 +264,7 @@ def _derive_sema_proof(kind: str, reason: str, evidence: dict) -> str:
         return "proven" if rule and rule != "none" else "unproven"
     if reason in ("proven_at_all_callers", "no_unproven_callers"):
         return "proven"
-    if reason in _REQUIRE_NOT_PROVEN:
+    if reason in _REQUIRE_NOT_PROVEN or reason == "unproven_postcondition":
         return "unproven"
     return "not_evaluated"
 

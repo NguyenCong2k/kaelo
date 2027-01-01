@@ -264,3 +264,30 @@ Tr?ng th?i: **?? ho?n t?t v? nghi?m thu c?c b?** (bao g?m hai ph?t hi?n ki?m to?
 
 - Registry hi?n c? m?t rule certificate ho?n ch?nh (`loop_range_bounds` v1); c?c lo?i b?ng ch?ng kh?c (overflow/shift/div/null/slice guard) ?? c? khung `Evidence`/rule version nh?ng ch?a c? producer/checker ri?ng trong giai ?o?n n?y.
 - `assumptions` hi?n l? c?c fact c?a ch?ng ch? (v? d? `sema_loop_range=0..<len`); v?i require l? c?c `plan_*` fact khi c?.
+
+## Giai ?o?n 7 ? Contract, prover v? ph?n t?ch d?ng MIR
+
+Tr?ng th?i: **ho?n t?t ph?n n?n t?ng (lowering h?p ??ng d?ng chung + obligation_id + facts)**; prover v?n ??c bi?u th?c h?p ??ng c?p ngu?n cho gi?i th?ch (MIR facts d?ng cho b?o c?o/verifier), ghi r? gi?i h?n.
+
+### Quy?t ??nh k? thu?t
+
+- **H?p ??ng tr?n MIR**: `mir/lower.py` ?? h? `require`/`ensure`/`old()`/quantifier th?nh CFG + `Trap`/`TrapText` + snapshot s?u; b? sung `contract_policy` (map function -> ch? s? `requires`/`ensures` ???c ph?t) ?? codegen d?ng c?ng lowering v?i ch?nh s?ch `ContractPlan` thay v? t? d?ng l?i. M?i `Trap` h?p ??ng mang `site` (AST node) v? `obligation_id` ?n ??nh (`require_id`/`ensure_id`, g?m structural slot + hash v?n b?n + version `|v1`).
+- **MIR ? LLVM d?ng c?ng lowering cho contracts**: `codegen/mir_pilot.py` b? ch?n "attributes or contracts"; `_precheck` ch? c?n ch?n attributes; `_mir_gate` cho ph?p terminator `Trap`; `try_emit` truy?n `contract_policy` t?nh t? `ContractPlan.checked_requires(...)` v? `ContractPlan.kept` (debug gi? t?t c?; release theo plan). Pilot ghi decisions `require`/`ensure` qua `_note_require_decisions`/`_note_ensure_decisions`; th?ng b?o d?ng h?p ??ng (`'require ?' does not hold in 'fn'`) ?? ??ng nh?t gi?a AST codegen, MIR interpreter v? MIR pilot.
+- **Quy?t ??nh ensure**: `DecisionLog` th?m kind `ensure` (`ENSURE_REASONS`, `ensure_id`, `rule=ensure_plan`, `rule_version=1`, `scope=function`); debug ? `kept/debug_profile`; release m?c ??nh ? `removed/release_profile_default`; `--keep-contracts` gi? `kept/kept_ensure` cho ?i?u ki?n ch?a ch?ng minh.
+- **MIR facts**: `mir/facts.py` cung c?p `ContractObligation`, `contract_obligations(fn)`, `function_facts(fn)` (obligations + evidence counts + call edges + type counts) b?t bi?n, d?ng cho b?o c?o/ki?m tra ch?o thay v? ??c l?i AST.
+- **M?t ngu?n lu?t**: `core/ops.py::OpSpec` th?m `rule_version` + `rule_id` (`builtin:<kind>@vN`); `bounds_proof.py` registry rule versioned t? giai ?o?n 6.
+
+### T?p thay ??i ch?nh
+
+- `mir/ir.py` (`Trap.site`, `Trap.obligation_id`), `mir/lower.py` (`contract_policy`, obligation ids), `mir/facts.py` (m?i), `codegen/mir_pilot.py` (contracts qua MIR lowering, Trap terminator, contract policy), `codegen/base.py` (ensure decisions + message th?ng nh?t), `core/decisions.py` (`ensure_id`, `ENSURE_REASONS`), `core/evidence.py`, `core/ops.py`, `tests/test_mir_pilot.py`, `tests/test_decisions.py`, `ARCHITECTURE.md`.
+
+### B?ng ch?ng ki?m ch?ng
+
+- `python -B -m unittest tests.test_architecture tests.test_mir tests.test_decisions tests.test_mir_pilot` ? `Ran 55 tests in 61.412s ... OK`.
+- Test m?i `test_pilot_contracts_require_ensure_old_match_ast`: h?m c? `require`, `ensure result == old(n)+1` ?i MIR pilot; native debug/release AST vs pilot kh?p returncode/stdout/stderr cho ca ??ng, `require` sai v? `ensure` sai; debug in ??ng th?ng b?o `'require ?' does not hold in 'inc'`; IR pilot ch?a ph?p so s?nh `icmp sge/eq`; release m?c ??nh b? require theo policy gi?ng AST.
+- Test `test_mir_facts_match_contract_obligation_ids_and_ensure_decisions`: obligation_id c?a `Trap` MIR kh?p `check_decisions` c?a c? require/ensure ? 4 t? h?p debug/release ? pilot/AST; ensure debug kept/debug_profile, release removed/release_profile_default.
+
+### Ghi nh?n gi?i h?n
+
+- Prover production v?n sinh ?i?u ki?n t? AST (c?n bi?u th?c ngu?n cho gi?i th?ch/editor); MIR facts cung c?p obligation/evidence/call edges cho verifier/b?o c?o, ch?a thay th? to?n b? ??u v?o prover.
+- Contracts c? snapshot s?u ki?u `Vec`/struct trong `ensure` v?n ch?a ?i pilot (g?p `__clone` ? fallback AST c? l? do).

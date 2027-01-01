@@ -57,8 +57,8 @@ def _precheck(tf) -> str | None:
         return "method or generic function"
     if tf.ast.name == "main" or tf.ast.name.startswith("__"):
         return "entry point or synthetic function"
-    if tf.ast.attributes or tf.ast.requires or tf.ast.ensures:
-        return "attributes or contracts"
+    if tf.ast.attributes:
+        return "attributes"
     if of_library(tf.ast.span):
         return "library function"
     if tf.ast.return_type not in (None, "void") and not _is_scalar(tf.ast.return_type):
@@ -84,7 +84,7 @@ def _precheck(tf) -> str | None:
 
 
 def _mir_gate(fn, evidence: dict[int, dict]) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Cast as MCast, Compare as MCompare, Const, Copy, Jump, Return, Unary as MUnary, Unreachable
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Cast as MCast, Compare as MCompare, Const, Copy, Jump, Return, Trap, Unary as MUnary, Unreachable
 
     if fn.return_type is not None and not _is_scalar(fn.return_type):
         return f"return type {fn.return_type}"
@@ -157,7 +157,7 @@ def _mir_gate(fn, evidence: dict[int, dict]) -> str | None:
                     if type(site) is not int or site not in evidence:
                         return f"{instr.kind} lacks check_site evidence"
         term = block.terminator
-        if not isinstance(term, (Jump, Branch, Return, Unreachable)):
+        if not isinstance(term, (Jump, Branch, Return, Unreachable, Trap)):
             return f"terminator {type(term).__name__} outside pilot"
     return None
 
@@ -172,8 +172,19 @@ def try_emit(emitter) -> tuple[list[str] | None, str]:
         from mir.lower import lower_program
     except Exception as wrong:  # pragma: no cover - import failure is a build environment problem
         return None, f"mir import failed: {wrong}"
+    tf = emitter.tf
+    if emitter.config.profile == "debug":
+        require_indices = tuple(range(len(tf.ast.requires)))
+        ensure_indices = tuple(range(len(tf.ast.ensures)))
+    else:
+        require_indices = tuple(emitter.contract_plan.checked_requires(
+            emitter.typed, tf, emitter.config))
+        ensure_indices = tuple(emitter.contract_plan.kept.get(emitter.canonical, ()))
+    contract_policy = {emitter.canonical: {"requires": require_indices,
+                                           "ensures": ensure_indices}}
     try:
-        program = lower_program(emitter.typed, [emitter.canonical])
+        program = lower_program(emitter.typed, [emitter.canonical],
+                                contract_policy=contract_policy)
     except MirUnsupported as wrong:
         return None, f"mir unsupported: {wrong.reason}"
     try:
@@ -194,6 +205,10 @@ class _MirPilot:
         self.em = emitter
         self.fn = fn
         self.evidence = evidence
+        # Contract decisions come from the same ContractPlan as AST codegen; the
+        # MIR lowering already applied the selected clause indices to the CFG.
+        emitter._note_require_decisions()
+        emitter._note_ensure_decisions()
         self.locals = {loc.id: loc for loc in fn.locals}
         self.nodes = {node.node_id: node for node in walk(emitter.tf.ast)}
         self.nodes.setdefault(emitter.tf.ast.node_id, emitter.tf.ast)
@@ -509,7 +524,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
 
 
 def _emit_term(p: _MirPilot, term) -> None:
-    from mir.ir import Branch, Jump, Return, Unreachable
+    from mir.ir import Branch, Jump, Return, Trap, Unreachable
 
     if isinstance(term, Jump):
         p.line(f"br label %{p.labels[term.target]}")
@@ -524,6 +539,14 @@ def _emit_term(p: _MirPilot, term) -> None:
         else:
             value = p._load(term.value)
             p.line(f"ret {p.em.ll_type(p.fn.return_type)} {value}")
+    elif isinstance(term, Trap):
+        node = p.node_for(term.site)
+        if p.em.config.debug_traps:
+            place = p.em.place_of(node)
+            where = p.em._cstr_const(term.reason or "trap", "tr")
+            p.line(f"call void @stop_at(ptr {where}, {place})")
+        p.line("call void @llvm.trap()")
+        p.line("unreachable")
     elif isinstance(term, Unreachable):
         p.line("unreachable")
     else:

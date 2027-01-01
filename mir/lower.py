@@ -25,6 +25,7 @@ from core.tree import (
     Param, ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, StructLit,
     TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
+from core.decisions import ensure_id, require_id, structural_slots
 from core.ops import mir_move_operands, mir_required_moved
 from sema.common import int_range
 from mir.aggregates import TypeTable
@@ -91,8 +92,28 @@ class _Builder:
         self.scopes: list[_Scope] = []
         self.param_owned: list[int] = []
         self.param_modes: list[str] = []
+        self._contract_slots: dict[int, str] | None = None
+        policy = getattr(owner, "contract_policy", None) or {}
+        fn_policy = policy.get(name) or {}
+        self.require_indices = self._selected_clauses(self.tf.ast.requires,
+                                                       fn_policy.get("requires"))
+        self.ensure_indices = self._selected_clauses(self.tf.ast.ensures,
+                                                     fn_policy.get("ensures"))
         self._switch(self._new_block("entry"))
         self._declare_params()
+
+    @staticmethod
+    def _selected_clauses(clauses, allowed) -> tuple[int, ...]:
+        """Contract indices emitted by this lowering; None means all clauses."""
+        if allowed is None:
+            return tuple(range(len(clauses)))
+        chosen = set(allowed)
+        return tuple(i for i in range(len(clauses)) if i in chosen)
+
+    def _obligation_slots(self) -> dict[int, str]:
+        if self._contract_slots is None:
+            self._contract_slots = structural_slots(self.tf)
+        return self._contract_slots
 
     def _require_type(self, typ: str | None, node) -> str:
         if typ is None or not self.types.is_supported(typ):
@@ -433,8 +454,15 @@ class _Builder:
             return
         self._terminate(Jump(self.ensure_label))
 
-    def _lower_clauses(self, clauses, texts, kind: str) -> None:
-        for clause, text in zip(clauses, texts, strict=True):
+    def _lower_clauses(self, kind: str) -> None:
+        clauses = self.tf.ast.requires if kind == "require" else self.tf.ast.ensures
+        texts = self.tf.requires if kind == "require" else self.tf.ensures
+        indices = self.require_indices if kind == "require" else self.ensure_indices
+        slots = self._obligation_slots()
+        canonical = self.tf.canonical_name or self.tf.ast.name
+        for idx in indices:
+            clause = clauses[idx]
+            text = texts[idx]
             value = self.lower_expr(clause)
             if value is None or self.terminated or self._local_type(value) != "bool":
                 raise MirUnsupported(f"{kind} clause", self.name, clause)
@@ -442,14 +470,17 @@ class _Builder:
             failed = self._new_block(f"{kind}_fail")
             self._terminate(Branch(value, ok, failed))
             self._switch(failed)
-            self._terminate(Trap(f"'{kind} {text}' does not hold in '{self.tf.ast.name}'"))
+            slot = slots.get(clause.node_id, f"{kind}s/[{idx}]")
+            oid = (require_id(canonical, idx, text, slot) if kind == "require"
+                   else ensure_id(canonical, idx, text, slot))
+            self._terminate(Trap(f"'{kind} {text}' does not hold in '{self.tf.ast.name}'",
+                                 site=clause.node_id, obligation_id=oid))
             self._switch(ok)
 
     def _setup_contracts(self) -> None:
-        requires, ensures = self.tf.ast.requires, self.tf.ast.ensures
-        if not requires and not ensures:
+        if not self.require_indices and not self.ensure_indices:
             return
-        if ensures:
+        if self.ensure_indices:
             self.ensure_label = self._new_block("ensure")
             if self.ret is not None:
                 rid = self.tf.result_decl_id
@@ -469,13 +500,13 @@ class _Builder:
                     # Deep snapshot: old() must not see later in-place changes of containers/structs.
                     self._emit(Builtin(snapshot, "__clone", (parameter,), ptype, True, (), ()))
                 self.old_locals[p.node_id] = snapshot
-        self._lower_clauses(requires, self.tf.requires, "require")
+        self._lower_clauses("require")
 
     def _lower_ensures(self) -> None:
         if self.ensure_label is None:
             raise MirUnsupported("ensure without block", self.name, self.tf.ast)
         self._switch(self.ensure_label)
-        self._lower_clauses(self.tf.ast.ensures, self.tf.ensures, "ensure")
+        self._lower_clauses("ensure")
         if self.ret is None:
             self._terminate(Return(None))
         else:
@@ -2813,8 +2844,9 @@ class _Builder:
 
 
 class _Lowerer:
-    def __init__(self, typed):
+    def __init__(self, typed, contract_policy=None):
         self.typed = typed
+        self.contract_policy = contract_policy or {}
         self.result: dict[str, MirFunction] = {}
         self.in_progress: set[str] = set()
         self.structs = tuple(
@@ -2901,12 +2933,17 @@ class _Lowerer:
         self._register_lowered(name, builder, fn)
 
 
-def lower_program(typed, entries: str | Iterable[str]) -> MirProgram:
-    """Lower one or more entry functions and all their reachable direct callees; verify the result."""
+def lower_program(typed, entries: str | Iterable[str], *, contract_policy=None) -> MirProgram:
+    """Lower one or more entry functions and all their reachable direct callees; verify the result.
+
+    ``contract_policy`` optionally maps a function name to
+    ``{"requires": indices, "ensures": indices}``; omitted keys mean all
+    clauses, which is the reference MIR interpreter semantics.
+    """
     names = (entries,) if isinstance(entries, str) else tuple(entries)
     if not names:
         raise MirUnsupported("no entry function")
-    lowerer = _Lowerer(typed)
+    lowerer = _Lowerer(typed, contract_policy)
     for name in names:
         lowerer.ensure(name)
     program = MirProgram(tuple(lowerer.result.values()), lowerer.structs, lowerer.enums, lowerer.owning)
@@ -2914,6 +2951,6 @@ def lower_program(typed, entries: str | Iterable[str]) -> MirProgram:
     return program
 
 
-def lower_function(typed, name: str) -> MirFunction:
+def lower_function(typed, name: str, *, contract_policy=None) -> MirFunction:
     """Convenience for a single entry: lower and return that function (callees remain in program)."""
-    return lower_program(typed, name).function(name)
+    return lower_program(typed, name, contract_policy=contract_policy).function(name)

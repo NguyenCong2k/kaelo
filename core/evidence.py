@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 RULE_VERSIONS = {
     "require_plan": 1,
+    "ensure_plan": 1,
     "bounds_check": 1,
     "loop_range_bounds": 1,
 }

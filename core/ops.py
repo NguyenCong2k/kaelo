@@ -19,6 +19,13 @@ class OpSpec:
     # MIR ownership roles, aligned with the generic Builtin instruction arguments (including `receiver`).
     # Tokens: "receiver", "read", "move", "share"; ("move*",) means every argument is `move`.
     mir_roles: tuple[str, ...] = ()
+    # Rule identity/version referenced by diagnostics and MIR lowering (Phase 7
+    # single rule source); complex checks stay in handler functions keyed by kind.
+    rule_version: int = 1
+
+    @property
+    def rule_id(self) -> str:
+        return f"builtin:{self.kind}@v{self.rule_version}"
 
 
 MIR_ROLE_TOKENS = frozenset({"receiver", "read", "move", "share", "move*"})

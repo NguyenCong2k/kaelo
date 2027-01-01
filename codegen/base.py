@@ -10,7 +10,7 @@ from core.tree import (
     ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, TupleLetStmt, UnsafeStmt, Var, WhileStmt, operands, render, walk,
 )
 from core.config import ContractPlan
-from core.decisions import bounds_id, require_id, structural_slots
+from core.decisions import bounds_id, ensure_id, require_id, structural_slots
 from core.diagnostics import Diagnostic, ErrorCode
 from sema import TypedFunction, TypedProgram, int_bits
 from core.c_abi import c_ext
@@ -544,6 +544,39 @@ class BaseMixin:
                        outcome, reason, evidence=evidence, dependencies=tuple(dependencies),
                        sema_proof=sema_proof, mir_certificate="not_applicable", proof=sema_proof)
 
+    def _note_ensure_decisions(self):
+        """Record what this build does with each postcondition, keep or omit."""
+        log = getattr(self.result, "decision_log", None)
+        if log is None or not self.fn.ensures:
+            return
+        slots = self._decision_slot_map()
+        if self.profile == "debug":
+            emitted = set(range(len(self.fn.ensures)))
+        else:
+            emitted = set(self.contract_plan.kept.get(self.canonical, ()))
+        for i, (clause, text) in enumerate(zip(self.fn.ensures, self.tf.ensures)):
+            slot = slots.get(clause.node_id, f"ensures/[{i}]")
+            identity = ensure_id(self.canonical, i, text, slot)
+            if i in emitted:
+                if self.profile == "debug":
+                    reason, sema_proof = "debug_profile", "not_evaluated"
+                else:
+                    reason, sema_proof = "kept_ensure", "unproven"
+                outcome = "kept"
+            else:
+                if self.config.keep_contracts:
+                    reason, sema_proof = "proven_at_all_callers", "proven"
+                else:
+                    reason, sema_proof = "release_profile_default", "not_evaluated"
+                outcome = "removed"
+            deps = ("rule:ensure-plan-v1", f"config:profile={self.profile}",
+                    f"config:keep_contracts={self.config.keep_contracts}")
+            log.record(identity, "ensure", self.canonical, clause.span.line, text,
+                       outcome, reason,
+                       evidence={"profile": self.profile, "checked_build": self.checked},
+                       dependencies=deps, sema_proof=sema_proof,
+                       mir_certificate="not_applicable", proof=sema_proof)
+
     def record_bounds_decision(self, e, outcome: str, reason: str, *, extra: dict | None = None,
                                deps: tuple[str, ...] = (), sema_proof: str | None = None,
                                mir_certificate: str | None = None, proof: str | None = None) -> None:
@@ -591,7 +624,7 @@ class BaseMixin:
             req, written = self.fn.requires[i], self.tf.requires[i]
             self._cur_node = req
             ok_v = self._lower_contract_bool(req)
-            self.guard_ok_if(ok_v, f"'require {written}' does not hold", req)
+            self.guard_ok_if(ok_v, f"'require {written}' does not hold in '{self.fn.name}'", req)
 
     def _check_promises(self, ret_val: str | None = None):
         if not self.promised:
@@ -603,7 +636,7 @@ class BaseMixin:
             for ens, written in self.promised:
                 self._cur_node = ens
                 ok_v = self._lower_contract_bool(ens)
-                self.guard_ok_if(ok_v, f"'ensure {written}' does not hold", ens)
+                self.guard_ok_if(ok_v, f"'ensure {written}' does not hold in '{self.fn.name}'", ens)
         finally:
             self.vars.pop(res_id, None)
 
@@ -820,6 +853,7 @@ class BaseMixin:
         self.emit_param_stores()
         self.drop_scopes, self.defer_scopes = [[]], [[]]
         self._note_require_decisions()
+        self._note_ensure_decisions()
         self._emit_requires()
         self._remember_old()  # these live until 'ensure' is checked: see leave()
         self.drop_scopes.append([])
