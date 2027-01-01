@@ -60,7 +60,9 @@ class PatternParser:
             return self.a_pattern(start, "lit", lit_value=low)
         if self.accept("None"):
             return self.a_pattern(start, "enum", variant="None")
-        self.accept("mut")
+        if self.at("mut"):
+            self.fail("'mut' cannot be used in a pattern", self.peek(),
+                      fix="bind the value with 'let' or 'var' in the arm's block, then change it there")
         name = self.name("a pattern")
         if name == "_":
             return self.a_pattern(start, "wildcard")
@@ -77,7 +79,9 @@ class PatternParser:
         elif self.at("{") and not self.in_head:
             self.i += 1
             while not self.at("}"):
-                self.accept("mut")
+                if self.at("mut"):
+                    self.fail("'mut' cannot be used in a pattern", self.peek(),
+                              fix="bind the value with 'let' or 'var' in the arm's block, then change it there")
                 part = self.peek()
                 names += (self.name("a part of the variant"),)
                 self.local.add(part.text)

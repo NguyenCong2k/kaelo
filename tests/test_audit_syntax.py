@@ -44,6 +44,20 @@ class AuditSyntax(unittest.TestCase):
         self.assertEqual(("ok", 21), ast)
         self.assertEqual(21, mir_value)
 
+    def test_mut_in_pattern_is_rejected_with_actionable_error(self):
+        for src in ("fn f() -> int { match 5 { mut x => x } }\n",
+                    "enum E { A(int) }\nfn f() -> int { match E.A(5) { E.A { mut x } => x } }\n",
+                    "fn f() -> int { match (1, 2) { (mut x, y) => x + y } }\n"):
+            errors, ast, mir_value = _run(src)
+            self.assertIsNone(ast)
+            self.assertIsNone(mir_value)
+            self.assertTrue(errors)
+            self.assertEqual("E101_UNEXPECTED_TOKEN", errors[0].code)
+            self.assertIn("'mut' cannot be used in a pattern", errors[0].message)
+            self.assertIn("let", errors[0].suggested_fix)
+        typed, errors = check("fn f() -> int { var a = [1, 2]\n var s = 0\n for mut x in a { x += 1\n s += x }\n s }\n")
+        self.assertEqual([], [d.message for d in errors])
+
     def test_closure_tuple_destructuring_scopes_and_duplicate_bindings(self):
         bodies = {
             "block_shadow": ("let v=[(2,3)]\nv.map(|(x,y)| { let x=8\n x+y }).sum()", 11),
