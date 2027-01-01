@@ -46,6 +46,8 @@ def _checked(program, ns, attribute_policy, memory):
     own_diags = run_ownership(typed, ns)
     if own_diags:
         return None, in_words(own_diags, ns)
+    from sema.types.contracts import fill_contract_hashes
+    fill_contract_hashes(typed)
     assert_builtin_kinds(typed)
     typed.seal()
     return typed, []

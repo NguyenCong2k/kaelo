@@ -656,3 +656,15 @@ Trạng thái: **giữ AST codegen dùng chung có lý do; chưa xóa nhánh nà
 - `mir/bounds_proof.py::_check_const_slice` và `static_guard_evidence`: với `array_of`, độ dài lấy từ `result_typ` + `len(args)` (không tin `meta["len"]`); nếu `meta["len"]` có mặt và lệch thì certificate bị từ chối / producer không đề xuất. Tampering `meta["len"]=3` trên `Array[i64,2]` giờ làm `certified_site` False và `verify_function` ném `MirVerifyError`.
 - `core/evidence.py`: `RULE_VERSIONS` bổ sung `const_arith_safe`, `fnref_nonnull`, `const_slice_guard`; `EVIDENCE_RULE_KINDS` đổi giá trị sang tuple kind hợp lệ (`const_arith_safe` → `("overflow","shift","div")`, các rule khác 1 phần tử) để mọi phần tử nằm trong `EVIDENCE_KINDS`.
 - Test mới `test_array_of_metadata_and_evidence_registry_stay_consistent` kiểm registry khớp `bounds_proof.supported_rules()`, `validate_builtin` từ chối meta lệch, certificate gốc True, tampered meta False + verifier từ chối. `tests.test_decisions tests.test_mir tests.test_architecture tests.test_obligations` → **Ran 64 tests in 14.659s ... OK**.
+
+#### Finding 2 — `contract_hash` băm phụ thuộc thực thể mà clause/default tham chiếu
+
+- `sema/types/contracts.py`: thêm `_ContractDependencies` + `fill_contract_hashes(typed)`; `compute_contract_hash(fn, dependencies=())` bổ sung `default` của từng tham số và danh sách dependency digest. Dependency gồm:
+  - hằng số hằng/clause tham chiếu (declaration + giá trị đã tính; module root chuẩn hóa `<self>` để không phụ thuộc tên file),
+  - function được gọi/function pointer trong clause hoặc default (AST đầy đủ + đệ quy dependency của hàm đó; hỗ trợ cả tee cached qua `tf.before.runs`/namespace symbols),
+  - định nghĩa struct/enum/tuple/container type được dùng trong signature/clause/field (field type, variant, lồng nhau),
+  - hằng số/biến thể được dùng trong default expression (resolve qua `Namespace.constants`/`resolve_call`/`resolve_type`).
+- `sema/common.py`: `TypedFunction.contract_hash_value` + property `contract_hash` ưu tiên giá trị tính trước khi seal (fallback hash cũ cho đối tượng dựng tay).
+- `sema/__init__.py`: gọi `fill_contract_hashes` sau ownership, trước `seal()`; bỏ qua hàm thư viện `of_library`.
+- Test mới `test_contract_hash_covers_referenced_entities` (trong `tests/test_tools.py::Commands`): đổi giá trị `const K`, thân hàm `g` được `ensure` gọi, default literal, default dùng `K`, đổi giá trị `K` khi default dùng `K`, đổi field type `P.a` → hash đều đổi; thụt lề lại (format) và đổi thân hàm `other` không liên quan → hash giữ nguyên; `kaelo contract --expect` báo E218 khi `g` đổi thân. Kiểm thêm: hash ổn định giữa `kaelo check` lần đầu và lần dùng memory cache. Lưu ý: thêm/đổi chữ ký một hàm khác vẫn đổi hash file-level vì hash file gồm mọi contract của file (thiết kế sẵn có).
+- **Kiểm chứng**: `test_contracts`, `test_contract_hash_covers_referenced_entities`, `test_a_contract_tries_methods_and_loops`, `tests.test_architecture`, `tests.test_obligations` → **27 tests OK** (một tên test không tồn tại trong lệnh rà soát không ảnh hưởng).

@@ -172,6 +172,7 @@ class TypedFunction(_Sealed):
     before: object = None  # sema.memory.Acts: it had no mistake the last time and is as it was, so its body is not here
     never_runs: set[int] = field(default_factory=set)  # each statement and last value after a return, break, ...
     attribute_flags: frozenset[str] = frozenset()  # semantic flags declared by the extension that owns each attribute
+    contract_hash_value: str = ""  # dependency-aware hash computed before sealing
 
     _DICT_FIELDS = (
         "param_types", "decl_types", "loop_var_types", "expr_types", "resolved",
@@ -194,7 +195,9 @@ class TypedFunction(_Sealed):
 
     @cached_property
     def contract_hash(self) -> str:
-        """Changes when the name, the types or the promises do."""
+        """Changes when the name, the types, the promises or the entities they refer to change."""
+        if self.contract_hash_value:
+            return self.contract_hash_value
         from sema.types.contracts import compute_contract_hash
         return compute_contract_hash(self.ast)
 

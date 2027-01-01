@@ -718,6 +718,40 @@ fn main() {
         self.write("u.klo", saving.read_text().replace("uses fs", "uses fs, env"))
         self.assertIn("E218", kaelo("contract", saving, "--expect", known).stdout)
 
+    def test_contract_hash_covers_referenced_entities(self):
+        base = ("const K: int = 1\n"
+                "struct P { a: int }\n"
+                "fn g(x: int) -> int { x + 1 }\n"
+                "fn f(x: int, p: P, d: int = 5) -> int\n"
+                "  require x > K\n"
+                "  ensure result == g(x)\n"
+                "{ g(x) }\n"
+                "fn other(y: int) -> int { y + 99 }\n")
+        source = self.write("contract_dep.klo", base)
+        known = self.json("contract", source)["contract_hash"]
+        self.assertEqual(known, self.json("contract", source)["contract_hash"])
+        for label, text in (
+                ("const value", base.replace("const K: int = 1", "const K: int = 2")),
+                ("called body", base.replace("x + 1", "x + 2")),
+                ("default value", base.replace("d: int = 5", "d: int = 6")),
+                ("default const", base.replace("d: int = 5", "d: int = K")),
+                ("default const value", base.replace("d: int = 5", "d: int = K").replace("const K: int = 1", "const K: int = 3")),
+                ("field type", base.replace("a: int", "a: i32"))):
+            self.write("contract_dep.klo", text)
+            self.assertNotEqual(known, self.json("contract", source)["contract_hash"], label)
+        for text in ("\n".join(line.strip() for line in base.splitlines()),
+                     base.replace("y + 99", "y + 98")):
+            self.write("contract_dep.klo", text)
+            self.assertEqual(known, self.json("contract", source)["contract_hash"])
+        # CLI --expect notices a semantic change in a function that an ensure calls.
+        self.write("contract_dep.klo", base)
+        changed = self.write("contract_dep_g.klo", base.replace("x + 1", "x + 2"))
+        self.assertNotEqual(known, self.json("contract", changed)["contract_hash"])
+        self.write("contract_dep.klo", base.replace("x + 1", "x + 2"))
+        done = kaelo("contract", source, "--expect", known)
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("E218", done.stdout + done.stderr)
+
     def test_a_contract_tries_methods_and_loops(self):
         source = self.write("m.klo", '''struct Counter {
   n: int
