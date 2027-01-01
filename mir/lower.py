@@ -3007,12 +3007,15 @@ class LoweringSession:
         new_eff = self._effective(name, entry)
         prev_eff = self._effective(name, self.lowerer.contract_policy.get(name))
         before = set(self.lowerer.result)
-        if name in self.lowerer.result and prev_eff != new_eff:
-            self.lowerer.result.pop(name, None)
+        if prev_eff != new_eff:
+            if name in self.lowerer.result:
+                self.lowerer.result.pop(name, None)
+                before.discard(name)
             self._verified.discard(name)
             self._pending.discard(name)
-            before.discard(name)
-        if entry is not None and (name not in self.lowerer.result or prev_eff != new_eff):
+        if entry is None:
+            self.lowerer.contract_policy.pop(name, None)
+        else:
             self.lowerer.contract_policy[name] = entry
         self.lowerer.in_progress.discard(name)
         try:

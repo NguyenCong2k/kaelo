@@ -221,6 +221,20 @@ class MirPilot(unittest.TestCase):
         self.assertIn("ok", session._verified)
         self.assertIs(ok, session.lower("ok"))
 
+    def test_lowering_session_contract_policy_restores_default(self):
+        from mir.lower import LoweringSession
+        source = "fn guarded(n: int) -> int require n > 0 ensure result > n { n + 1 }\n"
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+        full = session.lower("guarded")
+        off = session.lower("guarded", {"guarded": {"requires": (), "ensures": ()}})
+        self.assertNotEqual(full.blocks, off.blocks)
+        back = session.lower("guarded")
+        self.assertEqual(full.blocks, back.blocks)
+        self.assertEqual(tuple(), session.lowerer.contract_policy.get("guarded", {}).get("requires", ()))
+        self.assertNotIn("guarded", session.lowerer.contract_policy)
+
     def test_pilot_fallback_groups_report_explicit_reasons(self):
         source = "\n".join([
             "fn plain(a: int) -> int { a + 1 }",
