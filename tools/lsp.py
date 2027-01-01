@@ -15,7 +15,10 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from core.diagnostics import ParseError, Span
-from core.tree import Function, Param, Var, replace, walk
+from core.tree import (
+    BlockExpr, ClosureExpr, DeferStmt, ForStmt, Function, IfExpr, IfStmt, LetStmt, LockStmt, Match, MatchArm,
+    ParallelForStmt, Param, PatternBind, Quantifier, SpawnBranch, TupleLetStmt, UnsafeStmt, Var, WhileStmt, replace, walk,
+)
 from core.types import is_a, list_elem
 from sema.forms.functions import FILES, PRELUDE
 from sema.names.library import APIS
@@ -71,6 +74,106 @@ class Text:
         """(the word there, where it begins, where it ends)"""
         col, row = self.col(at), self.lines[at["line"]] if at["line"] < len(self.lines) else ""
         return next(((m[0], m.start(), m.end()) for m in WORD.finditer(row) if m.start() <= col <= m.end()), ("", col, col))
+
+
+def _line_offsets(source: str) -> list[int]:
+    starts = [0]
+    for line in source.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+    return starts
+
+
+def _brace_pairs(source: str) -> list[tuple[int, int]]:
+    """Offsets of matched braces, skipping comments and text literals."""
+    pairs, stack, i, n = [], [], 0, len(source)
+    while i < n:
+        ch = source[i]
+        if ch == "#":
+            while i < n and source[i] != "\n":
+                i += 1
+        elif ch in ('"', "'"):
+            quote = ch
+            i += 1
+            while i < n:
+                if source[i] == "\\":
+                    i += 2
+                elif source[i] == quote:
+                    i += 1
+                    break
+                else:
+                    i += 1
+        elif ch == "{":
+            stack.append(i)
+            i += 1
+        elif ch == "}":
+            if stack:
+                pairs.append((stack.pop(), i))
+            i += 1
+        else:
+            i += 1
+    return pairs
+
+
+_SCOPE_NODES = (Function, ClosureExpr, MatchArm, Match, BlockExpr, IfStmt, IfExpr, WhileStmt, ForStmt,
+                ParallelForStmt, Quantifier, LockStmt, UnsafeStmt, DeferStmt, SpawnBranch)
+
+
+def _variable_bindings(tf, source: str) -> list[tuple[int, tuple[int, ...], int, str, str]]:
+    """(where it starts, the braces around it, where its block ends, name, type) for the variable declarations of a function."""
+    starts = _line_offsets(source)
+    pairs = _brace_pairs(source)
+
+    def offset(span):
+        if span is None or not 1 <= span.line < len(starts):
+            return None
+        return starts[span.line - 1] + span.col - 1
+
+    def finish(span):
+        at = offset(span)
+        return None if at is None else at + span.length
+
+    def path(at):
+        return tuple(o for o, c in pairs if o < at <= c)
+
+    virtual = []
+    for node in walk(tf.ast):
+        if isinstance(node, _SCOPE_NODES):
+            a, b = offset(node.span), finish(node.span)
+            if a is not None and b is not None and b > a:
+                virtual.append((a, b))
+    resolved_types = {}
+    for node in walk(tf.ast):
+        if isinstance(node, Var):
+            decl = tf.resolved.get(node.node_id)
+            if decl is not None and node.node_id in tf.expr_types:
+                resolved_types.setdefault(decl, tf.expr_types[node.node_id])
+    found = []
+
+    def add(name, node, active, typ=None):
+        if not isinstance(name, str) or not name or name.startswith("__") or active is None:
+            return
+        ends = [c for o, c in pairs if o < active <= c] + [b for a, b in virtual if a <= active < b] or [len(source)]
+        kind = typ or tf.decl_types.get(node.node_id) or tf.param_types.get(node.node_id) or resolved_types.get(node.node_id)
+        found.append((active, path(active), min(ends), name, kind or ""))
+
+    for node in walk(tf.ast):
+        if isinstance(node, Param):
+            add(node.name, node, offset(node.span), tf.param_types.get(node.node_id) or tf.decl_types.get(node.node_id))
+        elif isinstance(node, LetStmt):
+            add(node.name, node, offset(node.span), tf.decl_types.get(node.node_id))
+        elif isinstance(node, TupleLetStmt):
+            for name in node.names:
+                add(name, node, offset(node.span))
+        elif isinstance(node, PatternBind):
+            add(node.name, node, offset(node.span), tf.decl_types.get(node.node_id))
+        elif isinstance(node, ForStmt):
+            for name in (node.var, node.second):
+                add(name, node, offset(node.span), tf.decl_types.get(node.node_id))
+        elif isinstance(node, (ParallelForStmt, Quantifier)):
+            add(node.var, node, offset(node.span), tf.decl_types.get(node.node_id))
+        elif isinstance(node, LockStmt):
+            add(node.name, node, offset(node.span), tf.decl_types.get(node.node_id))
+    return found
 
 
 def kind_of(typ: str) -> str | None:
@@ -228,31 +331,51 @@ class Server:
         typed = self.program(text, now=False)
         if typed and not out:
             line_at, col_at = at["line"] + 1, text.col(at)
-            for tf in self.around(typed, text, line_at):
-                best = None
-                for x in walk(tf.ast):
-                    if not isinstance(x, Var) or x.name != name or x.span is None:
-                        continue
-                    end = (x.span.line, x.span.col - 1 + x.span.length)
-                    if end > (line_at, col_at) or (end[0] == line_at and end[1] > col_at):
-                        continue
-                    if best is None or end > best[0]:
-                        best = (end, x)
-                if best is None:
-                    continue
-                x = best[1]
-                typ = tf.expr_types.get(x.node_id)
-                if not typ:
-                    decl = tf.resolved.get(x.node_id)
-                    typ = tf.decl_types.get(decl) or tf.param_types.get(decl)
-                if not typ:
-                    continue
-                out = {n: (FIELD, f"{n}: {readable(t)}") for n, t in typed.structs.get(typ, ())}
-                out |= {f.ast.name: (METHOD, f.signature_text) for n, f in typed.functions.items() if f.is_method and n.startswith(typ + "__")}
+
+            def describe(typ):
+                members = {n: (FIELD, f"{n}: {readable(t)}") for n, t in typed.structs.get(typ, ())}
+                members |= {f.ast.name: (METHOD, f.signature_text) for n, f in typed.functions.items() if f.is_method and n.startswith(typ + "__")}
                 if kind := kind_of(typ):
-                    out |= {"len": (FIELD, "len: usize")} if kind != "number" else {}
-                    out |= {n: (METHOD, of_kind(kind, n) or "") for n in HAS[kind].split(", ")}
-                break
+                    members |= {"len": (FIELD, "len: usize")} if kind != "number" else {}
+                    members |= {n: (METHOD, of_kind(kind, n) or "") for n in HAS[kind].split(", ")}
+                return members
+
+            cached = self.known.get(text.uri)
+            source = cached[0] if cached and cached[1] is typed else text.text
+            lines = source.split("\n")
+            starts = _line_offsets(source)
+            if 1 <= line_at <= len(lines):
+                cursor = starts[line_at - 1] + min(col_at, len(lines[line_at - 1]))
+                braces = _brace_pairs(source)
+                cursor_path = tuple(o for o, c in braces if o < cursor <= c)
+                for tf in self.around(typed, text, line_at):
+                    visible = [(len(path), active, typ) for active, path, end, bname, typ in _variable_bindings(tf, source)
+                               if bname == name and typ and active <= cursor < end and cursor_path[:len(path)] == path]
+                    if visible:
+                        out = describe(max(visible, key=lambda item: (item[0], item[1]))[2])
+                        break
+            if not out:
+                for tf in self.around(typed, text, line_at):
+                    best = None
+                    for x in walk(tf.ast):
+                        if not isinstance(x, Var) or x.name != name or x.span is None:
+                            continue
+                        end = (x.span.line, x.span.col - 1 + x.span.length)
+                        if end > (line_at, col_at) or (end[0] == line_at and end[1] > col_at):
+                            continue
+                        if best is None or end > best[0]:
+                            best = (end, x)
+                    if best is None:
+                        continue
+                    x = best[1]
+                    typ = tf.expr_types.get(x.node_id)
+                    if not typ:
+                        decl = tf.resolved.get(x.node_id)
+                        typ = tf.decl_types.get(decl) or tf.param_types.get(decl)
+                    if not typ:
+                        continue
+                    out = describe(typ)
+                    break
         return [{"label": n, "kind": kind, "detail": says} for n, (kind, says) in out.items()]
 
     def formatting(self, text, _at):

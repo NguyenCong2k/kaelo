@@ -132,6 +132,51 @@ class Edited(unittest.TestCase):
         self.assertEqual(found["index_of"], "fn index_of(item: T) -> usize?")
         self.assertIn("group_by", found)
 
+    def test_completion_follows_nested_scopes(self):
+        first = (
+            "struct A { x: int }\n"
+            "struct B { y: str }\n"
+            "fn main() {\n"
+            "  let item = A { x: 1 }\n"
+            "  if true {\n"
+            "    let item = B { y: \"a\" }\n"
+            "    print(item.y)\n"
+            "  }\n"
+            "  let keep = item.x\n"
+            "  print(keep)\n"
+            "}\n"
+        )
+        sibling = (
+            "struct A { x: int }\n"
+            "struct B { y: str }\n"
+            "fn main() {\n"
+            "  let outer = A { x: 1 }\n"
+            "  if true {\n"
+            "    let outer = B { y: \"a\" }\n"
+            "    print(outer.y)\n"
+            "  }\n"
+            "  if true {\n"
+            "    print(outer.x)\n"
+            "  }\n"
+            "}\n"
+        )
+
+        def completion(valid, old, new, word):
+            self.marks(valid, "didOpen")
+            self.ask("textDocument/hover", **self.at(valid, word))
+            start = valid.index(old)
+            changed = valid.replace(old, new)
+            self.marks(changed)
+            end = start + new.index(".") + 1
+            before = changed[:end]
+            there = {"textDocument": {"uri": self.uri},
+                     "position": {"line": before.count("\n"), "character": len(before.rsplit("\n", 1)[-1])}}
+            return {x["label"] for x in self.ask("textDocument/completion", **there)}
+
+        self.assertEqual(completion(first, "item.x", "item.", "item"), {"x"})
+        self.assertEqual(completion(first, "print(item.y)", "print(item.)", "item"), {"y"})
+        self.assertEqual(completion(sibling, "print(outer.x)", "print(outer.)", "outer"), {"x"})
+
     def test_odd_messages(self):
         """What makes no sense is passed over, or gets an error for an answer; the next question is answered as ever."""
         for raw in (b"Content-Length: abc\r\n\r\n", b"Content-Length: 200000\r\n\r\n" + b"[" * 200_000, b"Content-Length: 1\r\n\r\n{}", b"no header at all\r\n\r\n",
