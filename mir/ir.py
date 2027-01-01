@@ -42,7 +42,7 @@ class Local:
     id: int
     name: str
     typ: str
-    mutable: bool = False
+    mutable: bool = False  # may be assigned more than once (source var, inout param, merge temp, loop var)
     kind: str = "temp"  # "param" | "let" | "temp"
     source_node: int | None = None
 
@@ -103,9 +103,22 @@ class Call:
     callee: str
     args: tuple[int, ...]
     return_type: str | None
+    # `(argument index, caller local)` pairs: after a normal return, copy the final value of the
+    # callee's inout parameter back into the caller's mutable local.
+    inout: tuple[tuple[int, int], ...] = ()
 
 
-Instruction = Const | Copy | Binary | Unary | Compare | Cast | Call
+@dataclass(frozen=True)
+class Intrinsic:
+    """A pure numeric method/operation such as `sqrt`, `abs`, `min`, `max`, `popcnt` or `is_nan`."""
+    dest: int
+    name: str
+    args: tuple[int, ...]
+    operand_typ: str
+    result_typ: str
+
+
+Instruction = Const | Copy | Binary | Unary | Compare | Cast | Call | Intrinsic
 
 
 # ---- terminators ----
@@ -132,7 +145,13 @@ class Unreachable:
     """No dynamic path reaches this block (used for dead join blocks)."""
 
 
-Terminator = Jump | Branch | Return | Unreachable
+@dataclass(frozen=True)
+class Trap:
+    """A deliberate runtime stop reached on purpose (failed contract, impossible match arm, ...)."""
+    reason: str = "trap"
+
+
+Terminator = Jump | Branch | Return | Unreachable | Trap
 
 
 @dataclass(frozen=True)

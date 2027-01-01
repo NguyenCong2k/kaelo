@@ -1,11 +1,14 @@
 """Lower typed Kaelo functions in the scalar core to Kaelo MIR.
 
 The supported subset is intentionally explicit: integer, floating-point and boolean scalar
-values, direct calls, let/assign/compound-assign, if/while/range-for (including inclusive ranges
-and loop labels), break/continue, return, numeric casts, short-circuit boolean operators,
-if-expressions, block expressions and scalar match expressions/statements.  Anything else
-(contracts, collections, ownership-sensitive values, closures, enum/text matches, threads,
-unknown builtins) raises `MirUnsupported` instead of being approximated.
+values; direct calls including scalar `mut`/inout parameters and scalar default arguments
+resolved by sema; `require`/`ensure` contracts with scalar `result`, `old(...)` and range
+quantifiers; let/assign/compound-assign; if/while/range-for including inclusive ranges and loop
+labels; break/continue; return; `defer` and `unsafe` scopes; numeric casts; short-circuit boolean
+operators; if-expressions; block expressions; scalar match; panic/assert with a literal message;
+and the pure numeric methods (`abs`, `min`, `max`, `sqrt`, `popcnt`, ...).  Anything else
+(collections, ownership-sensitive values, closures, enum/text matches, other method receivers,
+threads, FFI, unknown builtins) raises `MirUnsupported` instead of being approximated.
 """
 from __future__ import annotations
 
@@ -14,16 +17,16 @@ from typing import Iterable
 from core.layout import FLOAT_TYPES, INT_TYPES
 from core.tree import (
     AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, Compare, CompoundAssignStmt,
-    ContinueStmt, ExprStmt, ForStmt, IfExpr, IfStmt, Implies, InOutArg, LetStmt, Lit, Match,
-    RangeExpr, ReturnStmt, Unary, Var, WhileStmt,
+    ContinueStmt, DeferStmt, ExprStmt, ForStmt, IfExpr, IfStmt, Implies, InOutArg, LetStmt, Lit,
+    Match, MethodCall, OldExpr, Quantifier, RangeExpr, ReturnStmt, Unary, UnsafeStmt, Var, WhileStmt,
 )
 from sema.common import int_range
 from mir.ir import (
     Binary as MirBinary, Block, Branch, Call as MirCall, Cast as MirCast, Compare as MirCompare,
-    Const, Copy, Jump, Local, MirFunction, MirProgram, MirUnsupported, Return, SCALAR_TYPES,
-    Unary as MirUnary, Unreachable,
+    Const, Copy, Intrinsic as MirIntrinsic, Jump, Local, MirFunction, MirProgram, MirUnsupported,
+    Return, SCALAR_TYPES, Trap, Unary as MirUnary, Unreachable,
 )
-from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, to_f32
+from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, method_result, to_f32
 from mir.verify import verify_program
 
 NUMERIC_TYPES = INT_TYPES | FLOAT_TYPES
@@ -56,8 +59,13 @@ class _Builder:
         self.counter = 0
         self.cur = ""
         self.terminated = False
-        self.loop_stack: list[tuple[str | None, str, str]] = []  # label, break target, continue target
+        self.loop_stack: list[tuple[str | None, str, str, int]] = []  # label, break target, continue target, scope depth
         self.pending: set[str] = set()
+        self.old_locals: dict[int, int] = {}
+        self.in_old = 0
+        self.ensure_label: str | None = None
+        self.result_local: int | None = None
+        self.scopes: list[list[tuple]] = []
         self._switch(self._new_block("entry"))
         self._declare_params()
 
@@ -93,8 +101,8 @@ class _Builder:
         self.locals_by_id[lid] = loc
         return lid
 
-    def _temp(self, typ: str, stem: str = "_t") -> int:
-        return self._new_local(stem, typ, False, "temp")
+    def _temp(self, typ: str, stem: str = "_t", *, mutable: bool = False) -> int:
+        return self._new_local(stem, typ, mutable, "temp")
 
     def _local_type(self, lid: int) -> str:
         return self.locals_by_id[lid].typ
@@ -103,17 +111,109 @@ class _Builder:
         for p in self.tf.ast.params:
             typ = self.tf.param_types.get(p.node_id, p.type)
             _require_scalar(typ, self.name, p)
-            if p.mode not in ("",):
+            if p.mode not in ("", "inout"):
                 raise MirUnsupported(f"parameter mode {p.mode!r}", self.name, p)
-            if p.default is not None:
-                raise MirUnsupported("default parameter value", self.name, p)
-            lid = self._new_local(p.name, typ, False, "param", p.node_id)
+            lid = self._new_local(p.name, typ, p.mode == "inout", "param", p.node_id)
             self.decl_local[p.node_id] = lid
+
+    def _push_scope(self) -> None:
+        self.scopes.append([])
+
+    def _pop_scope(self) -> None:
+        self.scopes.pop()
+
+    def _emit_defers(self, bodies) -> bool:
+        """Emit deferred bodies in reverse order; True if one trapped and ended the path."""
+        for body in reversed(bodies):
+            self._push_scope()
+            try:
+                self._lower_stmts(body)
+                if self.terminated:
+                    term = self.blocks[self.cur][1]
+                    if isinstance(term, Trap):
+                        return True
+                    raise MirUnsupported("exit inside defer block", self.name)
+                if self._emit_defers(self.scopes[-1]):
+                    return True
+            finally:
+                self._pop_scope()
+        return False
+
+    def _emit_exit_defers(self, first_scope: int) -> bool:
+        snapshot = tuple(self.scopes[first_scope:])
+        for bodies in reversed(snapshot):
+            if self._emit_defers(bodies):
+                return True
+        return False
+
+    def _lower_scope(self, stmts) -> None:
+        self._push_scope()
+        try:
+            self._lower_stmts(stmts)
+            if not self.terminated:
+                self._emit_defers(self.scopes[-1])
+        finally:
+            self._pop_scope()
 
     def _const(self, value, typ: str, node=None) -> int:
         dst = self._temp(typ, "_const")
         self._emit(Const(dst, value, typ))
         return dst
+
+    def _finish_return(self, value_local: int | None) -> None:
+        if self.ensure_label is None:
+            self._terminate(Return(value_local))
+            return
+        if self.result_local is not None:
+            if value_local is None:
+                raise MirUnsupported("return without a value in a function with ensure", self.name)
+            self._emit(Copy(self.result_local, value_local))
+        elif value_local is not None:
+            raise MirUnsupported("return with a value in a void function with ensure", self.name)
+        self._terminate(Jump(self.ensure_label))
+
+    def _lower_clauses(self, clauses, texts, kind: str) -> None:
+        for clause, text in zip(clauses, texts, strict=True):
+            value = self.lower_expr(clause)
+            if value is None or self.terminated or self._local_type(value) != "bool":
+                raise MirUnsupported(f"{kind} clause", self.name, clause)
+            ok = self._new_block(f"{kind}_ok")
+            failed = self._new_block(f"{kind}_fail")
+            self._terminate(Branch(value, ok, failed))
+            self._switch(failed)
+            self._terminate(Trap(f"'{kind} {text}' does not hold in '{self.tf.ast.name}'"))
+            self._switch(ok)
+
+    def _setup_contracts(self) -> None:
+        requires, ensures = self.tf.ast.requires, self.tf.ast.ensures
+        if not requires and not ensures:
+            return
+        if ensures:
+            self.ensure_label = self._new_block("ensure")
+            if self.ret is not None:
+                rid = self.tf.result_decl_id
+                if rid is None:
+                    raise MirUnsupported("ensure without result local", self.name, self.tf.ast)
+                self.result_local = self._new_local("result", self.ret, True, "let", self.tf.ast.node_id)
+                self.decl_local[rid] = self.result_local
+                zero = False if self.ret == "bool" else 0.0 if self.ret in FLOAT_TYPES else 0
+                self._emit(Const(self.result_local, zero, self.ret))
+            for p in self.tf.ast.params:
+                parameter = self.decl_local[p.node_id]
+                snapshot = self._new_local(f"_old_{p.name}", self._local_type(parameter), False, "temp", p.node_id)
+                self._emit(Copy(snapshot, parameter))
+                self.old_locals[p.node_id] = snapshot
+        self._lower_clauses(requires, self.tf.requires, "require")
+
+    def _lower_ensures(self) -> None:
+        if self.ensure_label is None:
+            raise MirUnsupported("ensure without block", self.name, self.tf.ast)
+        self._switch(self.ensure_label)
+        self._lower_clauses(self.tf.ast.ensures, self.tf.ensures, "ensure")
+        if self.ret is None:
+            self._terminate(Return(None))
+        else:
+            self._terminate(Return(self.result_local))
 
     # ---- statements ----
 
@@ -171,18 +271,28 @@ class _Builder:
         if isinstance(s, ExprStmt):
             self.lower_expr(s.expr)
             return
+        if isinstance(s, DeferStmt):
+            if not self.scopes:
+                raise MirUnsupported("defer outside block", self.name, s)
+            self.scopes[-1].append(s.body)
+            return
+        if isinstance(s, UnsafeStmt):
+            self._lower_scope(s.body)
+            return
         if isinstance(s, ReturnStmt):
             if s.value is None:
                 if self.ret is not None:
                     raise MirUnsupported("return without value in non-void function", self.name, s)
-                self._terminate(Return(None))
+                if not self._emit_exit_defers(0):
+                    self._finish_return(None)
                 return
             if self.ret is None:
                 raise MirUnsupported("return with value in void function", self.name, s)
             value = self.lower_expr(s.value)
             if value is None or self._local_type(value) != self.ret:
                 raise MirUnsupported("return value type mismatch", self.name, s)
-            self._terminate(Return(value))
+            if not self._emit_exit_defers(0):
+                self._finish_return(value)
             return
         if isinstance(s, IfStmt):
             self._lower_if_stmt(s)
@@ -194,14 +304,18 @@ class _Builder:
             self._lower_for(s)
             return
         if isinstance(s, BreakStmt):
-            self._terminate(Jump(self._loop_target(s.label, "break", s)[1]))
+            target = self._loop_target(s.label, "break", s)
+            if not self._emit_exit_defers(target[3]):
+                self._terminate(Jump(target[1]))
             return
         if isinstance(s, ContinueStmt):
-            self._terminate(Jump(self._loop_target(s.label, "continue", s)[2]))
+            target = self._loop_target(s.label, "continue", s)
+            if not self._emit_exit_defers(target[3]):
+                self._terminate(Jump(target[2]))
             return
         raise MirUnsupported(type(s).__name__, self.name, s)
 
-    def _loop_target(self, label, what: str, node) -> tuple[str | None, str, str]:
+    def _loop_target(self, label, what: str, node) -> tuple[str | None, str, str, int]:
         if label is None:
             if not self.loop_stack:
                 raise MirUnsupported(f"{what} outside loop", self.name, node)
@@ -229,11 +343,11 @@ class _Builder:
         join_label = self._new_block("if_end")
         self._terminate(Branch(test, then_label, else_label))
         self._switch(then_label)
-        self._lower_stmts(s.then_body)
+        self._lower_scope(s.then_body)
         if not self.terminated:
             self._terminate(Jump(join_label))
         self._switch(else_label)
-        self._lower_stmts(s.else_body or ())
+        self._lower_scope(s.else_body or ())
         if not self.terminated:
             self._terminate(Jump(join_label))
         self._switch(join_label)
@@ -249,8 +363,8 @@ class _Builder:
             raise MirUnsupported("while condition is not bool", self.name, s)
         self._terminate(Branch(test, body_label, exit_label))
         self._switch(body_label)
-        self.loop_stack.append((s.label, exit_label, cond_label))
-        self._lower_stmts(s.body)
+        self.loop_stack.append((s.label, exit_label, cond_label, len(self.scopes)))
+        self._lower_scope(s.body)
         self.loop_stack.pop()
         if not self.terminated:
             self._terminate(Jump(cond_label))
@@ -298,14 +412,75 @@ class _Builder:
         self._emit(Copy(loop_local, step))
         self._terminate(Jump(cond_label))
         self._switch(body_label)
-        self.loop_stack.append((s.label, exit_label, step_label))
-        self._lower_stmts(s.body)
+        self.loop_stack.append((s.label, exit_label, step_label, len(self.scopes)))
+        self._lower_scope(s.body)
         self.loop_stack.pop()
         if not self.terminated:
             self._terminate(Jump(step_label))
         self._switch(exit_label)
 
     # ---- expressions ----
+
+    def _lower_quantifier(self, e: Quantifier, typ: str | None) -> int:
+        if e.kind not in ("forall", "exists") or typ != "bool":
+            raise MirUnsupported("Quantifier", self.name, e)
+        if not isinstance(e.iterable, RangeExpr):
+            raise MirUnsupported("Quantifier over a non-range iterable", self.name, e)
+        it = e.iterable
+        elem_t = self.tf.expr_types.get(it.start.node_id)
+        _require_scalar(elem_t, self.name, e)
+        if elem_t not in INT_TYPES:
+            raise MirUnsupported(f"Quantifier range type {elem_t}", self.name, e)
+        if self.tf.expr_types.get(it.end.node_id) != elem_t:
+            raise MirUnsupported("Quantifier bound type mismatch", self.name, e)
+        start = self.lower_expr(it.start)
+        end = self.lower_expr(it.end)
+        if start is None or end is None:
+            raise MirUnsupported("Quantifier bound", self.name, e)
+        loop_local = self._new_local(e.var, elem_t, True, "let", e.node_id)
+        self._emit(Copy(loop_local, start))
+        self.decl_local[e.node_id] = loop_local
+        out = self._temp("bool", "_quant", mutable=True)
+        self._emit(Const(out, e.kind == "forall", "bool"))
+        cond_label = self._new_block("quant_cond")
+        step_label = self._new_block("quant_step")
+        body_label = self._new_block("quant_body")
+        exit_label = self._new_block("quant_end")
+        self._terminate(Jump(cond_label))
+        self._switch(cond_label)
+        cmp = self._temp("bool", "_quant_cmp")
+        self._emit(MirCompare(cmp, "<=" if it.inclusive else "<", loop_local, end, elem_t))
+        self._terminate(Branch(cmp, body_label, exit_label))
+        self._switch(step_label)
+        if it.inclusive:
+            done = self._temp("bool", "_quant_done")
+            self._emit(MirCompare(done, "==", loop_local, end, elem_t))
+            advance_label = self._new_block("quant_advance")
+            self._terminate(Branch(done, exit_label, advance_label))
+            self._switch(advance_label)
+        one = self._const(1, elem_t, e)
+        step = self._temp(elem_t, "_quant_step")
+        self._emit(MirBinary(step, "+", loop_local, one, elem_t))
+        self._emit(Copy(loop_local, step))
+        self._terminate(Jump(cond_label))
+        self._switch(body_label)
+        value = self.lower_expr(e.body)
+        if value is None or self.terminated or self._local_type(value) != "bool":
+            raise MirUnsupported("Quantifier body", self.name, e.body)
+        early = self._new_block("quant_stop")
+        if e.kind == "forall":
+            self._terminate(Branch(value, step_label, early))
+            self._switch(early)
+            false = self._const(False, "bool")
+            self._emit(Copy(out, false))
+        else:
+            self._terminate(Branch(value, early, step_label))
+            self._switch(early)
+            true = self._const(True, "bool")
+            self._emit(Copy(out, true))
+        self._terminate(Jump(exit_label))
+        self._switch(exit_label)
+        return out
 
     def _lower_match(self, e: Match, typ: str | None) -> int | None:
         info = self.tf.match_info.get(e.node_id)
@@ -330,7 +505,7 @@ class _Builder:
         end_label = self._new_block("match_end")
         no_match = self._new_block("match_none")
         self._switch(no_match)
-        self._terminate(Unreachable())
+        self._terminate(Trap("no match arm matched value"))
         out = None
         for index, (arm, ai) in enumerate(zip(e.arms, meta)):
             self._switch(current_test)
@@ -395,11 +570,11 @@ class _Builder:
                 if self._local_type(value) != result_t:
                     raise MirUnsupported("Match arm result type", self.name, arm)
                 if out is None:
-                    out = self._temp(result_t, "_match")
+                    out = self._temp(result_t, "_match", mutable=True)
                 self._emit(Copy(out, value))
                 self._terminate(Jump(end_label))
             else:
-                self._lower_stmts(arm.body)
+                self._lower_scope(arm.body)
                 if not self.terminated:
                     if result_t is not None:
                         raise MirUnsupported("Match arm without value", self.name, arm)
@@ -416,8 +591,20 @@ class _Builder:
         typ = self.tf.expr_types.get(e.node_id)
         if isinstance(e, Match):
             return self._lower_match(e, typ)
+        if isinstance(e, Quantifier):
+            return self._lower_quantifier(e, typ)
+        if isinstance(e, OldExpr):
+            self.in_old += 1
+            try:
+                return self.lower_expr(e.expr)
+            finally:
+                self.in_old -= 1
+        if isinstance(e, MethodCall):
+            return self._lower_number_method(e, typ)
         if typ == "void":
             if isinstance(e, Call):
+                if self.tf.builtin_calls.get(e.node_id, {}).get("kind") == "lib_panic":
+                    return self._lower_panic(e)
                 return self._lower_call(e)
             raise MirUnsupported(f"void expression {type(e).__name__}", self.name, e)
         _require_scalar(typ, self.name, e)
@@ -456,7 +643,9 @@ class _Builder:
                     return dst
                 raise MirUnsupported("non-scalar constant variable", self.name, e)
             decl = self.tf.resolved.get(e.node_id)
-            lid = self.decl_local.get(decl)
+            lid = self.old_locals.get(decl) if self.in_old else None
+            if lid is None:
+                lid = self.decl_local.get(decl)
             if lid is None:
                 raise MirUnsupported(f"unbound variable {e.name!r}", self.name, e)
             if self._local_type(lid) != typ:
@@ -536,7 +725,7 @@ class _Builder:
             left = self.lower_expr(e.left)
             if left is None or self._local_type(left) != "bool":
                 raise MirUnsupported("boolean operand type", self.name, e)
-            out = self._temp("bool", "_bool")
+            out = self._temp("bool", "_bool", mutable=True)
             self._emit(Copy(out, left))
             right_label = self._new_block("bool_rhs")
             join_label = self._new_block("bool_end")
@@ -561,7 +750,7 @@ class _Builder:
             left = self.lower_expr(e.left)
             if left is None or self._local_type(left) != "bool":
                 raise MirUnsupported("implies left operand", self.name, e)
-            out = self._temp("bool", "_implies")
+            out = self._temp("bool", "_implies", mutable=True)
             self._emit(Const(out, True, "bool"))
             right_label = self._new_block("implies_rhs")
             join_label = self._new_block("implies_end")
@@ -580,79 +769,163 @@ class _Builder:
         if isinstance(e, IfExpr):
             if isinstance(e.test, Lit) and e.test.value is True and e.else_expr is None and not e.else_stmts:
                 # `{ stmts; value }` as a match arm's value: an `if true` without an else branch.
-                self._lower_stmts(e.then_stmts)
-                if self.terminated:
-                    raise MirUnsupported("control flow in block expression", self.name, e)
-                if e.then_expr is None:
-                    return None
-                value = self.lower_expr(e.then_expr)
-                if value is None or self._local_type(value) != typ:
-                    raise MirUnsupported("block expression value type", self.name, e)
-                return value
+                self._push_scope()
+                try:
+                    self._lower_stmts(e.then_stmts)
+                    if self.terminated:
+                        raise MirUnsupported("control flow in block expression", self.name, e)
+                    value = None
+                    if e.then_expr is not None:
+                        value = self.lower_expr(e.then_expr)
+                        if value is None or self._local_type(value) != typ:
+                            raise MirUnsupported("block expression value type", self.name, e)
+                    self._emit_defers(self.scopes[-1])
+                    if self.terminated:
+                        self._switch(self._new_block("dead_after_defer"))
+                    return value
+                finally:
+                    self._pop_scope()
             test = self.lower_expr(e.test)
             if test is None or self._local_type(test) != "bool":
                 raise MirUnsupported("if expression condition", self.name, e)
-            out = self._temp(typ, "_if")
+            out = None
             then_label = self._new_block("if_then")
             else_label = self._new_block("if_else")
             join_label = self._new_block("if_end")
             self._terminate(Branch(test, then_label, else_label))
             for label, stmts, tail in ((then_label, e.then_stmts, e.then_expr),
                                        (else_label, e.else_stmts, e.else_expr)):
-                self._switch(label)
-                self._lower_stmts(stmts)
-                if self.terminated:
-                    continue
-                if tail is None:
-                    raise MirUnsupported("if expression branch without value", self.name, e)
-                value = self.lower_expr(tail)
-                if value is None or self._local_type(value) != typ:
-                    raise MirUnsupported("if expression branch type", self.name, e)
-                if self.terminated:
-                    raise MirUnsupported("control flow in if expression branch", self.name, e)
-                self._emit(Copy(out, value))
-                self._terminate(Jump(join_label))
+                self._push_scope()
+                try:
+                    self._switch(label)
+                    self._lower_stmts(stmts)
+                    if self.terminated:
+                        continue
+                    if tail is None:
+                        raise MirUnsupported("if expression branch without value", self.name, e)
+                    value = self.lower_expr(tail)
+                    if value is None or self._local_type(value) != typ:
+                        raise MirUnsupported("if expression branch type", self.name, e)
+                    if self.terminated:
+                        raise MirUnsupported("control flow in if expression branch", self.name, e)
+                    self._emit_defers(self.scopes[-1])
+                    if self.terminated:
+                        continue
+                    if out is None:
+                        out = self._temp(typ, "_if", mutable=True)
+                    self._emit(Copy(out, value))
+                    self._terminate(Jump(join_label))
+                finally:
+                    self._pop_scope()
             self._switch(join_label)
+            if out is None:
+                out = self._temp(typ, "_if_dead")
+                zero = False if typ == "bool" else 0.0 if typ in FLOAT_TYPES else 0
+                self._emit(Const(out, zero, typ))
             return out
 
         if isinstance(e, BlockExpr):
-            self._lower_stmts(e.statements)
-            if self.terminated:
-                raise MirUnsupported("return inside block expression", self.name, e)
-            if e.tail is None:
-                return None
-            return self.lower_expr(e.tail)
+            self._push_scope()
+            try:
+                self._lower_stmts(e.statements)
+                if self.terminated:
+                    raise MirUnsupported("return inside block expression", self.name, e)
+                value = None
+                if e.tail is not None:
+                    value = self.lower_expr(e.tail)
+                self._emit_defers(self.scopes[-1])
+                if self.terminated:
+                    self._switch(self._new_block("dead_after_defer"))
+                return value
+            finally:
+                self._pop_scope()
 
         if isinstance(e, Call):
             return self._lower_call(e)
 
         raise MirUnsupported(type(e).__name__, self.name, e)
 
+    def _lower_panic(self, e: Call) -> None:
+        if len(e.args) != 1 or not isinstance(e.args[0], Lit) or type(e.args[0].value) is not str:
+            raise MirUnsupported("panic with a non-literal text", self.name, e)
+        self._terminate(Trap(f"panic: {e.args[0].value}"))
+        return None
+
+    def _lower_number_method(self, e: MethodCall, typ: str) -> int:
+        if getattr(e, "receiver_inout", False):
+            raise MirUnsupported(f"MethodCall .{e.name}", self.name, e)
+        obj_t = self.tf.expr_types.get(e.obj.node_id)
+        if obj_t not in NUMERIC_TYPES:
+            raise MirUnsupported(f"MethodCall .{e.name}", self.name, e)
+        expected = method_result(e.name, obj_t, 1 + len(e.args))
+        if expected is None or typ != expected:
+            raise MirUnsupported(f"MethodCall .{e.name}", self.name, e)
+        obj = self.lower_expr(e.obj)
+        if obj is None or self._local_type(obj) != obj_t:
+            raise MirUnsupported(f"MethodCall .{e.name} receiver type", self.name, e)
+        args = []
+        for a in e.args:
+            value = self.lower_expr(a)
+            if value is None or self._local_type(value) != obj_t:
+                raise MirUnsupported(f"MethodCall .{e.name} argument type", self.name, e)
+            args.append(value)
+        dest = self._temp(typ, "_method")
+        self._emit(MirIntrinsic(dest, e.name, (obj, *args), obj_t, typ))
+        return dest
+
     def _lower_call(self, e: Call) -> int | None:
-        if any(isinstance(a, InOutArg) for a in e.args):
-            raise MirUnsupported("inout call argument", self.name, e)
         callee = self.tf.call_targets.get(e.node_id)
         if callee is None or callee not in self.owner.typed.functions:
             raise MirUnsupported(f"call to {e.name!r}", self.name, e)
-        args = []
-        for a in e.args:
-            v = self.lower_expr(a)
-            if v is None:
-                raise MirUnsupported("void call argument", self.name, a)
-            args.append(v)
+        args: list[int | None] = []
+        pending: list[tuple[int, int]] = []
+        for index, a in enumerate(e.args):
+            if isinstance(a, InOutArg):
+                if not isinstance(a.expr, Var):
+                    raise MirUnsupported(f"inout call target {type(a.expr).__name__}", self.name, a)
+                target = self._target_local(a.expr, a)
+                if not self.locals_by_id[target].mutable:
+                    raise MirUnsupported("inout argument is not mutable", self.name, a)
+                args.append(None)
+                pending.append((index, target))
+            else:
+                value = self.lower_expr(a)
+                if value is None:
+                    raise MirUnsupported("void call argument", self.name, a)
+                args.append(value)
+        # Scalar inout arguments are read only after every other argument expression has run.
+        for index, target in pending:
+            temp = self._temp(self._local_type(target), "_inout")
+            self._emit(Copy(temp, target))
+            args[index] = temp
+        resolved_args = [value for value in args if value is not None]
+        if len(resolved_args) != len(e.args):
+            raise MirUnsupported("call argument count", self.name, e)
         ret = self.tf.expr_types.get(e.node_id)
         if ret == "void":
             ret = None
         elif ret is not None:
             _require_scalar(ret, self.name, e)
         dest = None if ret is None else self._temp(ret, "_call")
-        self._emit(MirCall(dest, callee, tuple(args), ret))
+        inout = tuple(pending)
+        self._emit(MirCall(dest, callee, tuple(resolved_args), ret, inout))
         self.pending.add(callee)
         return dest
 
     def build(self) -> MirFunction:
-        self._lower_stmts(self.tf.ast.body)
-        if not self.terminated:
+        self._setup_contracts()
+        self._push_scope()
+        try:
+            self._lower_stmts(self.tf.ast.body)
+            if not self.terminated:
+                self._emit_defers(self.scopes[-1])
+        finally:
+            self._pop_scope()
+        if self.ensure_label is not None:
+            if not self.terminated:
+                self._terminate(Jump(self.ensure_label))
+            self._lower_ensures()
+        elif not self.terminated:
             if self.ret is None:
                 self._terminate(Return(None))
             else:
@@ -683,8 +956,6 @@ class _Lowerer:
             raise MirUnsupported("cached function without body", name, tf.ast)
         if tf.is_method:
             raise MirUnsupported("method receiver", name, tf.ast)
-        if tf.ast.requires or tf.ast.ensures:
-            raise MirUnsupported("contract clauses", name, tf.ast)
         if _return_type(tf) not in (None, *SCALAR_TYPES):
             raise MirUnsupported(f"return type {tf.ast.return_type!r}", name, tf.ast)
         self.in_progress.add(name)

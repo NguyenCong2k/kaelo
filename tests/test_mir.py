@@ -48,8 +48,10 @@ def _same_result(left, right) -> bool:
     a, b = left[1], right[1]
     if type(a) is not type(b):
         return False
-    if isinstance(a, float) and math.isnan(a) and math.isnan(b):
-        return True
+    if isinstance(a, float):
+        if math.isnan(a) and math.isnan(b):
+            return True
+        return a == b and (a != 0.0 or math.copysign(1.0, a) == math.copysign(1.0, b))
     return a == b
 
 
@@ -212,10 +214,8 @@ fn min_i8() -> i8 { -128 }
 
     def test_rejects_unsupported_source_and_malformed_mir(self):
         sources = {
-            "contracts": ("fn f(x: int) -> int ensure result >= 0 { x }", "contract clauses"),
             "list": ("fn f(x: [int]) -> int { x[0] }", "type 'Vec[i64]'"),
             "string": ('fn f() -> int { let s = "a"\n 0 }', "type 'Str'"),
-            "method": ("fn f(x: int) -> int { x.abs() }", "MethodCall"),
             "enum": ("enum E { A, B }\nfn f(e: E) -> int { match e { A => 1, B => 2 } }", "type 'E'"),
         }
         for label, (source, reason) in sources.items():
@@ -416,6 +416,332 @@ fn while_label(n: int) -> int { var s = 0
             ("labels", (0,)), ("labels", (4,)), ("labels", (9,)),
             ("while_label", (0,)), ("while_label", (3,)), ("while_label", (10,)),
         ]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+
+    def test_contracts_and_inout_scalar_differential(self):
+        source = """
+fn withdraw(mut money: int, amount: int) -> int
+  require amount > 0 and amount <= money
+  ensure money == old(money) - amount
+  ensure result == amount
+{
+  money -= amount
+  amount
+}
+fn bump(mut x: int) -> int ensure x == old(x) + 1 and result == x { x += 1
+  x }
+fn use_bump() -> int { var a = 10
+  let r = bump(mut a)
+  r * 100 + a }
+fn calls_bump() -> int { var z = 1
+  let v = withdraw(mut z, 1)
+  v + z }
+fn bad_require(x: int) -> int require x > 0 { x }
+fn bad_ensure(x: int) -> int ensure result > x { x }
+fn multi(x: int) -> int ensure result > 0 { if x > 0 { return x } else { return 1 } }
+fn nood_void(mut x: int) ensure x == old(x) + 2 { x += 2 }
+fn nood_void_bad(mut x: int) ensure x > 0 { x = 0 }
+fn call_void() -> int { var q = 5
+  nood_void(mut q)
+  q }
+fn arg_order() -> int { var n = 1
+  fn_put(n, bump(mut n), n) }
+fn fn_put(a: int, b: int, c: int) -> int { a * 100 + b * 10 + c }
+fn direct_order(mut a: int, b: int) -> int ensure a == old(a) + 1 and result == b { a += 1
+  b }
+fn call_direct_order() -> int { var n = 1
+  direct_order(mut n, n) }
+fn outer_order() -> int { var n = 1
+  direct_order(mut n, bump(mut n)) }
+fn positive(x: int) -> bool { x > 0 }
+fn contract_call(x: int) -> int
+  require positive(x) and x < 100
+  ensure result == x + 1
+{ x + 1 }
+fn use_contract_call() -> int { contract_call(4) }
+fn old_expr(x: int, y: int) -> int ensure result == x + y and old(x + y) == x + y { x + y }
+fn defaulted(x: int, y: int = 10) -> int ensure result == x + y { x + y }
+fn use_default() -> int { defaulted(5) + defaulted(2, 3) }
+fn order_return(mut x: int) -> int
+  ensure result == old(x) and x == old(x) + 2
+{ defer { x += 1 }
+  defer { x += 1 }
+  return x }
+fn call_order_return() -> int { var x = 4
+  let r = order_return(mut x)
+  r * 100 + x }
+fn scoped_defers(mut s: int, f: bool) -> int { defer { s += 1000 }
+  if f { defer { s += 100 }
+    s += 1
+    return s } else { defer { s += 10 }
+    s += 2
+    return s } }
+fn call_scoped(f: bool) -> int { var s = 0
+  let r = scoped_defers(mut s, f)
+  s * 10 + r }
+fn rec_bump(mut x: int, k: int) -> int { if k == 0 { return x }
+  rec_bump(mut x, k - 1)
+  x += 1
+  x }
+fn call_rec_bump() -> int { var x = 0
+  let r = rec_bump(mut x, 4)
+  r * 100 + x }
+fn panic_expr(x: int) -> int { if x < 0 { panic("neg") } else { x } }
+fn assert_expr(x: int) -> int { assert(x > 0)
+  x }
+fn assert_contract(x: int) -> int ensure result > 0 { assert(x > 0)
+  x }
+fn old_quant(mut n: u8) -> int
+  ensure forall i in 0..n: i as int <= old(n) as int + 1
+{ n += 1
+  n as int }
+fn call_old_quant() -> int { var n: u8 = 3
+  let r = old_quant(mut n)
+  r * 100 + n as int }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["withdraw", "bump", "use_bump", "calls_bump", "bad_require", "bad_ensure", "multi",
+                 "nood_void", "nood_void_bad", "call_void", "arg_order", "fn_put", "direct_order",
+                 "call_direct_order", "outer_order", "positive", "contract_call", "use_contract_call",
+                 "old_expr", "defaulted", "use_default", "order_return", "call_order_return",
+                 "scoped_defers", "call_scoped", "rec_bump", "call_rec_bump", "panic_expr",
+                 "assert_expr", "assert_contract", "old_quant", "call_old_quant"]
+        program = lower_program(typed, names)
+        cases = [
+            ("withdraw", (100, 30)), ("withdraw", (10, 20)), ("withdraw", (0, 0)),
+            ("bump", (5,)), ("use_bump", ()), ("calls_bump", ()),
+            ("bad_require", (1,)), ("bad_require", (0,)), ("bad_ensure", (1,)),
+            ("multi", (5,)), ("multi", (-1,)), ("call_void", ()), ("nood_void_bad", (5,)),
+            ("arg_order", ()), ("call_direct_order", ()), ("outer_order", ()),
+            ("use_contract_call", ()), ("old_expr", (3, 4)), ("use_default", ()),
+            ("call_order_return", ()), ("call_scoped", (True,)), ("call_scoped", (False,)),
+            ("call_rec_bump", ()), ("panic_expr", (2,)), ("panic_expr", (-1,)),
+            ("assert_expr", (2,)), ("assert_expr", (0,)), ("assert_contract", (2,)),
+            ("assert_contract", (-1,)), ("call_old_quant", ()),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+        with self.assertRaises(MirTrap) as raised:
+            run(program, "bad_require", [0])
+        self.assertIn("require", str(raised.exception))
+        with self.assertRaises(MirTrap) as raised:
+            run(program, "bad_ensure", [1])
+        self.assertIn("ensure", str(raised.exception))
+
+    def test_defer_unsafe_and_quantifier_differential(self):
+        source = """
+fn top() -> int { var x = 1
+  defer { x = x * 10 }
+  x = x + 2
+  x }
+fn nested() -> int { var x = 1
+  defer { x = x * 10 }
+  { var y = 3
+    defer { x = x + y }
+    x = 5 }
+  x }
+fn retdef() -> int { var x = 1
+  defer { x = 100 }
+  return x + 1 }
+fn loopdef(n: int) -> int { var s = 0
+  for i in 0..n { defer { s = s + 10 }
+    if i == 1 { continue }
+    if i == 3 { break }
+    s = s + 1 }
+  s }
+fn ifdef(f: bool) -> int { var s = 0
+  if f { defer { s = s + 5 }
+    s = s + 1 } else { defer { s = s + 7 }
+    s = s + 2 }
+  s }
+fn order() -> int { var s = 0
+  defer { s = s * 10 + 1 }
+  defer { s = s * 10 + 2 }
+  defer { s = s * 10 + 3 }
+  s }
+fn defer_contract(mut x: int) -> int ensure x == old(x) + 1 { defer { x += 1 }
+  x }
+fn call_defer_mut() -> int { var q = 4
+  let r = defer_contract(mut q)
+  r * 10 + q }
+fn defer_in_loop_return(n: int) -> int { var s = 0
+  for i in 0..n { defer { s += 100 }
+    s += 1
+    if i == 1 { return s } }
+  s }
+fn unsafe_stmt() -> int { var x = 1
+  unsafe { x += 2 }
+  x }
+fn unsafe_expr() -> int { var x = 1
+  let y = unsafe { x += 2
+    x * 3 }
+  y + x }
+fn defer_break_outer(n: int) -> int { var s = 0
+  outer: for i in 0..n { defer { s += 100 }
+    for j in 0..n { defer { s += 10 }
+      s += 1
+      if i == 1 and j == 1 { break outer } } }
+  s }
+fn defer_trap() -> int { var x = 0
+  defer { x = 5 }
+  10 / x }
+fn defer_in_match(x: int) -> int { var s = 0
+  let v = match x { 1 => { defer { s += 10 }
+      5 }, _ => { defer { s += 20 }
+      7 } }
+  s * 100 + v }
+fn defer_in_ifexpr(f: bool) -> int { var s = 0
+  let v = if f { defer { s += 3 }
+    1 } else { defer { s += 4 }
+    2 }
+  s * 100 + v }
+fn defer_in_nested_defer() -> int { var s = 0
+  defer { defer { s += 10 }
+    s += 1 }
+  s = 5
+  s }
+fn defer_calls(mut x: int) -> int { defer { inc(mut x)
+    inc(mut x) }
+  x += 1
+  x }
+fn inc(mut x: int) -> int { x += 1
+  x }
+fn call_defer_mut2() -> int { var x = 10
+  let r = defer_calls(mut x)
+  r * 100 + x }
+fn defer_in_while(n: int) -> int { var i = 0
+  var s = 0
+  while i < n { defer { s += 100 }
+    i += 1
+    if i == 2 { continue }
+    s += i
+    if i == 4 { break } }
+  s }
+fn all_ok(n: u8) -> int
+  require forall i in 0..n: i as int < n as int + 1
+  ensure exists k in 0..n: k as int >= 0 and result == n as int
+{ n as int }
+fn bad_for(n: u8) -> int
+  require forall i in 0..n: i as int < 3
+{ n as int }
+fn inc_all(n: u8) -> int
+  require forall i in (250 as u8)..=n: i >= 250
+{ n as int }
+fn empties(n: int) -> int
+  require forall i in 0..0: false
+  require not (exists i in 0..0: true)
+{ n }
+fn nested_quant(n: u8) -> int
+  require forall i in 0..3: exists j in 0..3: i as int + j as int >= 0
+{ n as int }
+fn defer_panic() -> int { defer { panic("bye") }
+  5 }
+fn defer_panic_ret() -> int { defer { panic("bye") }
+  return 1 }
+fn defer_panic_expr(flag: bool) -> int { var s = 0
+  let v = match flag { true => { defer { panic("bye") }
+      3 }, false => 4 }
+  v }
+fn defer_panic_ensure(mut x: int) -> int ensure x == old(x) { defer { panic("bye") }
+  x }
+fn call_defer_panic() -> int { var x = 1
+  defer_panic_ensure(mut x) }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["top", "nested", "retdef", "loopdef", "ifdef", "order", "defer_contract", "call_defer_mut",
+                 "defer_in_loop_return", "unsafe_stmt", "unsafe_expr", "defer_break_outer", "defer_trap",
+                 "defer_in_match", "defer_in_ifexpr", "defer_in_nested_defer", "defer_calls", "inc",
+                 "call_defer_mut2", "defer_in_while", "all_ok", "bad_for", "inc_all", "empties", "nested_quant",
+                 "defer_panic", "defer_panic_ret", "defer_panic_expr", "defer_panic_ensure", "call_defer_panic"]
+        program = lower_program(typed, names)
+        cases = [
+            ("top", ()), ("nested", ()), ("retdef", ()), ("loopdef", (5,)), ("loopdef", (0,)),
+            ("ifdef", (True,)), ("ifdef", (False,)), ("order", ()),
+            ("defer_contract", (3,)), ("defer_contract", (-1,)), ("call_defer_mut", ()),
+            ("defer_in_loop_return", (5,)), ("defer_in_loop_return", (1,)),
+            ("unsafe_stmt", ()), ("unsafe_expr", ()), ("defer_break_outer", (4,)), ("defer_trap", ()),
+            ("defer_in_match", (1,)), ("defer_in_match", (3,)),
+            ("defer_in_ifexpr", (True,)), ("defer_in_ifexpr", (False,)),
+            ("defer_in_nested_defer", ()), ("call_defer_mut2", ()), ("defer_in_while", (6,)),
+            ("all_ok", (5,)), ("all_ok", (0,)), ("bad_for", (3,)), ("bad_for", (4,)),
+            ("inc_all", (255,)), ("inc_all", (249,)), ("empties", (3,)), ("nested_quant", (2,)),
+            ("defer_panic", ()), ("defer_panic_ret", ()), ("defer_panic_expr", (True,)),
+            ("defer_panic_expr", (False,)), ("call_defer_panic", ()),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+
+    def test_numeric_method_differential(self):
+        source = """
+fn unary(x: float, which: int) -> float {
+  if which == 0 { x.sqrt() }
+  else if which == 1 { x.floor() }
+  else if which == 2 { x.ceil() }
+  else if which == 3 { x.round() }
+  else if which == 4 { x.sin() }
+  else if which == 5 { x.cos() }
+  else if which == 6 { x.exp() }
+  else if which == 7 { x.ln() }
+  else { x.abs() }
+}
+fn binary(x: float, y: float, which: int) -> float {
+  if which == 0 { x.pow(y) }
+  else if which == 1 { x.min(y) }
+  else { x.max(y) }
+}
+fn pred(x: float, which: int) -> bool {
+  if which == 0 { x.is_nan() }
+  else if which == 1 { x.is_inf() }
+  else { x.is_finite() }
+}
+fn iunary(x: int, which: int) -> int {
+  if which == 0 { x.abs() }
+  else if which == 1 { x.popcnt() }
+  else if which == 2 { x.ctz() }
+  else { x.clz() }
+}
+fn ibinary(x: int, y: int, which: int) -> int { if which == 0 { x.min(y) } else { x.max(y) } }
+fn f32u(x: f32) -> f32 { x.sqrt() + x.abs() + x.round() + x.floor() + x.ceil() }
+fn f32b(x: f32, y: f32) -> f32 { x.min(y) + x.max(y) + x.pow(y) }
+fn u8bits(x: u8) -> int { x.popcnt() + x.ctz() + x.clz() }
+fn cast_i_sqrt(x: int) -> float { x.sqrt() }
+fn powi(x: int, n: int) -> int { x.pow(n) }
+fn clampf(x: float, lo: float, hi: float) -> float { x.clamp(lo, hi) }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["unary", "binary", "pred", "iunary", "ibinary", "f32u", "f32b",
+                                        "u8bits", "cast_i_sqrt", "powi", "clampf"])
+        nan, inf = float("nan"), float("inf")
+        values = [0.0, -0.0, 1.0, -1.0, 1.5, 2.5, -2.5, 3.5e38, inf, -inf, nan, 1e-45, 0.1]
+        cases = []
+        for which in range(9):
+            cases += [("unary", (x, which)) for x in values]
+        for which in range(3):
+            for x in values:
+                for y in (0.0, 1.5, 2.5, nan, -2.0):
+                    cases.append(("binary", (x, y, which)))
+        for which in range(3):
+            cases += [("pred", (x, which)) for x in values]
+        ints = [0, 1, -1, 5, -5, 100, 2**63 - 1, -(2**63), 1234567890123456789]
+        for which in range(4):
+            cases += [("iunary", (x, which)) for x in ints]
+        for which in range(2):
+            for x in ints:
+                cases += [("ibinary", (x, y, which)) for y in ints[:4]]
+        for x in values:
+            cases.append(("f32u", (x,)))
+            cases += [("f32b", (x, y)) for y in (0.0, 1.5, nan)]
+        cases += [("u8bits", (x,)) for x in (0, 1, 7, 255)]
+        cases += [("cast_i_sqrt", (x,)) for x in (-1, 0, 2, 4)]
+        cases += [("powi", (x, n)) for x, n in ((2, 0), (2, 10), (-3, 3), (0, 1), (2, -1), (1 << 62, 4))]
+        cases += [("clampf", (x, -1.0, 1.0)) for x in (-2.0, -1.0, 0.0, 2.0, nan)]
         for name, args in cases:
             with self.subTest(name=name, args=args):
                 self.assert_same(typed, program, name, args)

@@ -1,14 +1,20 @@
-"""Structural and type verification for Kaelo MIR programs."""
+"""Structural and type verification for Kaelo MIR programs.
+
+Besides block, local, type and call invariants, the verifier enforces that immutable locals and
+immutable parameters are written at most once (mutable merge/loop/inout locals carry the mutable
+flag), validates Intrinsic signatures, checks Trap reasons and matches inout copy-out pairs with
+the callee's mutable parameters.
+"""
 from __future__ import annotations
 
 from core.layout import FLOAT_TYPES, INT_TYPES, float_fits
 from sema.common import int_range
 
 from mir.ir import (
-    Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Jump, Local, MirFunction,
-    MirProgram, MirVerifyError, Return, SCALAR_TYPES, Unary, Unreachable,
+    Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Intrinsic, Jump, Local, MirFunction,
+    MirProgram, MirVerifyError, Return, SCALAR_TYPES, Trap, Unary, Unreachable,
 )
-from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, UNARY_OPS
+from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, UNARY_OPS, method_result
 
 NUMERIC_TYPES = INT_TYPES | FLOAT_TYPES
 
@@ -169,6 +175,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 if len(instr.args) != len(callee.params):
                     _fail(fn, f"Call to {instr.callee} passes {len(instr.args)} args, expects {len(callee.params)}")
                 callee_locals = callee.local_map()
+                missing = [pid for pid in callee.params if pid not in callee_locals]
+                if missing:
+                    _fail(fn, f"Call to {instr.callee} names undeclared parameter locals {missing}")
                 for i, (arg, pid) in enumerate(zip(instr.args, callee.params)):
                     got = local(arg, f"block {block.label} Call arg {i}").typ
                     want = callee_locals[pid].typ
@@ -187,6 +196,46 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                         _fail(fn, f"Call dest {instr.dest} has type {dest.typ}, expected {instr.return_type}")
                     defined.add(instr.dest)
                     writes[instr.dest] = writes.get(instr.dest, 0) + 1
+                inout_params = {i for i, pid in enumerate(callee.params) if callee_locals[pid].mutable}
+                seen_inout: dict[int, int] = {}
+                for pair in instr.inout:
+                    if not (isinstance(pair, tuple) and len(pair) == 2 and all(type(x) is int for x in pair)):
+                        _fail(fn, f"Call to {instr.callee} has malformed inout pair {pair!r}")
+                    arg_index, target_id = pair
+                    if arg_index not in inout_params:
+                        _fail(fn, f"Call to {instr.callee} marks argument {arg_index} as inout, but it is not")
+                    if arg_index in seen_inout:
+                        _fail(fn, f"Call to {instr.callee} writes argument {arg_index} back twice")
+                    target = local(target_id, f"block {block.label} Call inout dest")
+                    want = callee_locals[callee.params[arg_index]].typ
+                    if target.typ != want:
+                        _fail(fn, f"Call to {instr.callee} inout argument {arg_index} writes {target.typ}, expected {want}")
+                    if not target.mutable:
+                        _fail(fn, f"Call to {instr.callee} inout target {target_id} is not mutable")
+                    seen_inout[arg_index] = target_id
+                    defined.add(target_id)
+                    writes[target_id] = writes.get(target_id, 0) + 1
+                if set(seen_inout) != inout_params:
+                    missing = sorted(inout_params - set(seen_inout))
+                    _fail(fn, f"Call to {instr.callee} misses inout copies for arguments {missing}")
+            elif isinstance(instr, Intrinsic):
+                dest = local(instr.dest, f"block {block.label} Intrinsic dest")
+                if instr.operand_typ not in NUMERIC_TYPES:
+                    _fail(fn, f"Intrinsic operands must be numeric, got {instr.operand_typ!r}")
+                if not _is_supported(instr.result_typ):
+                    _fail(fn, f"Intrinsic result type {instr.result_typ!r} is unsupported")
+                for i, aid in enumerate(instr.args):
+                    if local(aid, f"block {block.label} Intrinsic arg {i}").typ != instr.operand_typ:
+                        _fail(fn, f"Intrinsic arg {i} must have type {instr.operand_typ}")
+                expected = method_result(instr.name, instr.operand_typ, len(instr.args))
+                if expected is None:
+                    _fail(fn, f"unknown Intrinsic {instr.name!r} for {instr.operand_typ}")
+                if expected != instr.result_typ:
+                    _fail(fn, f"Intrinsic {instr.name!r} returns {expected}, not {instr.result_typ}")
+                if dest.typ != instr.result_typ:
+                    _fail(fn, f"Intrinsic dest {instr.dest} has type {dest.typ}, expected {instr.result_typ}")
+                defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
             else:
                 _fail(fn, f"unknown instruction {type(instr).__name__}")
 
@@ -213,6 +262,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                     _fail(fn, f"Return local {term.value} has type {got.typ}, expected {fn.return_type}")
         elif isinstance(term, Unreachable):
             pass
+        elif isinstance(term, Trap):
+            if not isinstance(term.reason, str) or not term.reason:
+                _fail(fn, f"block {block.label} has an empty Trap reason")
         else:
             _fail(fn, f"block {block.label} has unknown terminator {type(term).__name__}")
 
@@ -220,8 +272,12 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
     if missing_defs:
         _fail(fn, f"locals are never defined: {sorted(missing_defs)}")
     for loc in fn.locals:
-        if loc.kind == "param" and writes.get(loc.id, 0):
-            _fail(fn, f"parameter local {loc.id} is assigned")
+        count = writes.get(loc.id, 0)
+        if loc.kind == "param":
+            if count and not loc.mutable:
+                _fail(fn, f"immutable parameter local {loc.id} is assigned")
+        elif not loc.mutable and count > 1:
+            _fail(fn, f"immutable local {loc.id} is assigned {count} times")
 
     # Definite assignment on reachable blocks: every read must be defined on every path.
     successors: dict[str, tuple[str, ...]] = {}
@@ -261,12 +317,17 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
             return (instr.left, instr.right)
         if isinstance(instr, Cast):
             return (instr.source,)
-        if isinstance(instr, Call):
+        if isinstance(instr, (Call, Intrinsic)):
             return instr.args
         return ()
 
     def writes_of(instr):
-        return () if isinstance(instr, Call) and instr.dest is None else (instr.dest,)
+        out = ()
+        if isinstance(instr, Call):
+            if instr.dest is not None:
+                out = (instr.dest,)
+            return out + tuple(dest for _, dest in instr.inout)
+        return (instr.dest,)
 
     all_locals = set(locals_by_id)
     inputs: dict[str, set[int]] = {label: set(all_locals) for label in reachable}

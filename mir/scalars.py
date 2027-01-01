@@ -228,3 +228,143 @@ def scalar_const(value, typ: str):
     if typ == "f64":
         return float(value)
     return value
+
+# ---- pure numeric methods (same results as interp/library.py::FLOATS and bits) ----
+
+_FLOAT_UNARY = frozenset(("sqrt", "floor", "ceil", "round", "sin", "cos", "exp", "ln", "abs"))
+_FLOAT_BINARY = frozenset(("pow", "min", "max"))
+_FLOAT_PREDICATE = frozenset(("is_nan", "is_inf", "is_finite"))
+_INT_UNARY = frozenset(("abs", "popcnt", "ctz", "clz"))
+_INT_BINARY = frozenset(("min", "max"))
+
+
+def method_result(name: str, operand_typ: str, argc: int) -> str | None:
+    """The result type of the numeric method `name(argc args)` on `operand_typ`, or None if unknown."""
+    if operand_typ in FLOAT_TYPES:
+        if name in _FLOAT_UNARY and argc == 1:
+            return operand_typ
+        if name in _FLOAT_BINARY and argc == 2:
+            return operand_typ
+        if name in _FLOAT_PREDICATE and argc == 1:
+            return "bool"
+        return None
+    if operand_typ in INT_TYPES:
+        if name in _INT_UNARY and argc == 1:
+            return "i64" if name in ("popcnt", "ctz", "clz") else operand_typ
+        if name in _INT_BINARY and argc == 2:
+            return operand_typ
+    return None
+
+
+def _c_sqrt(x: float) -> float:
+    return math.sqrt(x) if x >= 0 or x == 0 else math.nan
+
+
+def _c_log(x: float) -> float:
+    return math.log(x) if x > 0 else -math.inf if x == 0 else math.nan
+
+
+def _c_exp(x: float) -> float:
+    try:
+        return math.exp(x)
+    except OverflowError:
+        return math.inf
+
+
+def _c_trig(f, x: float) -> float:
+    return f(x) if math.isfinite(x) else math.nan
+
+
+def _c_pow(x: float, y: float) -> float:
+    try:
+        return math.pow(x, y)
+    except (ValueError, OverflowError):
+        odd = y == math.floor(y) and math.fmod(y, 2.0) != 0
+        if x < 0 and y != math.floor(y):
+            return math.nan
+        return math.copysign(math.inf, x) if odd else math.inf
+
+
+def _c_whole(f, x: float) -> float:
+    return math.copysign(float(f(x)), x) if math.isfinite(x) else x
+
+
+def _larger(a: float, b: float) -> float:
+    """The first of two equal ones, as 0.0 and -0.0 are, and a number before what is none."""
+    return b if b > a or a != a else a
+
+
+def _smaller(a: float, b: float) -> float:
+    return b if b < a or a != a else a
+
+
+def _c_round(x: float) -> float:
+    if math.isnan(x) or math.isinf(x) or x == 0.0:
+        return x
+    ax = abs(x)
+    t = math.trunc(ax)
+    if ax - t >= 0.5:
+        t += 1.0
+    return math.copysign(t, x)
+
+
+def _bits(name: str, x: int, width: int) -> int:
+    x &= (1 << width) - 1
+    if name == "popcnt":
+        return x.bit_count()
+    if not x:
+        return width
+    return (x & -x).bit_length() - 1 if name == "ctz" else width - x.bit_length()
+
+
+def number_method(name: str, args, operand_typ: str, result_typ: str):
+    """Evaluate a pure numeric method with the same semantics as the AST interpreter."""
+    expected = method_result(name, operand_typ, len(args))
+    if expected is None or expected != result_typ:
+        raise MirTrap(f"unsupported numeric method {name!r} for {operand_typ}")
+    if operand_typ in FLOAT_TYPES:
+        values = [float(a) for a in args]
+        if name == "is_nan":
+            return math.isnan(values[0])
+        if name == "is_inf":
+            return math.isinf(values[0])
+        if name == "is_finite":
+            return math.isfinite(values[0])
+        if name == "sqrt":
+            result = _c_sqrt(values[0])
+        elif name == "floor":
+            result = _c_whole(math.floor, values[0])
+        elif name == "ceil":
+            result = _c_whole(math.ceil, values[0])
+        elif name == "round":
+            result = _c_round(values[0])
+        elif name == "sin":
+            result = _c_trig(math.sin, values[0])
+        elif name == "cos":
+            result = _c_trig(math.cos, values[0])
+        elif name == "exp":
+            result = _c_exp(values[0])
+        elif name == "ln":
+            result = _c_log(values[0])
+        elif name == "abs":
+            result = abs(values[0])
+        elif name == "min":
+            result = _smaller(values[0], values[1])
+        elif name == "max":
+            result = _larger(values[0], values[1])
+        elif name == "pow":
+            result = _c_pow(values[0], values[1])
+        else:
+            raise MirTrap(f"unsupported float method {name!r}")
+        return to_f32(result) if operand_typ == "f32" else float(result)
+    values = [int(a) for a in args]
+    if name == "abs":
+        x = values[0]
+        return binary("-", 0, x, operand_typ) if x < 0 else x
+    if name == "min":
+        return min(values)
+    if name == "max":
+        return max(values)
+    if name in ("popcnt", "ctz", "clz"):
+        return _bits(name, values[0], int_bits(operand_typ))
+    raise MirTrap(f"unsupported integer method {name!r}")

@@ -175,6 +175,27 @@ def make_table() -> _Table:
     table.add("labelled_loops", "n: int", "int",
               "var s = 0\n outer: for i in 0..n { for j in 0..n { if j == 2 { continue outer }\n"
               " if i == 2 and j == 1 { break outer }\n s += 1 } }\n s", (4,))
+    # Stage-1 scalar completeness: contracts, scalar inout, defer and numeric methods.
+    table.defs.append("fn bumpv(mut x: int) -> int { x += 1\n x }")
+    table.defs.append("fn use_bumpv() -> int { var n = 7\n let r = bumpv(mut n)\n r * 100 + n }")
+    table.success.append(("use_bumpv", ()))
+    table.defs.append("fn checked_add(a: int, b: int) -> int\n"
+                      "  require a >= 0 and b >= 0\n"
+                      "  ensure result == a + b\n"
+                      "{ a + b }")
+    table.success.append(("checked_add", (2, 3)))
+    table.defs.append("fn qcheck(n: u8) -> int\n"
+                      "  require forall i in 0..n: i <= n\n"
+                      "{ n as int }")
+    table.success.append(("qcheck", (4,)))
+    table.add("defer_value", "x: int", "int", "var s = 0\n defer { s += 10 }\n s += x\n s", (3,))
+    table.add("method_sqrt", "x: float", "int", "x.sqrt().round() as int", (9.0,))
+    table.add("method_popcnt", "x: u8", "int", "x.popcnt() + x.clz()", (12,))
+    table.add("method_nan", "", "bool", "(0.0 / 0.0).is_nan()", ())
+    table.defs.append("fn panic_neg(x: int) -> int { if x < 0 { panic(\"neg\") }\n x }")
+    table.traps.append(("panic_neg", (-1,)))
+    table.defs.append("fn defer_panic_native(x: int) -> int { defer { panic(\"bye\") }\n x }")
+    table.traps.append(("defer_panic_native", (1,)))
     return table
 
 
@@ -258,8 +279,8 @@ fn main() {{
 
     def test_verifier_instruction_type_matrix(self):
         from mir import (
-            Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Jump, Local,
-            MirFunction, MirProgram, MirVerifyError, Return, Unary, verify_program,
+            Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Intrinsic, Jump, Local,
+            MirFunction, MirProgram, MirVerifyError, Return, Trap, Unary, verify_program,
         )
 
         def block_fn(name, locals_, instructions, terminator, *, ret="i64", params=(), blocks=None):
@@ -272,6 +293,7 @@ fn main() {{
         ri = Local(3, "ri", "i64")
         rb = Local(4, "rb", "bool")
         u8 = Local(5, "u", "u8")
+        ri_join = Local(6, "ri_join", "i64", mutable=True)
         locals4 = (i64a, i64b, flag, ri, rb)
         g = MirFunction("g", (0, 1), "i64", (i64a, i64b), (Block("entry", (), Return(0)),), "entry")
         valid = [
@@ -283,10 +305,10 @@ fn main() {{
             MirProgram((block_fn("cast", (i64a, u8), (Cast(5, 0, "i64", "u8", False),), Return(5), ret="u8", params=(0,)),)),
             MirProgram((block_fn("call", (i64a, i64b, ri), (Call(3, "g", (0, 1), "i64"),), Return(3), params=(0, 1)), g)),
             MirProgram((MirFunction(
-                "branch", (0, 1, 2), "i64", (i64a, i64b, flag, ri),
+                "branch", (0, 1, 2), "i64", (i64a, i64b, flag, ri_join),
                 (Block("entry", (), Branch(2, "yes", "no")),
-                 Block("yes", (Copy(3, 0),), Return(3)),
-                 Block("no", (Copy(3, 1),), Return(3))), "entry",
+                 Block("yes", (Copy(6, 0),), Return(6)),
+                 Block("no", (Copy(6, 1),), Return(6))), "entry",
             ),)),
             MirProgram((block_fn("jump", (), (), Jump("next"), ret=None, blocks=(
                 Block("entry", (), Jump("next")), Block("next", (), Return(None)),
@@ -305,6 +327,25 @@ fn main() {{
                                  (Cast(3, 0, "i64", "f32", False),), Return(3), ret="f32", params=(0,)),)),
             MirProgram((block_fn("cast_from_f64", (Local(0, "a", "f64", kind="param"), Local(3, "d", "i64")),
                                  (Cast(3, 0, "f64", "i64", False),), Return(3), ret="i64", params=(0,)),)),
+            MirProgram((block_fn("trap", (), (), Trap("stop"), ret=None),)),
+            MirProgram((block_fn("intrinsic_abs", (Local(0, "a", "i64", kind="param"), Local(3, "d", "i64")),
+                                 (Intrinsic(3, "abs", (0,), "i64", "i64"),), Return(3), params=(0,)),)),
+            MirProgram((block_fn("intrinsic_nan", (Local(0, "a", "f64", kind="param"), Local(3, "d", "bool")),
+                                 (Intrinsic(3, "is_nan", (0,), "f64", "bool"),), Return(3), ret="bool", params=(0,)),)),
+            MirProgram((block_fn("mutable_param", (Local(0, "x", "i64", mutable=True, kind="param"), Local(1, "t", "i64")),
+                                 (Const(1, 5, "i64"), Copy(0, 1)), Return(0), params=(0,)),)),
+            MirProgram((
+                MirFunction("bumpm", (0,), "i64",
+                            (Local(0, "x", "i64", mutable=True, kind="param"), Local(1, "t", "i64")),
+                            (Block("entry", (Const(1, 1, "i64"), Binary(0, "+", 0, 1, "i64")), Return(0)),), "entry"),
+                MirFunction("call_bumpm", (0,), "i64",
+                            (Local(0, "a", "i64", mutable=True, kind="param"), Local(1, "r", "i64")),
+                            (Block("entry", (Call(1, "bumpm", (0,), "i64", ((0, 0),)),), Return(1)),), "entry"),
+            )),
+            MirProgram((MirFunction(
+                "mutable_join", (), "i64", (Local(0, "x", "i64", mutable=True), Local(1, "t", "i64")),
+                (Block("entry", (Const(0, 1, "i64"), Const(1, 2, "i64"), Copy(0, 1)), Return(0)),), "entry",
+            ),)),
         ]
         for program in valid:
             verify_program(program)
@@ -353,6 +394,43 @@ fn main() {{
                                  (Unary(3, "~", 0, "f32"),), Return(3), ret="f32", params=(0,)),)),
             MirProgram((block_fn("cast_float_checked", (Local(0, "a", "f64", kind="param"), Local(3, "d", "i64")),
                                  (Cast(3, 0, "f64", "i64", True),), Return(3), ret="i64", params=(0,)),)),
+            MirProgram((block_fn("trap_empty", (), (), Trap(""), ret=None),)),
+            MirProgram((block_fn("intrinsic_unknown", (Local(0, "a", "i64", kind="param"), Local(3, "d", "i64")),
+                                 (Intrinsic(3, "nope", (0,), "i64", "i64"),), Return(3), params=(0,)),)),
+            MirProgram((block_fn("intrinsic_result", (Local(0, "a", "f64", kind="param"), Local(3, "d", "f64")),
+                                 (Intrinsic(3, "is_nan", (0,), "f64", "f64"),), Return(3), ret="f64", params=(0,)),)),
+            MirProgram((block_fn("intrinsic_arg_type", (Local(0, "a", "i64", kind="param"), Local(3, "d", "f64")),
+                                 (Intrinsic(3, "abs", (0,), "f64", "f64"),), Return(3), ret="f64", params=(0,)),)),
+            MirProgram((block_fn("immutable_twice", (Local(0, "x", "i64"), Local(1, "t", "i64")),
+                                 (Const(0, 1, "i64"), Const(1, 2, "i64"), Copy(0, 1)), Return(0)),)),
+            MirProgram((
+                MirFunction("bumpm", (0,), "i64",
+                            (Local(0, "x", "i64", mutable=True, kind="param"), Local(1, "t", "i64")),
+                            (Block("entry", (Const(1, 1, "i64"), Binary(0, "+", 0, 1, "i64")), Return(0)),), "entry"),
+                MirFunction("call_missing_inout", (0,), "i64",
+                            (Local(0, "a", "i64", mutable=True, kind="param"), Local(1, "r", "i64")),
+                            (Block("entry", (Call(1, "bumpm", (0,), "i64"),), Return(1)),), "entry"),
+            )),
+            MirProgram((block_fn(
+                "call_extra_inout",
+                (Local(0, "a", "i64", mutable=True, kind="param"), Local(1, "b", "i64", kind="param"), Local(2, "r", "i64")),
+                (Call(2, "g", (0, 1), "i64", ((0, 0),)),), Return(2), params=(0, 1)), g)),
+            MirProgram((
+                MirFunction("bumpm", (0,), "i64",
+                            (Local(0, "x", "i64", mutable=True, kind="param"), Local(1, "t", "i64")),
+                            (Block("entry", (Const(1, 1, "i64"), Binary(0, "+", 0, 1, "i64")), Return(0)),), "entry"),
+                MirFunction("call_immutable_target", (0,), "i64",
+                            (Local(0, "a", "i64", kind="param"), Local(1, "r", "i64")),
+                            (Block("entry", (Call(1, "bumpm", (0,), "i64", ((0, 0),)),), Return(1)),), "entry"),
+            )),
+            MirProgram((
+                MirFunction("bumpm", (0,), "i64",
+                            (Local(0, "x", "i64", mutable=True, kind="param"), Local(1, "t", "i64")),
+                            (Block("entry", (Const(1, 1, "i64"), Binary(0, "+", 0, 1, "i64")), Return(0)),), "entry"),
+                MirFunction("call_duplicate_inout", (0,), "i64",
+                            (Local(0, "a", "i64", mutable=True, kind="param"), Local(1, "r", "i64")),
+                            (Block("entry", (Call(1, "bumpm", (0,), "i64", ((0, 0), (0, 0))),), Return(1)),), "entry"),
+            )),
         ]
         for index, program in enumerate(invalid):
             with self.subTest(index=index):

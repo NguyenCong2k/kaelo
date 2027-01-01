@@ -8,17 +8,17 @@ conversion rules.  Differential tests compare this interpreter with the AST inte
 from __future__ import annotations
 
 from mir.ir import (
-    Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Jump, MirFunction, MirProgram,
-    Return, Unary, Unreachable,
+    Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Intrinsic, Jump, MirFunction,
+    MirProgram, Return, Trap, Unary, Unreachable,
 )
-from mir.scalars import MirTrap, binary, cast, coerce_argument, compare, scalar_const, unary
+from mir.scalars import MirTrap, binary, cast, coerce_argument, compare, number_method, scalar_const, unary
 
 
 class MirFuelExhausted(MirTrap):
     """The bounded execution budget (steps or call depth) ran out; not a semantic trap."""
 
 
-def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget: list[int]):
+def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget: list[int], capture=()):
     if depth > 256:
         raise MirFuelExhausted("call depth limit")
     if len(args) != len(fn.params):
@@ -72,14 +72,26 @@ def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget
                     vals.append(env[aid])
                 if instr.callee not in funcs:
                     raise MirTrap(f"unknown callee {instr.callee!r}")
-                result = _run_function(program, funcs[instr.callee], vals, depth + 1, budget)
+                callee = funcs[instr.callee]
+                capture_params = tuple(callee.params[index] for index, _ in instr.inout)
+                result, finals = _run_function(program, callee, vals, depth + 1, budget, capture_params)
                 if instr.return_type is None:
                     if result is not None:
                         raise MirTrap(f"void callee {instr.callee} returned a value")
                 else:
                     if result is None or instr.dest is None:
                         raise MirTrap(f"non-void callee {instr.callee} returned nothing")
+                for (_index, dest), final in zip(instr.inout, finals):
+                    env[dest] = final
+                if instr.return_type is not None:
                     env[instr.dest] = result
+            elif isinstance(instr, Intrinsic):
+                vals = []
+                for aid in instr.args:
+                    if aid not in env:
+                        raise MirTrap(f"read of uninitialized local {aid}")
+                    vals.append(env[aid])
+                env[instr.dest] = number_method(instr.name, vals, instr.operand_typ, instr.result_typ)
             else:
                 raise MirTrap(f"unknown instruction {type(instr).__name__}")
         budget[0] -= 1
@@ -95,12 +107,21 @@ def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget
             label = term.then_target if cond else term.else_target
         elif isinstance(term, Return):
             if term.value is None:
-                return None
-            if term.value not in env:
-                raise MirTrap("return of uninitialized local")
-            return env[term.value]
+                result = None
+            else:
+                if term.value not in env:
+                    raise MirTrap("return of uninitialized local")
+                result = env[term.value]
+            finals = []
+            for pid in capture:
+                if pid not in env:
+                    raise MirTrap("inout parameter was never initialized")
+                finals.append(env[pid])
+            return result, tuple(finals)
         elif isinstance(term, Unreachable):
             raise MirTrap("unreachable block")
+        elif isinstance(term, Trap):
+            raise MirTrap(term.reason)
         else:
             raise MirTrap(f"unknown terminator {type(term).__name__}")
 
@@ -108,4 +129,5 @@ def _run_function(program: MirProgram, fn: MirFunction, args, depth: int, budget
 def run(program: MirProgram, name: str, args=(), *, step_budget: int = 1_000_000):
     """Run one MIR function with scalar arguments; returns its value or raises `MirTrap`."""
     fn = program.function(name)
-    return _run_function(program, fn, list(args), 0, [step_budget])
+    result, _finals = _run_function(program, fn, list(args), 0, [step_budget])
+    return result
