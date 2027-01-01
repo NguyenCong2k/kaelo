@@ -1,10 +1,11 @@
 """Differential and invariant tests for the incremental Kaelo MIR layer.
 
-The MIR subset covers integer, floating-point and boolean scalar functions, scalar match,
-inclusive/labelled loops, calls and control flow.  Every supported function is lowered, verified,
-and executed by the MIR reference interpreter, then compared with the existing AST interpreter on
-the same inputs (including runtime traps).  Unsupported constructs must fail loudly with
-`MirUnsupported` rather than being silently approximated.
+The MIR subset covers scalar functions, text, structs, enums (including Option/Result), tuples,
+constructors, fields/indexes, enum matches, moves/drops and the Stage-1 scalar features.  Every
+supported function is lowered, verified, and executed by the MIR reference interpreter, then
+compared with the existing AST interpreter on the same inputs (including runtime traps).
+Unsupported constructs must fail loudly with `MirUnsupported` rather than being silently
+approximated.
 """
 import dataclasses
 import math
@@ -215,8 +216,11 @@ fn min_i8() -> i8 { -128 }
     def test_rejects_unsupported_source_and_malformed_mir(self):
         sources = {
             "list": ("fn f(x: [int]) -> int { x[0] }", "type 'Vec[i64]'"),
-            "string": ('fn f() -> int { let s = "a"\n 0 }', "type 'Str'"),
-            "enum": ("enum E { A, B }\nfn f(e: E) -> int { match e { A => 1, B => 2 } }", "type 'E'"),
+            "text method": ('fn f() -> int { let s = "a"\n s.split("x").len as int }', "type 'Vec[String]'"),
+            "recursive enum": ("enum E { A, B(E?) }\nfn f(e: E) -> int { 1 }", "type 'E'"),
+            "method receiver": ("struct P { x: int\n fn get() -> int { self.x } }\nfn f() -> int { P { x: 1 }.get() }", "MethodCall .get"),
+            "print": ('fn f() -> int { print("hi")\n 1 }', "builtin 'lib_println_str'"),
+            "match mut": ("enum E { A(int), B }\nfn f() -> int { var e = E.A(1)\n match mut e { A(x) => x + 1, B => 0 } }", "builtin 'lib_take'"),
         }
         for label, (source, reason) in sources.items():
             with self.subTest(label=label):
@@ -269,6 +273,303 @@ fn min_i8() -> i8 { -128 }
             with self.subTest(invalid=(op, typ)):
                 with self.assertRaises(MirVerifyError):
                     MirProgram((unary_fn(op, typ),)).verify()
+
+    def _trap_text(self, typed, name, args=()):
+        vm = Interpreter(typed)
+        try:
+            vm.call_function(name, list(args))
+        except (KaeloRuntimeError, ContractViolation) as exc:
+            text = str(exc)
+            return text.rsplit("panic: ", 1)[-1].splitlines()[0].strip() if "panic: " in text else "trap"
+        return None
+
+    def _mir_trap_text(self, program, name, args=()):
+        try:
+            run(program, name, list(args))
+        except MirTrap as exc:
+            text = str(exc)
+            return text.rsplit("panic: ", 1)[-1].strip() if "panic: " in text else "trap"
+        return None
+
+    def test_aggregate_struct_enum_tuple_differential(self):
+        source = """
+struct Point { x: int, y: int }
+struct Named { name: str, n: int }
+struct Wrap[T] { v: T }
+enum Shape { Dot, Line(int), Box { w: int, h: int } }
+enum Tree { Leaf(int), Node(Point, int) }
+enum Choice { Nil, One(int), Pair(int, int) }
+fn mk(x: int) -> Point { Point { y: x + 1, x: x } }
+fn field(p: Point) -> int { p.x * 10 + p.y }
+fn argv(x: int) -> int { field(mk(x)) }
+fn mutate(x: int) -> int { var p = Point { x: x, y: 2 }
+  p.x = 7
+  p.y += p.x
+  p.x * 100 + p.y }
+fn nestedmut(x: int) -> int { var p = Point { x: x, y: 2 }
+  var t = (p, 5)
+  t.0.x = 9
+  t.1 += 3
+  t.0.x * 100 + t.0.y * 10 + t.1 }
+fn tup(x: int) -> int { let t = (x, x + 1, 3)
+  let (a, b, c) = t
+  a * 100 + b * 10 + c }
+fn tupidx(x: int) -> int { let t = (x, 4)
+  t.0 * 10 + t.1 }
+fn shape(s: Shape) -> int { match s { Dot => 0, Line(n) => n * 2, Box { w, h } => w * h } }
+fn ushape(x: int) -> int { let s = if x > 0 { Shape.Line(x) } else { Shape.Box { w: 2, h: 3 } }
+  shape(s) }
+fn tree(t: Tree) -> int { match t { Leaf(n) => n, Node(p, k) => p.x + p.y + k } }
+fn utree(x: int) -> int { tree(Tree.Node(Point { x: x, y: 2 }, 5)) }
+fn choice(x: int) -> int { let c = if x > 0 { Choice.Pair(x, 2) } else { Choice.One(4) }
+  match c { Nil => 0, One(a) => a, Pair(a, b) => a * 10 + b } }
+fn nested_opt(x: int) -> int { let o: (int?)? = if x > 0 { Some(Some(x)) } else if x == 0 { Some(None) } else { None }
+  match o { Some(Some(v)) => v, Some(None) => 100, None => 200 } }
+fn tuplepat(x: int) -> int { let t = (if x > 0 { Some(x) } else { None }, (10, 20))
+  match t { (Some(v), (a, b)) => v + a + b, (None, _) => -1, _ => -2 } }
+fn tuplem(x: int) -> int { match (x, 2) { (a, b) => a + b } }
+fn genstruct(x: int) -> int { let w = Wrap { v: Wrap { v: x } }
+  w.v.v + 1 }
+fn matchvoid(x: int) -> int { var e: Choice = if x > 0 { Choice.One(1) } else { Choice.Pair(2, 3) }
+  var s = 0
+  match e { Nil => { s += 1 }, One(a) => { s += a + 2 }, Pair(a, b) => { s += a + b + 3 } }
+  s }
+fn eqp(x: int) -> bool { mk(x) == mk(x) }
+fn eqp2(x: int) -> bool { mk(x) == mk(x + 1) }
+fn eqt(x: int) -> bool { (x, x + 1) == (x, x + 1) }
+fn eqs(x: int) -> bool { Shape.Line(x) == Shape.Line(x) }
+fn eqch(x: int) -> bool { Choice.Pair(x, 2) == Choice.Pair(x, 2) }
+fn eqn(x: int) -> bool { Named { name: "abc", n: x } == Named { name: "abc", n: x } }
+fn eqn2(x: int) -> bool { Named { name: "abc", n: x } == Named { name: "abd", n: x } }
+fn m_guard(x: int) -> int { let c = Choice.One(x)
+  match c { One(v) if v > 0 => v + 10, One(v) => v - 1, _ => 0 } }
+fn m_copy(x: int) -> int { var p = Point { x: x, y: 3 }
+  var q = p
+  q.x = 99
+  p.x * 100 + q.x }
+fn boxed_sum(x: int) -> int { let b = mk(x)
+  let t = (b.x, b.y, Shape.Line(x))
+  t.0 + t.1 + shape(t.2) }
+fn empty() -> int { struct_marker()
+  7 }
+fn struct_marker() -> int { 1 }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["argv", "mutate", "nestedmut", "tup", "tupidx", "ushape", "utree", "choice", "nested_opt",
+                 "tuplepat", "tuplem", "genstruct", "matchvoid", "eqp", "eqp2", "eqt", "eqs", "eqch",
+                 "eqn", "eqn2", "m_guard", "m_copy", "boxed_sum", "empty"]
+        program = lower_program(typed, names)
+        cases = []
+        for name in names:
+            if name in ("eqp", "eqp2", "eqt", "eqs", "eqch", "eqn", "eqn2"):
+                cases += [(name, (0,)), (name, (3,))]
+            elif name == "empty":
+                cases.append((name, ()))
+            else:
+                cases += [(name, (-3,)), (name, (0,)), (name, (4,))]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+
+    def test_optional_result_text_differential(self):
+        source = """
+struct Person { name: str, age: int }
+enum Named { A(str), B(int, str), C }
+fn greet(name: str) -> int? { if name.len as int > 2 { Some(name.len as int) } else { None } }
+fn trygreet(name: str) -> int or str { if name.len as int > 2 { Ok(name.len as int) } else { Err(name) } }
+fn usegreet(name: str) -> int { match greet(name) { Some(v) => v, None => -1 } }
+fn usegreet2(name: str) -> int { greet(name) ?? 4 }
+fn usegreet3(name: str) -> int { (greet(name).is_some() as int) * 10 + (greet(name).is_none() as int) }
+fn usegreet4(name: str) -> int { greet(name).ok() ?? -1 }
+fn usetry(name: str) -> int { match trygreet(name) { Ok(v) => v, Err(e) => 0 - e.len as int } }
+fn usetry2(name: str) -> int { trygreet(name) ?? 9 }
+fn usetry3(name: str) -> int { (trygreet(name).is_ok() as int) * 10 + (trygreet(name).is_err() as int) }
+fn usetry4(name: str) -> int { trygreet(name).ok() ?? -1 }
+fn propagate(name: str) -> int or str { let n = trygreet(name)?
+  n * 2 }
+fn propuse(name: str) -> int { match propagate(name) { Ok(v) => v, Err(e) => 0 - e.len as int } }
+fn person(n: int) -> int { let p = Person { name: "hello", age: n }
+  p.name.len as int * 100 + p.age }
+fn fieldstr(x: int) -> int { var p = Person { name: "abc", age: x }
+  p.name = "hello"
+  p.name.len as int + p.age }
+fn peq(n: int) -> bool { Person { name: "hello", age: n } == Person { name: "hello", age: n } }
+fn peq2(n: int) -> bool { Person { name: "hello", age: n } == Person { name: "hellp", age: n } }
+fn ename(x: int) -> int { let e = if x > 0 { Named.A("abcd") } else { Named.B(x, "xy") }
+  match e { A(s) => s.len as int, B(n, s) => n + s.len as int, C => 0 } }
+fn ename2(x: int) -> int { let e = if x > 0 { Named.C } else { Named.B(x, "xy") }
+  match e { A(s) => s.len as int, B(n, s) => n + s.len as int, C => 99 } }
+fn textmatch(s: str) -> int { match s { "a" => 1, "bb" => 2, _ => 0 } }
+fn texteq(a: str, b: str) -> bool { a == b }
+fn textlen(s: str) -> int { s.len as int }
+fn utf8len() -> int { "?".len as int }
+fn tuple_opt_owned(x: int) -> int { let o: str? = if x > 0 { Some("abc") } else { None }
+  let n = match o { Some(s) => s.len as int, None => 0 }
+  n }
+fn iflet(x: int) -> int { let o = if x > 0 { Some(x) } else { None }
+  var r = 0
+  if let v = o { r = v + 1 } else { r = -1 }
+  r }
+fn whilelet(x: int) -> int { var o: int? = if x > 0 { Some(x) } else { None }
+  var s = 0
+  while let v = o { s += v
+    o = None }
+  s }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["usegreet", "usegreet2", "usegreet3", "usegreet4", "usetry", "usetry2", "usetry3",
+                 "usetry4", "propuse", "person", "fieldstr", "peq", "peq2", "ename", "ename2",
+                 "textmatch", "texteq", "textlen", "utf8len", "tuple_opt_owned", "iflet", "whilelet"]
+        program = lower_program(typed, names)
+        for name in names:
+            argses = [("ab",), ("abcd",)] if name in ("usegreet", "usegreet2", "usegreet3", "usegreet4",
+                                                      "usetry", "usetry2", "usetry3", "usetry4", "propuse") else None
+            if argses is None and name in ("textmatch", "texteq", "textlen"):
+                argses = [("a",), ("bb",), ("abc",)]
+            if argses is None and name == "utf8len":
+                argses = [()]
+            if argses is None and name in ("peq", "peq2"):
+                argses = [(1,), (2,)]
+            if argses is None:
+                argses = [(-2,), (0,), (3,)]
+            for args in argses:
+                with self.subTest(name=name, args=args):
+                    self.assert_same(typed, program, name, args)
+        # text equality has two arguments
+        for a, b in (("abc", "abc"), ("abc", "abd")):
+            left = ast_run(typed, "texteq", (a, b))
+            right = mir_run(program, "texteq", (a, b))
+            self.assertTrue(_same_result(left, right), (a, b, left, right))
+
+    def test_ownership_move_and_drop_differential(self):
+        source = """
+struct B { n: int
+  mut fn drop() { if self.n > 0 { panic("bang") } } }
+struct A { n: int
+  mut fn drop() { if self.n > 0 { panic("aye") } } }
+struct P { a: A, b: B }
+struct Holder { x: B }
+struct H { n: int, x: B
+  mut fn drop() { if self.n > 0 { panic("H") } } }
+enum E { Nil, One(B), Two(B, B) }
+fn mkB(n: int) -> B { B { n: n } }
+fn safe() -> int { let b = B { n: 0 }
+  5 }
+fn boom() -> int { let b = B { n: 1 }
+  5 }
+fn moved() -> int { let b = B { n: 1 }
+  let c = b
+  c.n }
+fn give() -> B { B { n: 1 } }
+fn caller() -> int { let x = give()
+  0 }
+fn deferdrop() -> int { let b = B { n: 1 }
+  defer { panic("def") }
+  0 }
+fn replace_ok() -> int { var h = Holder { x: B { n: 0 } }
+  h.x = B { n: 0 }
+  5 }
+fn replace_bad() -> int { var h = Holder { x: B { n: 1 } }
+  h.x = B { n: 0 }
+  5 }
+fn replace_bad2() -> int { var h = Holder { x: B { n: 0 } }
+  h.x = B { n: 1 }
+  5 }
+fn reassign_ok() -> int { var b = B { n: 0 }
+  b = B { n: 0 }
+  5 }
+fn reassign_bad() -> int { var b = B { n: 1 }
+  b = B { n: 0 }
+  5 }
+fn reassign_bad2() -> int { var b = B { n: 0 }
+  b = B { n: 1 }
+  5 }
+fn tuple_ok() -> int { let t = (B { n: 0 }, B { n: 0 })
+  let (a, b) = t
+  a.n + b.n }
+fn tuple_bad() -> int { let t = (B { n: 0 }, B { n: 1 })
+  let (a, b) = t
+  a.n }
+fn eat(b: B) -> int { let c = b
+  c.n }
+fn use_eat() -> int { let b = B { n: 1 }
+  eat(b)
+  0 }
+fn look(b: B) -> int { b.n }
+fn use_look() -> int { let b = B { n: 1 }
+  look(b)
+  0 }
+fn pair_b() -> int { let p = P { a: A { n: 0 }, b: B { n: 1 } }
+  0 }
+fn pair_a() -> int { let p = P { a: A { n: 1 }, b: B { n: 0 } }
+  0 }
+fn m_ok(x: int) -> int { let e = if x > 0 { E.One(B { n: 0 }) } else { E.Two(B { n: 0 }, B { n: 0 }) }
+  match e { Nil => 0, One(b) => b.n + 1, Two(a, b) => a.n + b.n + 2 } }
+fn m_bad(x: int) -> int { let e = if x > 0 { E.One(B { n: 1 }) } else { E.Two(B { n: 0 }, B { n: 1 }) }
+  match e { Nil => 0, One(b) => b.n, Two(a, b) => a.n } }
+fn m_guard(x: int) -> int { let e = E.One(B { n: x })
+  match e { One(b) if b.n < 0 => 99, One(b) => b.n, _ => 0 } }
+fn m_wild() -> int { let e = E.Two(B { n: 0 }, B { n: 1 })
+  match e { _ => 7 } }
+fn nested1() -> int { var t = (B { n: 0 }, (B { n: 0 }, 1))
+  t.1.0 = B { n: 0 }
+  t.1.1 += 2
+  t.1.1 }
+fn nested_old_bad() -> int { var t = (B { n: 0 }, (B { n: 1 }, 1))
+  t.1.0 = B { n: 0 }
+  5 }
+fn nested_new_bad() -> int { var t = (B { n: 0 }, (B { n: 0 }, 1))
+  t.1.0 = B { n: 1 }
+  5 }
+fn hfield(x: int) -> int { var h = H { n: 0, x: B { n: 0 } }
+  h.x = B { n: x }
+  h.n }
+fn hfieldbad(x: int) -> int { var h = H { n: x, x: B { n: 0 } }
+  h.x = B { n: 0 }
+  h.n }
+fn opt_owned(x: int) -> B? { if x > 0 { Some(mkB(0)) } else { None } }
+fn opt_bad(x: int) -> B? { if x > 0 { Some(mkB(1)) } else { None } }
+fn unwrap_owned(x: int) -> int { let b = opt_owned(x) ?? mkB(0)
+  b.n + 3 }
+fn unwrap_bad(x: int) -> int { let b = opt_bad(x) ?? mkB(0)
+  b.n + 3 }
+fn res_try(x: int) -> B or str { let r: B or str = if x > 0 { Ok(mkB(0)) } else { Err("no") }
+  let b = r?
+  b }
+fn use_try(x: int) -> int { match res_try(x) { Ok(b) => b.n + 1, Err(e) => 0 - e.len as int } }
+fn loop_owned(n: int) -> int { var s = 0
+  for i in 0..n { let b = B { n: i }
+    s += 1
+    if i == 1 { continue }
+    if i == 3 { break } }
+  s }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["safe", "boom", "moved", "caller", "deferdrop", "replace_ok", "replace_bad",
+                 "replace_bad2", "reassign_ok", "reassign_bad", "reassign_bad2", "tuple_ok",
+                 "tuple_bad", "use_eat", "use_look", "pair_b", "pair_a", "m_ok", "m_bad",
+                 "m_guard", "m_wild", "nested1", "nested_old_bad", "nested_new_bad",
+                 "hfield", "hfieldbad", "unwrap_owned", "unwrap_bad", "use_try", "loop_owned"]
+        program = lower_program(typed, names)
+        args_for = {
+            "m_ok": [(-1,), (1,)], "m_bad": [(-1,), (1,)], "m_guard": [(-2,), (0,), (2,)],
+            "hfield": [(0,), (1,)], "hfieldbad": [(0,), (1,)],
+            "unwrap_owned": [(-1,), (1,)], "unwrap_bad": [(-1,), (1,)],
+            "use_try": [(-1,), (1,)], "loop_owned": [(0,), (2,), (4,), (5,)],
+        }
+        for name in names:
+            for args in args_for.get(name, [()]):
+                with self.subTest(name=name, args=args):
+                    a, m = ast_run(typed, name, args), mir_run(program, name, args)
+                    self.assertEqual(a[0], m[0], f"{name}{args}: AST={a} MIR={m}")
+                    if a[0] == "trap":
+                        self.assertEqual(self._trap_text(typed, name, args), self._mir_trap_text(program, name, args),
+                                         f"{name}{args}: trap differs")
+                    else:
+                        self.assertEqual(a[1], m[1], f"{name}{args}: value differs")
 
     def test_float_scalar_differential(self):
         source = """

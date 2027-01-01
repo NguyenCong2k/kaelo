@@ -1,8 +1,8 @@
 """Kaelo MIR: typed local-variable CFG used as a verified lowering target for the scalar core.
 
 The IR is deliberately small and data-only.  A function is a list of immutable basic blocks
-with arbitrary integer local ids; every local has one Kaelo scalar type (integer, f32/f64 or
-bool), and every instruction is typed.  The verifier (`verify.py`) enforces the structural
+with arbitrary integer local ids; every local has one Kaelo type (scalar, text, tuple, struct or
+enum), and every instruction is typed.  The verifier (`verify.py`) enforces the structural
 contract; the interpreter (`interpret.py`) is the reference semantics used for AST <-> MIR
 differential tests.  This is an incremental MIR front, not yet the compiler's only source of
 truth.
@@ -15,6 +15,7 @@ from typing import Any
 from core.layout import FLOAT_TYPES, INT_TYPES
 
 SCALAR_TYPES: frozenset[str] = frozenset(INT_TYPES) | frozenset(FLOAT_TYPES) | {"bool"}
+TEXT_TYPES: frozenset[str] = frozenset({"Str", "String"})
 
 
 class MirError(Exception):
@@ -45,6 +46,7 @@ class Local:
     mutable: bool = False  # may be assigned more than once (source var, inout param, merge temp, loop var)
     kind: str = "temp"  # "param" | "let" | "temp"
     source_node: int | None = None
+    owned: bool = False  # this local owns its value and is responsible for dropping it
 
 
 # ---- instructions ----
@@ -52,7 +54,7 @@ class Local:
 @dataclass(frozen=True)
 class Const:
     dest: int
-    value: int | bool | float
+    value: int | bool | float | str
     typ: str
 
 
@@ -118,7 +120,115 @@ class Intrinsic:
     result_typ: str
 
 
-Instruction = Const | Copy | Binary | Unary | Compare | Cast | Call | Intrinsic
+@dataclass(frozen=True)
+class Move:
+    """Transfer the value of `source` into `dest`, leaving `source` empty."""
+    dest: int
+    source: int
+
+
+@dataclass(frozen=True)
+class Drop:
+    """Destroy the owned value held by `local` (a no-op when it is already empty)."""
+    local: int
+
+
+@dataclass(frozen=True)
+class Forget:
+    """Clear `local` without running destructors (its parts were handled individually)."""
+    local: int
+
+
+@dataclass(frozen=True)
+class MakeStruct:
+    dest: int
+    typ: str
+    fields: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class MakeEnum:
+    dest: int
+    typ: str
+    variant: int
+    fields: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class MakeTuple:
+    dest: int
+    typ: str
+    items: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class GetField:
+    dest: int
+    obj: int
+    typ: str
+    field: int
+
+
+@dataclass(frozen=True)
+class GetTuple:
+    dest: int
+    obj: int
+    index: int
+
+
+@dataclass(frozen=True)
+class EnumTest:
+    dest: int
+    obj: int
+    typ: str
+    variant: int
+
+
+@dataclass(frozen=True)
+class GetVariantField:
+    dest: int
+    obj: int
+    typ: str
+    variant: int
+    field: int
+
+
+@dataclass(frozen=True)
+class ReleaseVariant:
+    """Consume an enum local, destroying active-variant fields not listed in `keep`."""
+    local: int
+    typ: str
+    variant: int
+    keep: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class TextLength:
+    dest: int
+    source: int
+    operand_typ: str
+
+
+@dataclass(frozen=True)
+class TextEqual:
+    dest: int
+    left: int
+    right: int
+
+
+@dataclass(frozen=True)
+class TextConvert:
+    dest: int
+    source: int
+    from_typ: str
+    to_typ: str
+
+
+Instruction = (
+    Const | Copy | Binary | Unary | Compare | Cast | Call | Intrinsic | Move | Drop | Forget |
+    MakeStruct | MakeEnum | MakeTuple | GetField | GetTuple | EnumTest | GetVariantField |
+    ReleaseVariant | TextLength | TextEqual | TextConvert
+)
 
 
 # ---- terminators ----
@@ -162,6 +272,19 @@ class Block:
 
 
 @dataclass(frozen=True)
+class StructDef:
+    name: str
+    fields: tuple[tuple[str, str], ...]
+    drop: str | None = None
+
+
+@dataclass(frozen=True)
+class EnumDef:
+    name: str
+    variants: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+@dataclass(frozen=True)
 class MirFunction:
     name: str
     params: tuple[int, ...]
@@ -170,6 +293,8 @@ class MirFunction:
     blocks: tuple[Block, ...]
     entry: str
     source_node: int | None = None
+    # One of "read", "inout" or "" per parameter (empty tuple for manually built test functions).
+    param_modes: tuple[str, ...] = ()
 
     def block_map(self) -> dict[str, Block]:
         return {b.label: b for b in self.blocks}
@@ -181,6 +306,13 @@ class MirFunction:
 @dataclass(frozen=True)
 class MirProgram:
     functions: tuple[MirFunction, ...]
+    structs: tuple[StructDef, ...] = ()
+    enums: tuple[EnumDef, ...] = ()
+    owning: frozenset[str] = frozenset()
+
+    def type_table(self):
+        from mir.aggregates import TypeTable
+        return TypeTable(self.structs, self.enums, self.owning)
 
     def function(self, name: str) -> MirFunction:
         for fn in self.functions:

@@ -3,8 +3,9 @@
 The conformance table covers integer widths/boundaries, checked and wrapping arithmetic,
 floating-point arithmetic and casts, scalar match, inclusive and labelled loops, division and
 shift traps, bitwise/comparison/unary operators, explicit narrowing casts, boolean
-short-circuiting, control flow and compound assignments.  Every success case is run through all
-four backends and every trap case must stop in AST, MIR and both native builds.
+short-circuiting, control flow and compound assignments, plus Stage-2 structs/enums/tuples,
+Option/Result, text basics and ownership drops.  Every success case is run through all four
+backends and every trap case must stop in AST, MIR and both native builds.
 """
 from __future__ import annotations
 
@@ -62,6 +63,15 @@ class _Table:
 
 def make_table() -> _Table:
     table = _Table()
+    # Stage-2 aggregate types shared by the conformance functions below.
+    table.defs.extend((
+        "struct Pair { a: int, b: int }",
+        "struct Named { s: str, n: int }",
+        "enum Shape { Dot, Line(int), Box { w: int, h: int } }",
+        "struct Dropper { n: int\n mut fn drop() { if self.n > 0 { panic(\"drop\") } } }",
+        "fn parity_res(x: int) -> int or str { if x > 0 { Ok(x) } else { Err(\"neg\") } }",
+        "fn parity_try_res(x: int) -> int or str { let v = parity_res(x)?\n v + 1 }",
+    ))
     for st, canon in SOURCE_TYPES:
         lo, hi = int_range(canon)
         bits = int_bits(canon)
@@ -196,6 +206,36 @@ def make_table() -> _Table:
     table.traps.append(("panic_neg", (-1,)))
     table.defs.append("fn defer_panic_native(x: int) -> int { defer { panic(\"bye\") }\n x }")
     table.traps.append(("defer_panic_native", (1,)))
+    # Stage-2 aggregates, option/result, text basics and ownership drops.
+    table.add("agg_point", "x: int", "int", "let p = Pair { a: x, b: x + 2 }\n p.a * 10 + p.b", (3,))
+    table.add("agg_mutate", "x: int", "int",
+              "var p = Pair { a: x, b: 2 }\n p.a = 7\n p.b += p.a\n p.a * 100 + p.b", (3,))
+    table.add("agg_tuple", "x: int", "int",
+              "let t = (x, x + 1, (x + 2))\n let (a, b) = (t.0, t.1)\n a * 10 + b + t.2", (4,))
+    table.add("agg_enum", "x: int", "int",
+              "let s = if x > 0 { Shape.Line(x) } else { Shape.Box { w: 2, h: 3 } }\n"
+              " match s { Dot => 0, Line(n) => n * 2, Box { w, h } => w * h }", (5,))
+    table.add("agg_option", "x: int", "int",
+              "let o: int? = if x > 0 { Some(x) } else { None }\n"
+              " match o { Some(v) => v + 1, None => -1 }", (4,))
+    table.add("agg_option_ops", "x: int", "int",
+              "let o: int? = if x > 0 { Some(x) } else { None }\n"
+              " (o ?? 7) + (o.is_some() as int) * 10 + (o.is_none() as int) * 100", (-2,))
+    table.add("agg_result_try", "x: int", "int",
+              "match parity_try_res(x) { Ok(v) => v, Err(e) => 0 - e.len as int }", (4,))
+    table.add("agg_text", "x: int", "int",
+              "let p = Named { s: \"hello\", n: x }\n p.s.len as int * 100 + p.n", (3,))
+    table.add("agg_truth", "a: int, b: int", "bool",
+              "Pair { a: a, b: b } == Pair { a: a, b: b }", (2, 3))
+    table.add("agg_truth_false", "a: int, b: int", "bool",
+              "(a, b) == (a, b + 1)", (2, 3))
+    table.add("agg_text_eq", "", "bool", "\"abc\" == \"abc\" and \"abc\" != \"abd\"", ())
+    table.add("agg_borrow_enum", "x: int", "int",
+              "let e = Shape.Line(x)\n match e { Line(n) => n + 1, _ => 0 }", (4,))
+    table.add("drop_safe_native", "x: int", "int", "let d = Dropper { n: 0 }\n x + 1", (4,))
+    table.add("drop_local_native", "x: int", "int", "let d = Dropper { n: 1 }\n x", (4,), trap=True)
+    table.add("drop_move_native", "x: int", "int",
+              "let d = Dropper { n: 1 }\n let e = d\n e.n", (4,), trap=True)
     return table
 
 
@@ -437,6 +477,140 @@ fn main() {{
                 with self.assertRaises(MirVerifyError):
                     verify_program(program)
 
+
+    def test_verifier_aggregate_instruction_matrix(self):
+        from mir import (
+            Block, Const, Drop, EnumDef, EnumTest, Forget, GetField, GetTuple,
+            GetVariantField, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction, MirProgram,
+            MirVerifyError, Move, ReleaseVariant, Return, StructDef, TextConvert, TextEqual,
+            TextLength, verify_program,
+        )
+
+        sdef = StructDef("S", (("x", "i64"), ("y", "i64")))
+        odef = StructDef("O", (("n", "i64"),), drop="O__drop")
+        edef = EnumDef("E", (("A", ()), ("B", ("i64",))))
+        oedef = EnumDef("OE", (("Nil", ()), ("One", ("O",))))
+        wdef = StructDef("W", (("o", "O"),))
+        owning = frozenset({"OE", "W"})
+
+        def fn(name, locals_, instructions, term, *, ret="i64", params=(), structs=(), enums=(), own=()):
+            return MirFunction(name, tuple(params), ret, tuple(locals_),
+                               (Block("entry", tuple(instructions), term),), "entry")
+
+        def prog(f, structs=(), enums=(), own=()):
+            return MirProgram((f,), structs, enums, frozenset(own))
+
+        x = Local(0, "x", "i64")
+        y = Local(1, "y", "i64")
+        b = Local(2, "b", "bool")
+        st = Local(2, "s", "S")
+        out = Local(3, "out", "i64")
+        valid = [
+            prog(fn("struct", (x, y, st, out),
+                     (Const(0, 3, "i64"), Const(1, 4, "i64"), MakeStruct(2, "S", (0, 1)),
+                      GetField(3, 2, "S", 1)), Return(3), structs=(sdef,)), structs=(sdef,)),
+            prog(fn("enum", (Local(0, "v", "i64"), Local(1, "e", "E"), Local(2, "t", "bool"), Local(3, "out", "i64")),
+                     (Const(0, 5, "i64"), MakeEnum(1, "E", 1, (0,)), EnumTest(2, 1, "E", 1),
+                      GetVariantField(3, 1, "E", 1, 0)), Return(3), enums=(edef,)), enums=(edef,)),
+            prog(fn("tuple", (x, Local(1, "t", "(i64, i64)"), out),
+                     (Const(0, 7, "i64"), MakeTuple(1, "(i64, i64)", (0, 0)), GetTuple(3, 1, 0)),
+                     Return(3)), structs=()),
+            prog(fn("text", (Local(0, "s", "Str"), Local(1, "str", "String"),
+                             Local(2, "ln", "usize"), Local(3, "eq", "bool")),
+                     (Const(0, "hi", "Str"), TextConvert(1, 0, "Str", "String"),
+                      TextLength(2, 1, "String"), TextEqual(3, 0, 1)), Return(3), ret="bool")),
+            prog(fn("owned", (Local(0, "n", "i64"), Local(1, "a", "O", owned=True),
+                              Local(2, "b", "O", owned=True)),
+                     (Const(0, 1, "i64"), MakeStruct(1, "O", (0,)), Move(2, 1), Drop(2)),
+                     Return(None), ret=None, structs=(odef,)), structs=(odef,)),
+            prog(fn("release", (Local(0, "n", "i64"), Local(1, "o", "O", owned=True),
+                                Local(2, "e", "OE", owned=True)),
+                     (Const(0, 1, "i64"), MakeStruct(1, "O", (0,)),
+                      MakeEnum(2, "OE", 1, (1,)), ReleaseVariant(2, "OE", 1, ())),
+                     Return(None), ret=None, structs=(odef,), enums=(oedef,), own=owning),
+                 structs=(odef,), enums=(oedef,), own=owning),
+            prog(fn("forget", (Local(0, "n", "i64"), Local(1, "o", "O", owned=True)),
+                     (Const(0, 1, "i64"), MakeStruct(1, "O", (0,)), Forget(1)),
+                     Return(None), ret=None, structs=(odef,)), structs=(odef,)),
+            prog(fn("nested_owned", (Local(0, "n", "i64"), Local(1, "o", "O", owned=True),
+                                     Local(2, "w", "W", owned=True)),
+                     (Const(0, 1, "i64"), MakeStruct(1, "O", (0,)),
+                      MakeStruct(2, "W", (1,)), Drop(2)),
+                     Return(None), ret=None, structs=(odef, wdef)), structs=(odef, wdef), own=owning),
+        ]
+        for program in valid:
+            verify_program(program)
+
+        def bad(name, locals_, instructions, term, **kw):
+            return prog(fn(name, locals_, instructions, term, **kw), structs=kw.get("structs", ()),
+                       enums=kw.get("enums", ()), own=kw.get("own", ()))
+
+        invalid = [
+            # struct constructors / extractors
+            bad("struct_unknown", (x, st), (Const(0, 1, "i64"), MakeStruct(1, "Nope", (0,))), Return(3)),
+            bad("struct_arity", (x, st), (Const(0, 1, "i64"), MakeStruct(1, "S", (0,))), Return(3), structs=(sdef,)),
+            bad("struct_field_type", (x, st), (Const(0, 1, "i64"), MakeStruct(1, "S", (0, 0))), Return(3), structs=(sdef,)),
+            bad("struct_owned_arg", (x, Local(1, "o", "O")), (Const(0, 1, "i64"), MakeStruct(1, "O", (0,))), Return(0), structs=(odef,)),
+            bad("struct_owned_dest", (x, Local(1, "o", "O", owned=False)), (Const(0, 1, "i64"), MakeStruct(1, "O", (0,))), Return(0), structs=(odef,)),
+            bad("struct_owned_field_arg", (Local(0, "o", "O"), Local(1, "w", "W", owned=True)),
+                (MakeStruct(1, "W", (0,)),), Return(None), ret=None, params=(0,), structs=(odef, wdef), own=owning),
+            bad("field_unknown", (st, x), (MakeStruct(0, "S", (1, 1)), GetField(2, 0, "S", 2)), Return(2), structs=(sdef,)),
+            bad("field_not_struct", (x, out), (Const(0, 1, "i64"), GetField(3, 0, "i64", 0)), Return(3)),
+            bad("field_dest_type", (st, b), (MakeStruct(0, "S", (1, 1)), GetField(2, 0, "S", 0)), Return(2), structs=(sdef,)),
+            # enums / variant access
+            bad("enum_unknown", (x, Local(1, "e", "E")), (Const(0, 1, "i64"), MakeEnum(1, "Nope", 0, ())), Return(0)),
+            bad("enum_variant", (x, Local(1, "e", "E")), (Const(0, 1, "i64"), MakeEnum(1, "E", 2, ())), Return(0), enums=(edef,)),
+            bad("enum_arity", (x, Local(1, "e", "E")), (Const(0, 1, "i64"), MakeEnum(1, "E", 1, ())), Return(0), enums=(edef,)),
+            bad("enum_arg_type", (x, Local(1, "e", "E")), (Const(0, 1, "i64"), MakeEnum(1, "E", 1, (0, 0))), Return(0), enums=(edef,)),
+            bad("enumtest_type", (x, Local(1, "e", "E"), b), (MakeEnum(1, "E", 0, ()), EnumTest(2, 1, "E", 0)), Return(2), enums=(edef,)),
+            bad("enumtest_variant", (x, Local(1, "e", "E"), b), (MakeEnum(1, "E", 0, ()), EnumTest(2, 1, "E", 5)), Return(2), enums=(edef,)),
+            bad("variantfield_index", (x, Local(1, "e", "E"), out), (MakeEnum(1, "E", 0, ()), GetVariantField(3, 1, "E", 1, 1)), Return(3), enums=(edef,)),
+            bad("variantfield_variant", (x, Local(1, "e", "E"), out), (MakeEnum(1, "E", 0, ()), GetVariantField(3, 1, "E", 9, 0)), Return(3), enums=(edef,)),
+            bad("variantfield_type", (x, Local(1, "e", "E"), b), (MakeEnum(1, "E", 0, ()), GetVariantField(2, 1, "E", 0, 0)), Return(2), enums=(edef,)),
+            # tuples
+            bad("tuple_type", (x, Local(1, "t", "(i64, i64)")), (Const(0, 1, "i64"), MakeTuple(1, "(i64, i64)", (0,))), Return(0)),
+            bad("tuple_non_tuple", (x, Local(1, "t", "i64")), (Const(0, 1, "i64"), MakeTuple(1, "i64", (0,))), Return(0)),
+            bad("tuple_index", (x, Local(1, "t", "(i64, i64)"), out), (Const(0, 1, "i64"), MakeTuple(1, "(i64, i64)", (0, 0)), GetTuple(3, 1, 2)), Return(3)),
+            bad("tupfield_not_tuple", (x, out), (Const(0, 1, "i64"), GetTuple(3, 0, 0)), Return(3)),
+            # ownership / drop / move
+            bad("drop_not_owned", (x,), (Const(0, 1, "i64"), Drop(0)), Return(0)),
+            bad("forget_not_owned", (x,), (Const(0, 1, "i64"), Forget(0)), Return(0)),
+            bad("release_nonowned", (Local(0, "e", "OE"),), (MakeEnum(0, "OE", 0, ()), ReleaseVariant(0, "OE", 0, ())), Return(None), ret=None, enums=(oedef,), own=owning),
+            bad("release_keep", (Local(0, "e", "OE", owned=True),), (MakeEnum(0, "OE", 0, ()), ReleaseVariant(0, "OE", 0, (0, 0))), Return(None), ret=None, enums=(oedef,), own=owning),
+            bad("release_bad_variant", (Local(0, "e", "OE", owned=True),), (MakeEnum(0, "OE", 0, ()), ReleaseVariant(0, "OE", 3, ())), Return(None), ret=None, enums=(oedef,), own=owning),
+            bad("move_then_read", (x, y), (Const(0, 1, "i64"), Move(1, 0)), Return(0)),
+            bad("owned_nonowned_type", (Local(0, "x", "i64", owned=True),), (Const(0, 1, "i64"),), Return(0)),
+            # text instructions
+            bad("textlen_nontext", (x, Local(1, "n", "usize")), (Const(0, 1, "i64"), TextLength(1, 0, "i64")), Return(0)),
+            bad("textlen_dest", (Local(0, "s", "Str"), x), (Const(0, "a", "Str"), TextLength(1, 0, "Str")), Return(1)),
+            bad("texteq_nontext", (x, b), (Const(0, 1, "i64"), TextEqual(2, 0, 0)), Return(2), ret="bool"),
+            bad("textconvert_pair", (Local(0, "s", "Str"), x), (Const(0, "a", "Str"), TextConvert(1, 0, "Str", "i64")), Return(1)),
+            bad("const_text_value", (Local(0, "s", "Str"),), (Const(0, 1, "Str"),), Return(None), ret=None),
+        ]
+        for index, program in enumerate(invalid):
+            with self.subTest(index=index):
+                with self.assertRaises(MirVerifyError):
+                    verify_program(program)
+
+        # param_modes contract: a mutable parameter must be inout and vice versa.
+        bad_modes = [
+            MirFunction("pm1", (0,), "i64", (Local(0, "x", "i64", kind="param"),),
+                        (Block("entry", (), Return(0)),), "entry", param_modes=("inout",)),
+            MirFunction("pm2", (0,), "i64", (Local(0, "x", "i64", mutable=True, kind="param"),),
+                        (Block("entry", (), Return(0)),), "entry", param_modes=("read",)),
+            MirFunction("pm3", (0,), "i64", (Local(0, "x", "i64", kind="param"),),
+                        (Block("entry", (), Return(0)),), "entry", param_modes=("read", "read")),
+        ]
+        for bad_fn in bad_modes:
+            with self.subTest(mode=bad_fn.name):
+                with self.assertRaises(MirVerifyError):
+                    MirProgram((bad_fn,)).verify()
+
+        # Rebind-after-move is allowed; reading the moved local before the rebind is not.
+        rebound = MirProgram((fn("rebound", (Local(0, "x", "i64", mutable=True), y),
+                                 (Const(0, 1, "i64"), Move(1, 0), Const(0, 2, "i64")),
+                                 Return(1)),))
+        verify_program(rebound)
 
 if __name__ == "__main__":
     unittest.main()
