@@ -41,8 +41,12 @@ fn generic_default[T](a: int, b: T = 5) -> int { a + b as int }
 fn t2() -> int {
   generic_id(x: 2) as int + generic_pair(b: 2, a: 3) + generic_default(a: 4)
 }
-fn generic_bump(mut x: int) -> int { x += 1
-  x }
+fn generic_bump(mut x: int) -> int {
+  x += 1
+  x
+}
 # = 21
-fn t3() -> int { var x = 0
-  generic_pair(b: generic_bump(mut x), a: generic_bump(mut x)) }
+fn t3() -> int {
+  var x = 0
+  generic_pair(b: generic_bump(mut x), a: generic_bump(mut x))
+}

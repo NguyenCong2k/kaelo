@@ -67,7 +67,6 @@ def again(says: dict, note: Path, root: Path) -> dict:
             except SystemExit:
                 refuse("the note says how this was built in a way that can no longer be built")
         ns.with_test = None  # to look at a file must not run what is in it
-        ns.cert_root = root  # the rebuilt note reaches as far as the note being checked does
         with contextlib.redirect_stdout(io.StringIO()):
             build(ns)
         now = json.loads(note_of(Path(ns.out)).read_text(encoding="utf-8"))
@@ -136,6 +135,10 @@ def cert(ns) -> int:
         refuse(f"'{built.name}' is not the file that the note is about", "build it again, or get both from where they come from", code=ErrorCode.E402_CODEGEN_ERROR)
     here = note.resolve().parent
     root = trust_root(here)
+    if getattr(ns, "root", None):
+        root = Path(ns.root).resolve()
+        if not root.is_dir():
+            refuse(f"'{ns.root}' is not a folder", "name the folder that holds the source the note speaks of")
     entries = [(f, was, _inside(here, root, f, "sources")) for f, was in says["sources"].items()]
     missing = [f for f, _, path in entries if not path.is_file()]
     changed = []

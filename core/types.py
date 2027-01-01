@@ -121,6 +121,11 @@ def of_symbol(name: str) -> str:
     return made("Vec", name[4:]) if name.startswith("Vec_") else name
 
 
+def name_parts(name: str) -> tuple[str, ...]:
+    """The pieces of a name the compiler joins with '__': an owner, type arguments and a method."""
+    return tuple(part for part in name.split("__") if part)
+
+
 # ---- what a type is ----
 def stored_key(t: str) -> str:
     """What a map or a set holds for a key of type `t`: a tuple is packed into a text."""

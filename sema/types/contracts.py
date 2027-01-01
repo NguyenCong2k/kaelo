@@ -42,12 +42,17 @@ class _ContractDependencies:
         self.typed = typed
         self.ns = typed.namespace
         self._function_nodes = {}
+        self._function_modules = {}
+        self._methods_by_name: dict[str, list[str]] = {}
         self._type_nodes = {}
         try:
             for sym in self.ns.function_symbols.values():
                 self._function_nodes[sym.canonical] = sym.node
+                self._function_modules[sym.canonical] = sym.module_id
             for sym in self.ns.method_symbols.values():
                 self._function_nodes[sym.canonical] = sym.node
+                self._function_modules[sym.canonical] = sym.module_id
+                self._methods_by_name.setdefault(sym.raw, []).append(sym.canonical)
             for sym in self.ns.type_symbols.values():
                 if getattr(sym, "node", None) is not None:
                     self._type_nodes[sym.canonical] = sym.node
@@ -83,21 +88,12 @@ class _ContractDependencies:
         self._visiting.add(canonical)
         tf = self.typed.functions.get(canonical)
         node = self._find_function_node(canonical)
-        deps: set[str] = set()
-        if tf is not None and not tf.before:
-            deps.update(self.collect_tf_deps(tf, [tf.ast]))
-            for p in tf.ast.params:
-                if p.default is not None:
-                    deps.update(self.plain_ast_deps(tf.module_id, p.default))
-        elif tf is not None and tf.before is not None:
-            for other in getattr(tf.before, "runs", ()):
-                if other != canonical and other in self.typed.functions:
-                    deps.add("fn:" + self.function_digest(other))
-            if node is not None:
-                deps.update(self.plain_ast_deps(tf.module_id, node))
-        elif node is not None and tf is not None:
-            deps.update(self.plain_ast_deps(tf.module_id, node))
-        own = canonical_json(node) if node is not None else (tf.signature_text if tf is not None else canonical)
+        module_id = tf.module_id if tf is not None else self._function_modules.get(canonical)
+        if node is not None and module_id:
+            own, deps = canonical_json(node), self.plain_ast_deps(module_id, node)
+        else:
+            own = canonical_json(node) if node is not None else (tf.signature_text if tf is not None else canonical)
+            deps = set()
         result = _sha({"name": canonical, "ast": own, "deps": sorted(deps)})
         self._visiting.discard(canonical)
         self._func_cache[canonical] = result
@@ -209,6 +205,9 @@ class _ContractDependencies:
                         deps.add("type:" + self.type_digest(self.ns.resolve_type(module_id, name, node)))
                     except Exception:
                         pass
+            elif isinstance(node, MethodCall):
+                for callee in self._methods_by_name.get(node.name, ()):
+                    deps.add("fn:" + self.function_digest(callee))
         return deps
 
     def collect_tf_deps(self, tf, roots) -> set[str]:

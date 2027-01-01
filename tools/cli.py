@@ -94,7 +94,8 @@ def parser() -> argparse.ArgumentParser:
     build_default_registry().add_build_args(p)
     p.add_argument("--cert", action="store_true", help="write a note next to it: what it uses, what is proven of it, and how it was made")
 
-    command("cert", "is a built file what the note next to it says? This builds it again and compares", ("cert", "cert"))
+    p = command("cert", "is a built file what the note next to it says? This builds it again and compares", ("cert", "cert"))
+    p.add_argument("--root", metavar="FOLDER", help="the folder a note may look in, when its source lies outside the note's folder or project")
 
     p = command("decisions", "compare the check decisions recorded by two builds", ("decisions", "compare"), file="before")
     p.add_argument("after", help="second build --json report or .cert.json note")

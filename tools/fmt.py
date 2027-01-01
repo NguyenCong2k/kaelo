@@ -381,15 +381,16 @@ def _one_function(text: str, name: str) -> bool:
 def _find_tf(checked, name: str):
     """Locate the TypedFunction for `name` (plain function or `Type.method`) inside `checked`."""
     from syntax.display import plain_name
+    from core.types import name_parts
     for canonical, tf in checked.own_functions():
         short = canonical.rpartition("::")[2]
         if short == name or canonical == name or tf.ast.name == name or plain_name(short) == name:
             return canonical, tf
+        parts = name_parts(short)
         if tf.is_method:
-            parts = short.split("__")
             if len(parts) >= 2 and f"{parts[0]}.{parts[-1]}" == name:
                 return canonical, tf
-        elif short.split("__", 1)[0] == name:
+        elif parts and parts[0] == name:
             return canonical, tf
     return None, None
 

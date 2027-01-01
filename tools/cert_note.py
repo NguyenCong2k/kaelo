@@ -65,18 +65,13 @@ def written(program) -> tuple:
 def certificate(checked, ns, out: Path, made: dict) -> dict:
     """What there is to say about `out`, which was just built: of what the file itself offers, and of whatever others can call in the library."""
     typed, found, prover, here = checked.typed, effects(checked.typed), Prover(checked.typed, checked=not ns.fast), out.resolve().parent
-    root = Path(ns.cert_root) if getattr(ns, "cert_root", None) else trust_root(here)
 
     def place(path):
         """Seen from where the note lies, so that it does not say where on this machine."""
-        there = Path(path).resolve()
         try:
-            seen = Path(os.path.relpath(there, here)).as_posix()
+            return Path(os.path.relpath(Path(path).resolve(), here)).as_posix()
         except ValueError:  # another drive
             refuse(f"'{path}' lies on another drive than '{out}'", "build it on the same one: the note says where the source is, seen from there")
-        if not there.is_relative_to(root):
-            refuse(f"'{path}' lies outside '{root}', so a note there could not reach it", "build it beside its source or inside a project, or leave out --cert")
-        return seen
     functions = []
     own = dict(checked.own_functions())
     for name, tf in {**own, **typed.functions}.items():
