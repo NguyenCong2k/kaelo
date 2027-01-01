@@ -1,19 +1,20 @@
-"""Kaelo MIR: typed local-variable CFG used as a verified lowering target for the pure scalar core.
+"""Kaelo MIR: typed local-variable CFG used as a verified lowering target for the scalar core.
 
 The IR is deliberately small and data-only.  A function is a list of immutable basic blocks
-with arbitrary integer local ids; every local has one Kaelo scalar type, and every instruction
-is typed.  The verifier (`verify.py`) enforces the structural contract; the interpreter
-(`interpret.py`) is the reference semantics used for AST <-> MIR differential tests.  This is
-an incremental MIR front, not yet the compiler's only source of truth.
+with arbitrary integer local ids; every local has one Kaelo scalar type (integer, f32/f64 or
+bool), and every instruction is typed.  The verifier (`verify.py`) enforces the structural
+contract; the interpreter (`interpret.py`) is the reference semantics used for AST <-> MIR
+differential tests.  This is an incremental MIR front, not yet the compiler's only source of
+truth.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
 
-from core.layout import INT_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES
 
-SCALAR_TYPES: frozenset[str] = frozenset(INT_TYPES) | {"bool"}
+SCALAR_TYPES: frozenset[str] = frozenset(INT_TYPES) | frozenset(FLOAT_TYPES) | {"bool"}
 
 
 class MirError(Exception):
@@ -51,7 +52,7 @@ class Local:
 @dataclass(frozen=True)
 class Const:
     dest: int
-    value: int | bool
+    value: int | bool | float
     typ: str
 
 

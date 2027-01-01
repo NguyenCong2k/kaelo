@@ -1,9 +1,10 @@
 """Three-way semantic parity: AST interpreter, MIR interpreter, and native debug/release.
 
 The conformance table covers integer widths/boundaries, checked and wrapping arithmetic,
-division/modulo/shift traps, bitwise/comparison/unary operators, explicit narrowing casts,
-boolean short-circuiting, control flow and compound assignments.  Every success case is run
-through all four backends and every trap case must stop in AST, MIR and both native builds.
+floating-point arithmetic and casts, scalar match, inclusive and labelled loops, division and
+shift traps, bitwise/comparison/unary operators, explicit narrowing casts, boolean
+short-circuiting, control flow and compound assignments.  Every success case is run through all
+four backends and every trap case must stop in AST, MIR and both native builds.
 """
 from __future__ import annotations
 
@@ -154,6 +155,26 @@ def make_table() -> _Table:
     for i in range(40):
         table.add(f"rnd_{i}", "x: int, y: int", "int", random_expr(3),
                   (rng.randint(-50, 50), rng.randint(-50, 50)))
+
+    # Floating-point arithmetic/casts, scalar match, inclusive ranges and labelled loops.
+    table.add("f64_check", "a: float, b: float", "int", "(a + b * 2.0 == 4.0) as int", (1.5, 1.25))
+    table.add("f32_round", "x: int", "int", "x as f32 as int", (16777217,))
+    table.add("f32_div", "a: f32, b: f32", "bool", "a / b > 0.0", (1.0, 0.0))
+    table.add("f32_zero_div", "a: f32, b: f32", "bool", "(a / b) == (a / b)", (0.0, 0.0))
+    table.add("float_to_int", "x: float", "int", "x as int", (-2.9,))
+    table.add("float_to_int_bad", "x: float", "int", "x as int", (1e300,), trap=True)
+    table.add("float_to_u8_bad", "x: float", "u8", "x as u8", (-0.5,), trap=True)
+    table.add("match_literal", "x: int", "int", "match x { 0 => 5, _ => -1 }", (0,))
+    table.add("match_range_bind", "x: int", "int",
+              "match x { 1..=3 => 7, y if y > 10 => y, _ => -1 }", (11,))
+    table.add("match_bool", "x: bool", "bool", "match x { true => false, false => true }", (True,))
+    table.add("inclusive_u8", "hi: u8", "int",
+              "var s = 0\n for i in (250 as u8)..=hi { s += i as int }\n s", (255,))
+    table.add("inclusive_empty", "hi: u8", "int",
+              "var s = 0\n for i in (250 as u8)..=hi { s += i as int }\n s", (249,))
+    table.add("labelled_loops", "n: int", "int",
+              "var s = 0\n outer: for i in 0..n { for j in 0..n { if j == 2 { continue outer }\n"
+              " if i == 2 and j == 1 { break outer }\n s += 1 } }\n s", (4,))
     return table
 
 
@@ -270,6 +291,20 @@ fn main() {{
             MirProgram((block_fn("jump", (), (), Jump("next"), ret=None, blocks=(
                 Block("entry", (), Jump("next")), Block("next", (), Return(None)),
             )),)),
+            MirProgram((block_fn("const_f64", (Local(3, "d", "f64"),), (Const(3, 1.5, "f64"),), Return(3), ret="f64"),)),
+            MirProgram((block_fn("const_f32", (Local(3, "d", "f32"),), (Const(3, 0.5, "f32"),), Return(3), ret="f32"),)),
+            MirProgram((block_fn("binary_f64", (Local(0, "a", "f64", kind="param"), Local(1, "b", "f64", kind="param"),
+                                                Local(3, "d", "f64")),
+                                 (Binary(3, "/", 0, 1, "f64"),), Return(3), ret="f64", params=(0, 1)),)),
+            MirProgram((block_fn("unary_f32", (Local(0, "a", "f32", kind="param"), Local(3, "d", "f32")),
+                                 (Unary(3, "-", 0, "f32"),), Return(3), ret="f32", params=(0,)),)),
+            MirProgram((block_fn("compare_f64", (Local(0, "a", "f64", kind="param"), Local(1, "b", "f64", kind="param"),
+                                                  Local(2, "r", "bool")),
+                                 (Compare(2, "<", 0, 1, "f64"),), Return(2), ret="bool", params=(0, 1)),)),
+            MirProgram((block_fn("cast_to_f32", (Local(0, "a", "i64", kind="param"), Local(3, "d", "f32")),
+                                 (Cast(3, 0, "i64", "f32", False),), Return(3), ret="f32", params=(0,)),)),
+            MirProgram((block_fn("cast_from_f64", (Local(0, "a", "f64", kind="param"), Local(3, "d", "i64")),
+                                 (Cast(3, 0, "f64", "i64", False),), Return(3), ret="i64", params=(0,)),)),
         ]
         for program in valid:
             verify_program(program)
@@ -305,6 +340,19 @@ fn main() {{
                 "duplicate_block", (), None, (),
                 (Block("entry", (), Return(None)), Block("entry", (), Return(None))), "entry",
             ),)),
+            MirProgram((block_fn("const_float_type", (Local(3, "d", "f64"),), (Const(3, 1, "f64"),), Return(3), ret="f64"),)),
+            MirProgram((block_fn("const_f32_range", (Local(3, "d", "f32"),), (Const(3, 3.5e38, "f32"),), Return(3), ret="f32"),)),
+            MirProgram((block_fn("const_f64_nan", (Local(3, "d", "f64"),), (Const(3, float("nan"), "f64"),), Return(3), ret="f64"),)),
+            MirProgram((block_fn("binary_f64_op", (Local(0, "a", "f64", kind="param"), Local(1, "b", "f64", kind="param"),
+                                                  Local(3, "d", "f64")),
+                                 (Binary(3, "&", 0, 1, "f64"),), Return(3), ret="f64", params=(0, 1)),)),
+            MirProgram((block_fn("binary_f64_dest", (Local(0, "a", "f64", kind="param"), Local(1, "b", "f64", kind="param"),
+                                                     Local(3, "d", "i64")),
+                                 (Binary(3, "+", 0, 1, "f64"),), Return(3), ret="i64", params=(0, 1)),)),
+            MirProgram((block_fn("unary_f32_tilde", (Local(0, "a", "f32", kind="param"), Local(3, "d", "f32")),
+                                 (Unary(3, "~", 0, "f32"),), Return(3), ret="f32", params=(0,)),)),
+            MirProgram((block_fn("cast_float_checked", (Local(0, "a", "f64", kind="param"), Local(3, "d", "i64")),
+                                 (Cast(3, 0, "f64", "i64", True),), Return(3), ret="i64", params=(0,)),)),
         ]
         for index, program in enumerate(invalid):
             with self.subTest(index=index):

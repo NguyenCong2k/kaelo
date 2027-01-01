@@ -1,17 +1,16 @@
 """Structural and type verification for Kaelo MIR programs."""
 from __future__ import annotations
 
-from core.layout import INT_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES, float_fits
 from sema.common import int_range
 
 from mir.ir import (
     Binary, Block, Branch, Call, Cast, Compare, Const, Copy, Jump, Local, MirFunction,
     MirProgram, MirVerifyError, Return, SCALAR_TYPES, Unary, Unreachable,
 )
+from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, UNARY_OPS
 
-BINARY_OPS = frozenset(("+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "<<", ">>"))
-UNARY_OPS = frozenset(("-", "~", "not"))
-COMPARE_OPS = frozenset(("==", "!=", "<", "<=", ">", ">="))
+NUMERIC_TYPES = INT_TYPES | FLOAT_TYPES
 
 
 def _fail(fn: MirFunction, message: str) -> None:
@@ -68,6 +67,7 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
         return loc
 
     defined: set[int] = set(fn.params)
+    writes: dict[int, int] = {}
     targets = set(blocks)
 
     for block in fn.blocks:
@@ -81,6 +81,11 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 if instr.typ == "bool":
                     if type(instr.value) is not bool:
                         _fail(fn, f"Const for bool has value {instr.value!r}")
+                elif instr.typ in FLOAT_TYPES:
+                    if type(instr.value) is not float:
+                        _fail(fn, f"Const for {instr.typ} has non-float value {instr.value!r}")
+                    if not float_fits(instr.value, instr.typ):
+                        _fail(fn, f"Const value {instr.value} does not fit {instr.typ}")
                 elif type(instr.value) is not int:
                     _fail(fn, f"Const for {instr.typ} has non-integer value {instr.value!r}")
                 else:
@@ -88,23 +93,30 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                     if not lo <= instr.value <= hi:
                         _fail(fn, f"Const value {instr.value} is outside {instr.typ}")
                 defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Copy):
                 dest = local(instr.dest, f"block {block.label} Copy dest")
                 src = local(instr.source, f"block {block.label} Copy source")
                 if dest.typ != src.typ:
                     _fail(fn, f"Copy {instr.dest} <- {instr.source} mismatches {dest.typ} vs {src.typ}")
                 defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Binary):
                 dest = local(instr.dest, f"block {block.label} Binary dest")
                 left = local(instr.left, f"block {block.label} Binary left")
                 right = local(instr.right, f"block {block.label} Binary right")
-                if instr.op not in BINARY_OPS:
-                    _fail(fn, f"unknown Binary operator {instr.op!r}")
-                if instr.typ not in INT_TYPES:
-                    _fail(fn, f"Binary type {instr.typ!r} is not an integer type")
+                if instr.typ in FLOAT_TYPES:
+                    if instr.op not in FLOAT_BINARY_OPS:
+                        _fail(fn, f"unknown {instr.typ} Binary operator {instr.op!r}")
+                elif instr.typ in INT_TYPES:
+                    if instr.op not in INT_BINARY_OPS:
+                        _fail(fn, f"unknown integer Binary operator {instr.op!r}")
+                else:
+                    _fail(fn, f"Binary type {instr.typ!r} is not numeric")
                 if dest.typ != instr.typ or left.typ != instr.typ or right.typ != instr.typ:
                     _fail(fn, f"Binary operands/dest must all have type {instr.typ}")
                 defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Unary):
                 dest = local(instr.dest, f"block {block.label} Unary dest")
                 operand = local(instr.operand, f"block {block.label} Unary operand")
@@ -113,14 +125,18 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 if instr.op == "not":
                     if instr.typ != "bool":
                         _fail(fn, f"Unary operator 'not' requires bool, got {instr.typ!r}")
-                elif instr.op in ("-", "~"):
+                elif instr.op == "-":
+                    if instr.typ not in NUMERIC_TYPES:
+                        _fail(fn, f"Unary operator '-' requires a numeric type, got {instr.typ!r}")
+                elif instr.op == "~":
                     if instr.typ not in INT_TYPES:
-                        _fail(fn, f"Unary operator {instr.op!r} requires an integer type, got {instr.typ!r}")
+                        _fail(fn, f"Unary operator '~' requires an integer type, got {instr.typ!r}")
                 else:
                     _fail(fn, f"Unary operator {instr.op!r} has no type rule")
                 if dest.typ != instr.typ or operand.typ != instr.typ:
                     _fail(fn, f"Unary operand/dest must have type {instr.typ}")
                 defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Compare):
                 dest = local(instr.dest, f"block {block.label} Compare dest")
                 left = local(instr.left, f"block {block.label} Compare left")
@@ -134,14 +150,18 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                 if dest.typ != "bool":
                     _fail(fn, f"Compare dest {instr.dest} must have type bool, got {dest.typ}")
                 defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Cast):
                 dest = local(instr.dest, f"block {block.label} Cast dest")
                 src = local(instr.source, f"block {block.label} Cast source")
-                if instr.from_typ not in INT_TYPES or instr.to_typ not in INT_TYPES:
-                    _fail(fn, f"Cast only supports integer types, got {instr.from_typ!r} -> {instr.to_typ!r}")
+                if instr.from_typ not in NUMERIC_TYPES or instr.to_typ not in NUMERIC_TYPES:
+                    _fail(fn, f"Cast supports numeric types only, got {instr.from_typ!r} -> {instr.to_typ!r}")
+                if instr.checked and not (instr.from_typ in INT_TYPES and instr.to_typ in INT_TYPES):
+                    _fail(fn, f"checked Cast {instr.from_typ!r} -> {instr.to_typ!r} must be between integer types")
                 if src.typ != instr.from_typ or dest.typ != instr.to_typ:
                     _fail(fn, f"Cast {instr.source} -> {instr.dest} has wrong endpoint types")
                 defined.add(instr.dest)
+                writes[instr.dest] = writes.get(instr.dest, 0) + 1
             elif isinstance(instr, Call):
                 if program_functions is None or instr.callee not in program_functions:
                     _fail(fn, f"Call to unknown callee {instr.callee!r}")
@@ -166,6 +186,7 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
                     if dest.typ != instr.return_type:
                         _fail(fn, f"Call dest {instr.dest} has type {dest.typ}, expected {instr.return_type}")
                     defined.add(instr.dest)
+                    writes[instr.dest] = writes.get(instr.dest, 0) + 1
             else:
                 _fail(fn, f"unknown instruction {type(instr).__name__}")
 
@@ -198,6 +219,9 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
     missing_defs = [loc.id for loc in fn.locals if loc.id not in defined]
     if missing_defs:
         _fail(fn, f"locals are never defined: {sorted(missing_defs)}")
+    for loc in fn.locals:
+        if loc.kind == "param" and writes.get(loc.id, 0):
+            _fail(fn, f"parameter local {loc.id} is assigned")
 
     # Definite assignment on reachable blocks: every read must be defined on every path.
     successors: dict[str, tuple[str, ...]] = {}

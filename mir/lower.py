@@ -1,20 +1,21 @@
-"""Lower typed Kaelo functions in the pure scalar core to Kaelo MIR.
+"""Lower typed Kaelo functions in the scalar core to Kaelo MIR.
 
-The supported subset is intentionally explicit: scalar integer/boolean values, direct calls,
-let/assign/compound-assign, if/while/range-for, break/continue, return, casts, short-circuit
-boolean operators, if-expressions and block expressions.  Anything else (contracts, floats,
-collections, ownership-sensitive values, closures, match, threads, unknown builtins) raises
-`MirUnsupported` instead of being approximated.
+The supported subset is intentionally explicit: integer, floating-point and boolean scalar
+values, direct calls, let/assign/compound-assign, if/while/range-for (including inclusive ranges
+and loop labels), break/continue, return, numeric casts, short-circuit boolean operators,
+if-expressions, block expressions and scalar match expressions/statements.  Anything else
+(contracts, collections, ownership-sensitive values, closures, enum/text matches, threads,
+unknown builtins) raises `MirUnsupported` instead of being approximated.
 """
 from __future__ import annotations
 
 from typing import Iterable
 
-from core.layout import INT_TYPES
+from core.layout import FLOAT_TYPES, INT_TYPES
 from core.tree import (
     AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, Compare, CompoundAssignStmt,
-    ContinueStmt, ExprStmt, ForStmt, IfExpr, IfStmt, Implies, InOutArg, LetStmt, Lit, RangeExpr,
-    ReturnStmt, Unary, Var, WhileStmt,
+    ContinueStmt, ExprStmt, ForStmt, IfExpr, IfStmt, Implies, InOutArg, LetStmt, Lit, Match,
+    RangeExpr, ReturnStmt, Unary, Var, WhileStmt,
 )
 from sema.common import int_range
 from mir.ir import (
@@ -22,10 +23,10 @@ from mir.ir import (
     Const, Copy, Jump, Local, MirFunction, MirProgram, MirUnsupported, Return, SCALAR_TYPES,
     Unary as MirUnary, Unreachable,
 )
+from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, to_f32
 from mir.verify import verify_program
 
-BINARY_OPS = frozenset(("+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "<<", ">>"))
-COMPARE_OPS = frozenset(("==", "!=", "<", "<=", ">", ">="))
+NUMERIC_TYPES = INT_TYPES | FLOAT_TYPES
 
 
 def _return_type(tf) -> str | None:
@@ -55,7 +56,7 @@ class _Builder:
         self.counter = 0
         self.cur = ""
         self.terminated = False
-        self.loop_stack: list[tuple[str, str]] = []
+        self.loop_stack: list[tuple[str | None, str, str]] = []  # label, break target, continue target
         self.pending: set[str] = set()
         self._switch(self._new_block("entry"))
         self._declare_params()
@@ -153,7 +154,10 @@ class _Builder:
             if not self.locals_by_id[local].mutable:
                 raise MirUnsupported("compound assignment to an immutable local", self.name, s)
             typ = self._local_type(local)
-            if typ not in INT_TYPES or s.op not in BINARY_OPS:
+            if typ in FLOAT_TYPES:
+                if s.op not in FLOAT_BINARY_OPS:
+                    raise MirUnsupported(f"compound assignment {s.op!r} on {typ}", self.name, s)
+            elif typ not in INT_TYPES or s.op not in INT_BINARY_OPS:
                 raise MirUnsupported(f"compound assignment {s.op!r} on {typ}", self.name, s)
             old = self._temp(typ, "_compound_old")
             self._emit(Copy(old, local))
@@ -184,28 +188,28 @@ class _Builder:
             self._lower_if_stmt(s)
             return
         if isinstance(s, WhileStmt):
-            if s.label is not None:
-                raise MirUnsupported("labelled while loop", self.name, s)
             self._lower_while(s)
             return
         if isinstance(s, ForStmt):
             self._lower_for(s)
             return
         if isinstance(s, BreakStmt):
-            if s.label is not None:
-                raise MirUnsupported("labelled break", self.name, s)
-            if not self.loop_stack:
-                raise MirUnsupported("break outside loop", self.name, s)
-            self._terminate(Jump(self.loop_stack[-1][0]))
+            self._terminate(Jump(self._loop_target(s.label, "break", s)[1]))
             return
         if isinstance(s, ContinueStmt):
-            if s.label is not None:
-                raise MirUnsupported("labelled continue", self.name, s)
-            if not self.loop_stack:
-                raise MirUnsupported("continue outside loop", self.name, s)
-            self._terminate(Jump(self.loop_stack[-1][1]))
+            self._terminate(Jump(self._loop_target(s.label, "continue", s)[2]))
             return
         raise MirUnsupported(type(s).__name__, self.name, s)
+
+    def _loop_target(self, label, what: str, node) -> tuple[str | None, str, str]:
+        if label is None:
+            if not self.loop_stack:
+                raise MirUnsupported(f"{what} outside loop", self.name, node)
+            return self.loop_stack[-1]
+        for entry in reversed(self.loop_stack):
+            if entry[0] == label:
+                return entry
+        raise MirUnsupported(f"unknown loop label {label!r} in {what}", self.name, node)
 
     def _target_local(self, target, node) -> int:
         if not isinstance(target, Var):
@@ -245,7 +249,7 @@ class _Builder:
             raise MirUnsupported("while condition is not bool", self.name, s)
         self._terminate(Branch(test, body_label, exit_label))
         self._switch(body_label)
-        self.loop_stack.append((exit_label, cond_label))
+        self.loop_stack.append((s.label, exit_label, cond_label))
         self._lower_stmts(s.body)
         self.loop_stack.pop()
         if not self.terminated:
@@ -253,11 +257,11 @@ class _Builder:
         self._switch(exit_label)
 
     def _lower_for(self, s: ForStmt) -> None:
-        if s.label is not None or s.second is not None or s.pair or s.inout or s.mutable:
+        if s.second is not None or s.pair or s.inout or s.mutable:
             raise MirUnsupported("for-loop form", self.name, s)
         it = s.iterable
-        if not isinstance(it, RangeExpr) or it.inclusive:
-            raise MirUnsupported("non-range or inclusive for loop", self.name, s)
+        if not isinstance(it, RangeExpr):
+            raise MirUnsupported("non-range for loop", self.name, s)
         typ = self.tf.loop_var_types.get(s.node_id, self.tf.expr_types.get(it.start.node_id))
         _require_scalar(typ, self.name, s)
         if typ not in INT_TYPES:
@@ -268,7 +272,8 @@ class _Builder:
         end = self.lower_expr(it.end)
         if start is None or end is None:
             raise MirUnsupported("range bound", self.name, s)
-        loop_local = self._new_local(s.var, typ, False, "let", s.node_id)
+        # The loop advances its own induction local; source code still treats it as immutable.
+        loop_local = self._new_local(s.var, typ, True, "let", s.node_id)
         self._emit(Copy(loop_local, start))
         self.decl_local[s.node_id] = loop_local
         cond_label = self._new_block("for_cond")
@@ -278,16 +283,22 @@ class _Builder:
         self._terminate(Jump(cond_label))
         self._switch(cond_label)
         cmp = self._temp("bool", "_for_cmp")
-        self._emit(MirCompare(cmp, "<", loop_local, end, typ))
+        self._emit(MirCompare(cmp, "<=" if it.inclusive else "<", loop_local, end, typ))
         self._terminate(Branch(cmp, body_label, exit_label))
         self._switch(step_label)
+        if it.inclusive:
+            done = self._temp("bool", "_for_done")
+            self._emit(MirCompare(done, "==", loop_local, end, typ))
+            advance_label = self._new_block("for_advance")
+            self._terminate(Branch(done, exit_label, advance_label))
+            self._switch(advance_label)
         one = self._const(1, typ, s)
         step = self._temp(typ, "_for_step")
         self._emit(MirBinary(step, "+", loop_local, one, typ))
         self._emit(Copy(loop_local, step))
         self._terminate(Jump(cond_label))
         self._switch(body_label)
-        self.loop_stack.append((exit_label, step_label))
+        self.loop_stack.append((s.label, exit_label, step_label))
         self._lower_stmts(s.body)
         self.loop_stack.pop()
         if not self.terminated:
@@ -296,8 +307,115 @@ class _Builder:
 
     # ---- expressions ----
 
+    def _lower_match(self, e: Match, typ: str | None) -> int | None:
+        info = self.tf.match_info.get(e.node_id)
+        if not info or info.get("mode") != "scalar":
+            raise MirUnsupported("non-scalar Match", self.name, e)
+        scr_t = info.get("scrutinee_type")
+        if scr_t not in SCALAR_TYPES:
+            raise MirUnsupported(f"Match scrutinee type {scr_t!r}", self.name, e)
+        declared = info.get("result_type")
+        result_t = None if declared in (None, "void") else declared
+        if result_t is not None and result_t not in SCALAR_TYPES:
+            raise MirUnsupported(f"Match result type {result_t!r}", self.name, e)
+        if not e.arms:
+            raise MirUnsupported("Match without arms", self.name, e)
+        scrutinee = self.lower_expr(e.scrutinee)
+        if scrutinee is None or self._local_type(scrutinee) != scr_t:
+            raise MirUnsupported("Match scrutinee type mismatch", self.name, e)
+        meta = info.get("arms") or ()
+        if len(meta) != len(e.arms):
+            raise MirUnsupported("Match arm metadata", self.name, e)
+        current_test = self.cur
+        end_label = self._new_block("match_end")
+        no_match = self._new_block("match_none")
+        self._switch(no_match)
+        self._terminate(Unreachable())
+        out = None
+        for index, (arm, ai) in enumerate(zip(e.arms, meta)):
+            self._switch(current_test)
+            if self.terminated:
+                raise MirUnsupported("control flow before Match arm", self.name, arm)
+            next_test = self._new_block("match_next") if index + 1 < len(e.arms) else no_match
+            prepare = self._new_block("match_arm")
+            kind = ai.get("kind")
+            if kind in ("wildcard", "bind"):
+                self._terminate(Jump(prepare))
+            elif kind == "lit":
+                value = ai.get("lit_value")
+                if scr_t == "bool":
+                    if type(value) is not bool:
+                        raise MirUnsupported("Match bool literal", self.name, arm.pattern)
+                elif type(value) is not int:
+                    raise MirUnsupported("Match integer literal", self.name, arm.pattern)
+                literal = self._const(value, scr_t, arm.pattern)
+                condition = self._temp("bool", "_match_lit")
+                self._emit(MirCompare(condition, "==", scrutinee, literal, scr_t))
+                self._terminate(Branch(condition, prepare, next_test))
+            elif kind == "range":
+                if scr_t not in INT_TYPES:
+                    raise MirUnsupported(f"Match range on {scr_t}", self.name, arm.pattern)
+                low, high = ai.get("range_lo"), ai.get("range_hi")
+                if type(low) is not int or type(high) is not int:
+                    raise MirUnsupported("Match range bounds", self.name, arm.pattern)
+                low_c = self._const(low, scr_t, arm.pattern)
+                high_c = self._const(high, scr_t, arm.pattern)
+                lower_ok = self._temp("bool", "_match_lo")
+                self._emit(MirCompare(lower_ok, ">=", scrutinee, low_c, scr_t))
+                second = self._new_block("match_range")
+                self._terminate(Branch(lower_ok, second, next_test))
+                self._switch(second)
+                upper_ok = self._temp("bool", "_match_hi")
+                self._emit(MirCompare(upper_ok, "<=", scrutinee, high_c, scr_t))
+                self._terminate(Branch(upper_ok, prepare, next_test))
+            else:
+                raise MirUnsupported(f"Match pattern {kind!r}", self.name, arm.pattern)
+            self._switch(prepare)
+            bind_id = ai.get("bind_id")
+            if kind == "bind":
+                if bind_id is None:
+                    raise MirUnsupported("Match binding without id", self.name, arm.pattern)
+                local = self._new_local(ai.get("bind_name") or "_", scr_t, False, "let", arm.pattern.node_id)
+                self.decl_local[bind_id] = local
+                self._emit(Copy(local, scrutinee))
+            guard = arm.pattern.guard
+            if guard is not None:
+                condition = self.lower_expr(guard)
+                if condition is None or self.terminated or self._local_type(condition) != "bool":
+                    raise MirUnsupported("Match guard", self.name, guard)
+                body_label = self._new_block("match_body")
+                self._terminate(Branch(condition, body_label, next_test))
+                self._switch(body_label)
+            if arm.body_kind == "expr":
+                value = self.lower_expr(arm.body)
+                if value is None or self.terminated:
+                    raise MirUnsupported("Match arm value", self.name, arm)
+                if result_t is None:
+                    raise MirUnsupported("Match arm value without result type", self.name, arm)
+                if self._local_type(value) != result_t:
+                    raise MirUnsupported("Match arm result type", self.name, arm)
+                if out is None:
+                    out = self._temp(result_t, "_match")
+                self._emit(Copy(out, value))
+                self._terminate(Jump(end_label))
+            else:
+                self._lower_stmts(arm.body)
+                if not self.terminated:
+                    if result_t is not None:
+                        raise MirUnsupported("Match arm without value", self.name, arm)
+                    self._terminate(Jump(end_label))
+            current_test = next_test
+        self._switch(end_label)
+        if result_t is not None and out is None:
+            out = self._temp(result_t, "_match_dead")
+            zero = False if result_t == "bool" else 0.0 if result_t in FLOAT_TYPES else 0
+            self._emit(Const(out, zero, result_t))
+        return out
+
     def lower_expr(self, e) -> int | None:
         typ = self.tf.expr_types.get(e.node_id)
+        if isinstance(e, Match):
+            return self._lower_match(e, typ)
         if typ == "void":
             if isinstance(e, Call):
                 return self._lower_call(e)
@@ -308,13 +426,19 @@ class _Builder:
             if typ == "bool":
                 if type(e.value) is not bool:
                     raise MirUnsupported("non-bool literal with bool type", self.name, e)
+                value = e.value
             elif typ in INT_TYPES:
                 if type(e.value) is not int:
                     raise MirUnsupported("non-integer literal with integer type", self.name, e)
+                value = e.value
+            elif typ in FLOAT_TYPES:
+                if isinstance(e.value, bool) or type(e.value) not in (int, float):
+                    raise MirUnsupported("non-numeric literal with float type", self.name, e)
+                value = to_f32(e.value) if typ == "f32" else float(e.value)
             else:
                 raise MirUnsupported(f"literal type {typ}", self.name, e)
             dst = self._temp(typ, "_lit")
-            self._emit(Const(dst, e.value, typ))
+            self._emit(Const(dst, value, typ))
             return dst
 
         if isinstance(e, Var):
@@ -322,6 +446,11 @@ class _Builder:
             if bi.get("kind") == "constant":
                 value = bi.get("value")
                 if typ == "bool" and type(value) is bool or typ in INT_TYPES and type(value) is int:
+                    dst = self._temp(typ, "_const_var")
+                    self._emit(Const(dst, value, typ))
+                    return dst
+                if typ in FLOAT_TYPES and not isinstance(value, bool) and type(value) in (int, float):
+                    value = to_f32(value) if typ == "f32" else float(value)
                     dst = self._temp(typ, "_const_var")
                     self._emit(Const(dst, value, typ))
                     return dst
@@ -351,9 +480,12 @@ class _Builder:
             if e.op == "not":
                 if typ != "bool":
                     raise MirUnsupported("not on non-bool", self.name, e)
-            elif e.op in ("-", "~"):
+            elif e.op == "-":
+                if typ not in NUMERIC_TYPES:
+                    raise MirUnsupported(f"unary '-' on {typ}", self.name, e)
+            elif e.op == "~":
                 if typ not in INT_TYPES:
-                    raise MirUnsupported(f"unary {e.op!r} on {typ}", self.name, e)
+                    raise MirUnsupported(f"unary '~' on {typ}", self.name, e)
             else:
                 raise MirUnsupported(f"unary operator {e.op!r}", self.name, e)
             dst = self._temp(typ, "_unary")
@@ -361,7 +493,10 @@ class _Builder:
             return dst
 
         if isinstance(e, Binary):
-            if typ not in INT_TYPES or e.op not in BINARY_OPS:
+            if typ in FLOAT_TYPES:
+                if e.op not in FLOAT_BINARY_OPS:
+                    raise MirUnsupported(f"binary {e.op!r} on {typ}", self.name, e)
+            elif typ not in INT_TYPES or e.op not in INT_BINARY_OPS:
                 raise MirUnsupported(f"binary {e.op!r} on {typ}", self.name, e)
             left = self.lower_expr(e.left)
             right = self.lower_expr(e.right)
@@ -386,7 +521,7 @@ class _Builder:
         if isinstance(e, Cast):
             from_typ = self.tf.expr_types.get(e.expr.node_id)
             to_typ = typ
-            if from_typ not in INT_TYPES or to_typ not in INT_TYPES:
+            if from_typ not in NUMERIC_TYPES or to_typ not in NUMERIC_TYPES:
                 raise MirUnsupported(f"cast {from_typ} -> {to_typ}", self.name, e)
             src = self.lower_expr(e.expr)
             if src is None or self._local_type(src) != from_typ:
@@ -443,6 +578,17 @@ class _Builder:
             return out
 
         if isinstance(e, IfExpr):
+            if isinstance(e.test, Lit) and e.test.value is True and e.else_expr is None and not e.else_stmts:
+                # `{ stmts; value }` as a match arm's value: an `if true` without an else branch.
+                self._lower_stmts(e.then_stmts)
+                if self.terminated:
+                    raise MirUnsupported("control flow in block expression", self.name, e)
+                if e.then_expr is None:
+                    return None
+                value = self.lower_expr(e.then_expr)
+                if value is None or self._local_type(value) != typ:
+                    raise MirUnsupported("block expression value type", self.name, e)
+                return value
             test = self.lower_expr(e.test)
             if test is None or self._local_type(test) != "bool":
                 raise MirUnsupported("if expression condition", self.name, e)

@@ -1,11 +1,13 @@
 """Differential and invariant tests for the incremental Kaelo MIR layer.
 
-The MIR subset covers pure scalar integer/boolean functions.  Every supported function is lowered,
-verified, and executed by the MIR reference interpreter, then compared with the existing AST
-interpreter on the same inputs (including runtime traps).  Unsupported constructs must fail loudly
-with `MirUnsupported` rather than being silently approximated.
+The MIR subset covers integer, floating-point and boolean scalar functions, scalar match,
+inclusive/labelled loops, calls and control flow.  Every supported function is lowered, verified,
+and executed by the MIR reference interpreter, then compared with the existing AST interpreter on
+the same inputs (including runtime traps).  Unsupported constructs must fail loudly with
+`MirUnsupported` rather than being silently approximated.
 """
 import dataclasses
+import math
 import random
 import tarfile
 import tempfile
@@ -16,7 +18,7 @@ from pathlib import Path
 from cases import check
 from interp.machine import ContractViolation, Interpreter, KaeloRuntimeError
 from mir import (
-    Block, Branch, Const, Jump, Local, MirFuelExhausted, MirFunction, MirProgram, MirTrap,
+    Block, Branch, Const, Copy, Jump, Local, MirFuelExhausted, MirFunction, MirProgram, MirTrap,
     MirUnsupported, MirVerifyError, Return, SCALAR_TYPES, Unary, lower_program, run,
     verify_program,
 )
@@ -38,10 +40,23 @@ def mir_run(program, name, args=()):
         return ("trap",)
 
 
+def _same_result(left, right) -> bool:
+    if left[0] != right[0]:
+        return False
+    if left[0] != "ok":
+        return True
+    a, b = left[1], right[1]
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float) and math.isnan(a) and math.isnan(b):
+        return True
+    return a == b
+
+
 class MirTests(unittest.TestCase):
     def assert_same(self, typed, program, name, args=()):
-        self.assertEqual(ast_run(typed, name, args), mir_run(program, name, args),
-                         f"{name}{tuple(args)} differs between AST and MIR")
+        a, m = ast_run(typed, name, args), mir_run(program, name, args)
+        self.assertTrue(_same_result(a, m), f"{name}{tuple(args)} differs between AST={a} and MIR={m}")
 
     def test_lowers_verifies_and_matches_ast(self):
         source = '''
@@ -78,7 +93,7 @@ fn fact(n: int) -> int { if n <= 1 { 1 } else { n * fact(n - 1) } }
         self.assertEqual("i64", call_fn.return_type)
         self.assertEqual(1, len(call_fn.params))
         self.assertTrue(any(isinstance(b.terminator, Return) for b in call_fn.blocks))
-        self.assertTrue({"bool", "i64"} <= SCALAR_TYPES and "f64" not in SCALAR_TYPES)
+        self.assertTrue({"bool", "i64", "f32", "f64"} <= SCALAR_TYPES)
         for name, args in [("add", (2, 3)), ("choose", (-5,)), ("sum", (10,)),
                            ("rsum", (5,)), ("call", (3,)), ("twice", (21,)),
                            ("down", (-1,)), ("down", (1,)), ("fact", (0,)), ("fact", (5,))]:
@@ -198,11 +213,10 @@ fn min_i8() -> i8 { -128 }
     def test_rejects_unsupported_source_and_malformed_mir(self):
         sources = {
             "contracts": ("fn f(x: int) -> int ensure result >= 0 { x }", "contract clauses"),
-            "float": ("fn f(x: float) -> float { x + 1.0 }", "type 'f64'"),
             "list": ("fn f(x: [int]) -> int { x[0] }", "type 'Vec[i64]'"),
             "string": ('fn f() -> int { let s = "a"\n 0 }', "type 'Str'"),
             "method": ("fn f(x: int) -> int { x.abs() }", "MethodCall"),
-            "match": ("fn f(x: int) -> int { match x { 0 => 1, _ => 0 } }", "Match"),
+            "enum": ("enum E { A, B }\nfn f(e: E) -> int { match e { A => 1, B => 2 } }", "type 'E'"),
         }
         for label, (source, reason) in sources.items():
             with self.subTest(label=label):
@@ -233,6 +247,10 @@ fn min_i8() -> i8 { -128 }
                 ), "entry",
             ),
         ]
+        invalid.append(MirFunction(
+            "param_write", (0,), "i64", (Local(0, "x", "i64", kind="param"), Local(1, "t", "i64")),
+            (Block("entry", (Const(1, 5, "i64"), Copy(0, 1)), Return(0)),), "entry",
+        ))
         for bad in invalid:
             with self.subTest(fn=bad.name):
                 with self.assertRaises(MirVerifyError):
@@ -251,6 +269,156 @@ fn min_i8() -> i8 { -128 }
             with self.subTest(invalid=(op, typ)):
                 with self.assertRaises(MirVerifyError):
                     MirProgram((unary_fn(op, typ),)).verify()
+
+    def test_float_scalar_differential(self):
+        source = """
+const KF: float = 1.5
+const K32: f32 = 0.1
+fn addf(a: float, b: float) -> float { a + b }
+fn subf(a: float, b: float) -> float { a - b }
+fn mulf(a: float, b: float) -> float { a * b }
+fn divf(a: float, b: float) -> float { a / b }
+fn negf(a: float) -> float { -a }
+fn recip(x: float) -> float { 1.0 / x }
+fn cmp(a: float, b: float) -> int { (a < b) as int * 1 + (a == b) as int * 2 + (a != b) as int * 4 }
+fn ordered(x: float, y: float) -> int { (x <= y) as int * 1 + (x > y) as int * 2 + (x >= y) as int * 4 }
+fn f32ops(a: f32, b: f32) -> f32 { (a + b) * (a - b) / b }
+fn f32lit() -> f32 { let x: f32 = 0.1
+  let y: f32 = 0.2
+  x + y }
+fn cfloat() -> float { KF + 2.0 }
+fn cf32() -> f32 { K32 + 0.2 }
+fn cast_f32(x: int) -> f32 { x as f32 }
+fn cast_f64(x: int) -> float { x as float }
+fn to_int(x: float) -> int { x as int }
+fn to_u8(x: float) -> u8 { x as u8 }
+fn f32_to_f64(x: f32) -> float { x as float }
+fn f64_to_f32(x: float) -> f32 { x as f32 }
+fn compound(x0: float, y: float) -> float { var x = x0
+  x += y
+  x -= 1.0
+  x *= 2.0
+  x /= 3.0
+  x }
+fn callf(x: float) -> float { addf(recip(x), 2.0) }
+fn negzero() -> float { -0.0 }
+fn negf32(a: f32) -> f32 { -a }
+fn pick(flag: bool, x: float, y: float) -> float { if flag { x } else { y } }
+fn nan_eq(x: float) -> bool { x == x }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["addf", "subf", "mulf", "divf", "negf", "recip", "cmp", "ordered", "f32ops", "f32lit",
+                 "cfloat", "cf32", "cast_f32", "cast_f64", "to_int", "to_u8", "f32_to_f64", "f64_to_f32",
+                 "compound", "callf", "negzero", "negf32", "pick", "nan_eq"]
+        program = lower_program(typed, names)
+        nan, inf = float("nan"), float("inf")
+        cases = [
+            ("addf", (1.5, 2.25)), ("subf", (1.5, 2.25)), ("mulf", (1.5, -2.0)),
+            ("divf", (1.0, 0.0)), ("divf", (-1.0, 0.0)), ("divf", (0.0, 0.0)),
+            ("divf", (1.0, 3.0)), ("divf", (inf, inf)), ("negf", (2.5,)), ("negf", (-0.0,)),
+            ("recip", (0.0,)), ("recip", (4.0,)),
+            ("cmp", (1.0, 2.0)), ("cmp", (2.0, 2.0)), ("cmp", (nan, 1.0)), ("cmp", (inf, inf)),
+            ("ordered", (1.0, 1.0)), ("ordered", (1.0, 2.0)), ("ordered", (nan, 1.0)),
+            ("f32ops", (1.5, 2.5)), ("f32ops", (3.4, 1.1)), ("f32lit", ()),
+            ("cfloat", ()), ("cf32", ()),
+            ("cast_f32", (16777217,)), ("cast_f32", (16777219,)), ("cast_f32", (-16777217,)),
+            ("cast_f64", (-16777217,)),
+            ("to_int", (2.9,)), ("to_int", (-2.9,)), ("to_int", (-0.0,)),
+            ("to_int", (1e300,)), ("to_int", (nan,)), ("to_int", (inf,)),
+            ("to_u8", (255.9,)), ("to_u8", (256.0,)), ("to_u8", (-0.5,)),
+            ("f32_to_f64", (0.1,)), ("f32_to_f64", (1.5,)),
+            ("f64_to_f32", (0.1,)), ("f64_to_f32", (3.5e38,)),
+            ("compound", (1.5, 2.75)), ("compound", (0.1, 0.2)),
+            ("callf", (2.5,)), ("callf", (0.0,)), ("negzero", ()),
+            ("negf32", (0.0,)), ("negf32", (2.5,)),
+            ("pick", (True, 1.5, 2.5)), ("pick", (False, 1.5, 2.5)),
+            ("nan_eq", (nan,)), ("nan_eq", (1.0,)),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+        left = ast_run(typed, "negzero")
+        right = mir_run(program, "negzero")
+        self.assertEqual((math.copysign(1.0, left[1]), math.copysign(1.0, right[1])), (-1.0, -1.0))
+
+    def test_direct_argument_coercion_matches_ast(self):
+        typed, errors = check("fn narrow(x: i8) -> int { x as int }\nfn f32arg(x: f32) -> f32 { x }\n")
+        self.assertEqual([], [d.message for d in errors])
+        program = lower_program(typed, ["narrow", "f32arg"])
+        for name, args in [("narrow", (300,)), ("narrow", (-129,)), ("narrow", (True,)),
+                           ("f32arg", (16777217,)), ("f32arg", (float("nan"),)), ("f32arg", (True,))]:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
+
+    def test_match_inclusive_loops_and_labels_differential(self):
+        source = """
+fn alt(x: int) -> int { match x { 1 | 2 => 10, 3..=5 => 20, _ => 0 } }
+fn guarded(x: int) -> int { match x { y if y > 10 => 1, y if y > 5 => 2, y => y } }
+fn boolm(x: bool) -> bool { match x { true => false, false => true } }
+fn charm(x: u8) -> int { match x { 'a'..='z' => 1, '0'..='9' => 2, ' ' => 3, _ => 0 } }
+fn floatm(x: int) -> float { match x { 0 => 1.0, _ => 2.5 } }
+fn nested(x: int) -> int { match x { 1 => match x + 1 { 2 => 10, _ => 20 }, _ => { var y = x
+  y * 2 } } }
+fn leaving(x: int) -> int { match x { 0 => { return 1 }, _ => { return 2 } } }
+fn statement(x: int) -> int { var s = 0
+  match x { 1 => { s += 10 }, 2 => { s += 20 }, _ => { s += 3 } }
+  s }
+fn tuplem(x: int) -> int { match (x, 2) { (a, b) => a + b } }
+fn inclusive_sum(a: u8, hi: u8) -> int { var s = 0
+  for i in a..=hi { s += i as int }
+  s }
+fn inclusive_continue(hi: u8) -> int { var s = 0
+  let skip: u8 = 252
+  for i in (250 as u8)..=hi { if i == skip { continue }
+    s += i as int }
+  s }
+fn inclusive_signed(hi: i8) -> int { var s = 0
+  for i in (-125 as i8)..=hi { if i == -122 { continue }
+    s += i as int }
+  s }
+fn max_inclusive() -> int { var n = 0
+  let hi: u8 = 255
+  for i in (254 as u8)..=hi { n += 1 }
+  n }
+fn labels(n: int) -> int { var s = 0
+  outer: for i in 0..n { inner: for j in 0..n { if j == 1 { continue inner }
+      if j == 2 { continue outer }
+      if i == 1 and j == 1 { break outer }
+      s += 1 } }
+  s }
+fn while_label(n: int) -> int { var s = 0
+  outer: while s < n { s += 1
+    if s == 2 { continue outer }
+    if s == 5 { break outer } }
+  s }
+"""
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        names = ["alt", "guarded", "boolm", "charm", "floatm", "nested", "leaving", "statement", "tuplem",
+                 "inclusive_sum", "inclusive_continue", "inclusive_signed", "max_inclusive", "labels", "while_label"]
+        program = lower_program(typed, names)
+        cases = [
+            ("alt", (1,)), ("alt", (2,)), ("alt", (3,)), ("alt", (5,)), ("alt", (9,)),
+            ("guarded", (12,)), ("guarded", (7,)), ("guarded", (2,)),
+            ("boolm", (True,)), ("boolm", (False,)),
+            ("charm", (ord("a"),)), ("charm", (ord("z"),)), ("charm", (ord("5"),)),
+            ("charm", (ord(" "),)), ("charm", (ord("!"),)),
+            ("floatm", (0,)), ("floatm", (3,)),
+            ("nested", (1,)), ("nested", (2,)), ("nested", (5,)),
+            ("leaving", (0,)), ("leaving", (1,)),
+            ("statement", (1,)), ("statement", (2,)), ("statement", (7,)),
+            ("tuplem", (5,)), ("tuplem", (0,)),
+            ("inclusive_sum", (250, 255)), ("inclusive_sum", (255, 255)), ("inclusive_sum", (5, 3)),
+            ("inclusive_continue", (255,)), ("inclusive_continue", (250,)),
+            ("inclusive_signed", (-120,)), ("inclusive_signed", (-125,)),
+            ("max_inclusive", ()),
+            ("labels", (0,)), ("labels", (4,)), ("labels", (9,)),
+            ("while_label", (0,)), ("while_label", (3,)), ("while_label", (10,)),
+        ]
+        for name, args in cases:
+            with self.subTest(name=name, args=args):
+                self.assert_same(typed, program, name, args)
 
     def test_fuel_budget_and_packaging_contracts(self):
         spin = MirProgram((MirFunction("spin", (), None, (), (Block("entry", (), Jump("entry")),), "entry"),))
