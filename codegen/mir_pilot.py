@@ -979,7 +979,7 @@ _GATE_HANDLERS = {}
 
 
 def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, ReleaseVariant, Return, TextConvert, TextEqual, TextLength, Trap, Unary as MUnary, Unreachable
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, ReleaseVariant, Return, TextConvert, TextEqual, TextLength, Trap, TrapText, Unary as MUnary, Unreachable
     ctx = _Gate(typed, evidence)
     if fn.return_type is not None and not (ctx.data_type(fn.return_type)
                                            or _vec_type_ok(fn.return_type, typed)):
@@ -1025,7 +1025,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
                 if reason is not None:
                     return reason
         term = block.terminator
-        if not isinstance(term, (Jump, Branch, Return, Unreachable, Trap)):
+        if not isinstance(term, (Jump, Branch, Return, Unreachable, Trap, TrapText)):
             return f"terminator {type(term).__name__} outside pilot"
     return None
 
@@ -2049,7 +2049,7 @@ def _emit_values(p: _MirPilot, instr) -> None:
     if isinstance(instr, Intrinsic):
         from codegen.numbers import lower_number
         vals = [p._load(a) for a in instr.args]
-        res = lower_number(p, instr.name, instr.operand_typ, vals, p.node_for(None))
+        res = lower_number(p, instr.name, instr.operand_typ, vals, p.node_for(instr.site))
         p._store(instr.dest, res)
         return
     if isinstance(instr, MBinary):
@@ -3179,7 +3179,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
 
 
 def _emit_term(p: _MirPilot, term) -> None:
-    from mir.ir import Branch, Jump, Return, Trap, Unreachable
+    from mir.ir import Branch, Jump, Return, Trap, TrapText, Unreachable
 
     if isinstance(term, Jump):
         p.line(f"br label %{p.labels[term.target]}")
@@ -3206,6 +3206,11 @@ def _emit_term(p: _MirPilot, term) -> None:
             where = p.em._cstr_const(term.reason or "trap", "tr")
             p.line(f"call void @stop_at(ptr {where}, {place})")
         p.line("call void @llvm.trap()")
+        p.line("unreachable")
+    elif isinstance(term, TrapText):
+        node = p.node_for(term.site)
+        p._cur_node = node
+        p.line(f"call void @kaelort_panic(i64 {p._load(term.value)}, {p.em.place_of(node)})")
         p.line("unreachable")
     elif isinstance(term, Unreachable):
         p.line("unreachable")

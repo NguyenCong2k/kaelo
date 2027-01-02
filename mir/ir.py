@@ -130,6 +130,7 @@ class Intrinsic:
     args: tuple[int, ...]
     operand_typ: str
     result_typ: str
+    site: int | None = None  # source AST node id for diagnostics (optional)
 
 
 @dataclass(frozen=True)
@@ -309,8 +310,9 @@ class Trap:
 
 @dataclass(frozen=True)
 class TrapText:
-    """A deliberate stop whose message is a text value held in `value` (dynamic panic/assert)."""
+    """`panic(text)`: a deliberate stop whose message is the text value held in `value`."""
     value: int
+    site: int | None = None  # source AST node id for diagnostics (optional)
 
 
 Terminator = Jump | Branch | Return | Unreachable | Trap | TrapText

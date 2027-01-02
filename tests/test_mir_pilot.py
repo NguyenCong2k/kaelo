@@ -1990,6 +1990,19 @@ fn main() {
         want = "drop 12\ndrop 11\ndrop 10\n0\ndrop 22\ndrop 20\ndrop 21\n21\ndrop 32\ndrop 31\ndrop 30\n93\n"
         self.assertEqual({want}, self._everywhere(source, "none", "middle", "every"))
 
+    def test_a_stop_says_where_and_why(self):
+        for body, want in (("let y = x.abs()\n  y", "the result of '-' does not fit in int at case.klo:3:11"),
+                           ("if x < 0 { panic(\"no\") }\n  x", "no at case.klo:3:14")):
+            source = f"fn f(x: int) -> int {{\n  let z = 1\n  {body}\n}}\nfn main() {{ print(f(-9223372036854775807 - 1)) }}\n"
+            _typed, _text, result, _report = _generate(source, pilot=True)
+            self.assertEqual("mir", result.pilot["f"])
+            for debug in (False, True):
+                for pilot in (False, True):
+                    done, exe = _build(source, f"stop{'d' if debug else 'r'}{'p' if pilot else 'a'}", pilot=pilot, debug=debug)
+                    self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                    ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                    self.assertEqual((101, f"stopped: {want}"), (ran.returncode, ran.stderr.strip()), (debug, pilot))
+
     def test_cli_json_reports_mir_pilot_paths_and_switch(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-pilot-json-") as tmp:
             folder = Path(tmp)
