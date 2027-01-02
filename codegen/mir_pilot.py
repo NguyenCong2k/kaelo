@@ -1731,6 +1731,7 @@ def _emit_calls(p: _MirPilot, instr) -> None:
         args_ir = [f"ptr {p.addr(instr.dest)}"] if ret_mem else []
         callee_modes = [p.mode for p in callee_tf.ast.params]
         inout_targets = {arg_index: target for arg_index, target in instr.inout}
+        consumed = []
         for index, lid in enumerate(instr.args):
             loc = p.locals[lid]
             mode = callee_modes[index] if index < len(callee_modes) else ""
@@ -1744,6 +1745,8 @@ def _emit_calls(p: _MirPilot, instr) -> None:
                 args_ir.append(f"ptr {p.addr(lid)}")
             else:
                 args_ir.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}{p._value_of(lid)}")
+            if mode == "" and loc.owned:
+                consumed.append(lid)
         if instr.return_type is None:
             p.line(f"call void {sym}({', '.join(args_ir)})")
         elif ret_mem:
@@ -1752,6 +1755,9 @@ def _emit_calls(p: _MirPilot, instr) -> None:
             ret_ll = em.ll_type(instr.return_type)
             res = p.let(f"call {c_ext(instr.return_type)}{ret_ll} {sym}({', '.join(args_ir)})")
             p._store_value(instr.dest, res)
+        for lid in consumed:
+            if lid != instr.dest:
+                p._zero_local(lid, p.locals[lid].typ)
         return
 
 

@@ -605,6 +605,28 @@ fn main() -> int {
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
 
+    def test_pilot_generic_vec_passthrough_consumes_arguments_once(self):
+        source = """fn keep[T](v: [T]) -> [T] { v }
+fn hand[T](v: [T]) -> [T] { keep(v) }
+fn main() {
+  let v = [1]
+  var w = hand(v)
+  w.push(2)
+  print(v, w)
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["keep__i64"])
+        self.assertEqual("mir", result.pilot["hand__i64"])
+        outcomes = []
+        for pilot in (False, True):
+            proc, exe = _build(source, f"vecpass{'p' if pilot else 'a'}", pilot=pilot, debug=False)
+            self.assertEqual(0, proc.returncode, proc.stdout)
+            done = subprocess.run([str(exe)], capture_output=True, text=True)
+            outcomes.append((done.returncode, done.stdout))
+        self.assertEqual(outcomes[0], outcomes[1])
+        self.assertEqual((0, "[1] [1, 2]\n"), outcomes[0])
+
     def test_pilot_sort_by_natural_custom_capture_and_struct(self):
         source = """struct P { k: int, v: int }
 fn sb(n: int) -> int {
