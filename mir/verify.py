@@ -20,7 +20,7 @@ from mir.ir import (
     Alias, Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField, FnRef, Invoke,
     GetTuple, GetVariantField, Intrinsic, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction,
     MirProgram, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, TEXT_TYPES, TextConvert,
-    TextEqual, TextLength, Trap, TrapText, Unary, Unreachable,
+    TextEqual, TextLength, Trap, TrapText, Unary, Unreachable, param_modes_of,
 )
 from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, UNARY_OPS, method_result
 
@@ -41,12 +41,34 @@ class _Verify:
     def __init__(self, fn, types, locals_by_id, evidence, program_functions):
         self.fn, self.types, self.locals, self.evidence, self.functions = fn, types, locals_by_id, evidence, program_functions
         self.writes = {}
+        self.alias_sources = {}
+        self._local_maps = {}
+
+    def param_map(self, callee):
+        cached = self._local_maps.get(callee.name)
+        if cached is None:
+            cached = callee.local_map()
+            self._local_maps[callee.name] = cached
+        return cached
 
     def local(self, lid, where):
         loc = self.locals.get(lid)
         if loc is None:
             _fail(self.fn, f"{where} uses undeclared local {lid}")
         return loc
+
+    def storage(self, lid):
+        """The non-alias local behind `lid`, or None when its Alias origin is ambiguous."""
+        seen = set()
+        while lid in self.alias_sources:
+            if lid in seen:
+                return None
+            seen.add(lid)
+            source = self.alias_sources[lid]
+            if source is None:
+                return None
+            lid = source
+        return self.locals.get(lid)
 
 
 def _verify_header(fn, types):
@@ -138,14 +160,13 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
     evidence = _verify_evidence(fn)
     blocks = _verify_blocks(fn)
     ctx = _Verify(fn, types, locals_by_id, evidence, program_functions)
+    ctx.writes, ctx.alias_sources = _scan_writes(fn)
     for block in fn.blocks:
         for instr in block.instructions:
             handler = _HANDLERS.get(type(instr))
             if handler is None:
                 _fail(fn, f"unknown instruction {type(instr).__name__}")
             handler(ctx, block, instr)
-            for lid in _writes_of(instr):
-                ctx.writes[lid] = ctx.writes.get(lid, 0) + 1
         _verify_terminator(ctx, block, blocks)
     _verify_definitions(ctx)
     _verify_definite_assignment(fn, blocks, ctx)
@@ -258,6 +279,19 @@ def _writes_of(instr):
     return (instr.dest,)
 
 
+def _scan_writes(fn):
+    """Collect write counts and Alias origins in one pass shared by definitions and storage checks."""
+    writes = {}
+    for block in fn.blocks:
+        for instr in block.instructions:
+            for lid in _writes_of(instr):
+                writes.setdefault(lid, []).append(instr)
+    counts = {lid: len(items) for lid, items in writes.items()}
+    aliases = {lid: (items[0].source if len(items) == 1 and isinstance(items[0], Alias) else None)
+               for lid, items in writes.items() if any(isinstance(item, Alias) for item in items)}
+    return counts, aliases
+
+
 def _kills_of(ctx, instr):
     types, locals_by_id, program_functions = ctx.types, ctx.locals, ctx.functions
     if isinstance(instr, (Drop, Forget, ReleaseVariant)):
@@ -272,11 +306,8 @@ def _kills_of(ctx, instr):
         callee = program_functions.get(instr.callee)
         if callee is None:
             return ()
-        callee_locals = callee.local_map()
-        if len(callee.param_modes) == len(callee.params):
-            modes = callee.param_modes
-        else:
-            modes = tuple("inout" if callee_locals[pid].mutable else "" for pid in callee.params)
+        callee_locals = ctx.param_map(callee)
+        modes = param_modes_of(callee)
         killed = []
         for i, (aid, pid) in enumerate(zip(instr.args, callee.params)):
             if i < len(modes) and modes[i] == "" and types.is_owned(callee_locals[pid].typ):
@@ -365,7 +396,7 @@ def _check_const(ctx, block, instr):
 
 
 def _check_copy_alias(ctx, block, instr):
-    fn = ctx.fn
+    fn, types = ctx.fn, ctx.types
     local = ctx.local
     dest = local(instr.dest, f"block {block.label} {type(instr).__name__} dest")
     src = local(instr.source, f"block {block.label} {type(instr).__name__} source")
@@ -373,6 +404,8 @@ def _check_copy_alias(ctx, block, instr):
         _fail(fn, f"{type(instr).__name__} {instr.dest} <- {instr.source} mismatches {dest.typ} vs {src.typ}")
     if isinstance(instr, Alias) and dest.owned:
         _fail(fn, f"Alias dest {instr.dest} must not be an owned local (source {instr.source} keeps ownership)")
+    if isinstance(instr, Copy) and types.is_owned(dest.typ) and dest.owned and src.owned:
+        _fail(fn, f"Copy {instr.dest} <- {instr.source} gives two owned locals the same {dest.typ} value")
 
 
 def _check_binary(ctx, block, instr):
@@ -453,7 +486,7 @@ def _check_call(ctx, block, instr):
     callee = program_functions[instr.callee]
     if len(instr.args) != len(callee.params):
         _fail(fn, f"Call to {instr.callee} passes {len(instr.args)} args, expects {len(callee.params)}")
-    callee_locals = callee.local_map()
+    callee_locals = ctx.param_map(callee)
     missing = [pid for pid in callee.params if pid not in callee_locals]
     if missing:
         _fail(fn, f"Call to {instr.callee} names undeclared parameter locals {missing}")
@@ -462,16 +495,16 @@ def _check_call(ctx, block, instr):
         want = callee_locals[pid].typ
         if got != want:
             _fail(fn, f"Call to {instr.callee} arg {i} has type {got}, expected {want}")
-    if len(callee.param_modes) == len(callee.params):
-        consumed = []
-        for i, (arg, pid) in enumerate(zip(instr.args, callee.params)):
-            if callee.param_modes[i] == "" and types.is_owned(callee_locals[pid].typ):
-                argloc = local(arg, f"block {block.label} Call arg {i}")
-                if not argloc.owned:
-                    _fail(fn, f"Call to {instr.callee} arg {i} gives away an unowned local {arg}")
-                consumed.append(arg)
-        if len(set(consumed)) != len(consumed):
-            _fail(fn, f"Call to {instr.callee} gives away the same local more than once")
+    modes = param_modes_of(callee)
+    consumed = []
+    for i, (arg, pid) in enumerate(zip(instr.args, callee.params)):
+        if i < len(modes) and modes[i] == "" and types.is_owned(callee_locals[pid].typ):
+            argloc = local(arg, f"block {block.label} Call arg {i}")
+            if not argloc.owned:
+                _fail(fn, f"Call to {instr.callee} arg {i} gives away an unowned local {arg}")
+            consumed.append(arg)
+    if len(set(consumed)) != len(consumed):
+        _fail(fn, f"Call to {instr.callee} gives away the same local more than once")
     if instr.return_type != callee.return_type:
         _fail(fn, f"Call to {instr.callee} declares return {instr.return_type!r}, expected {callee.return_type!r}")
     if instr.return_type is None:
@@ -483,8 +516,12 @@ def _check_call(ctx, block, instr):
         dest = local(instr.dest, f"block {block.label} Call dest")
         if dest.typ != instr.return_type:
             _fail(fn, f"Call dest {instr.dest} has type {dest.typ}, expected {instr.return_type}")
-    inout_params = {i for i, pid in enumerate(callee.params) if callee_locals[pid].mutable}
+        if types.is_owned(instr.return_type) and not dest.owned:
+            _fail(fn, f"Call to {instr.callee} returns owned {instr.return_type} into unowned local {instr.dest}")
+    inout_params = {i for i, mode in enumerate(modes) if mode == "inout"}
     seen_inout: dict[int, int] = {}
+    inout_args: dict[int, int] = {}
+    inout_targets: dict[int, int] = {}
     for pair in instr.inout:
         if not (isinstance(pair, tuple) and len(pair) == 2 and all(type(x) is int for x in pair)):
             _fail(fn, f"Call to {instr.callee} has malformed inout pair {pair!r}")
@@ -499,6 +536,13 @@ def _check_call(ctx, block, instr):
             _fail(fn, f"Call to {instr.callee} inout argument {arg_index} writes {target.typ}, expected {want}")
         if not target.mutable:
             _fail(fn, f"Call to {instr.callee} inout target {target_id} is not mutable")
+        arg_local = instr.args[arg_index]
+        if arg_local in inout_args:
+            _fail(fn, f"Call to {instr.callee} passes local {arg_local} as inout more than once")
+        if target_id in inout_targets:
+            _fail(fn, f"Call to {instr.callee} writes inout target {target_id} more than once")
+        inout_args[arg_local] = arg_index
+        inout_targets[target_id] = arg_index
         seen_inout[arg_index] = target_id
     if set(seen_inout) != inout_params:
         missing = sorted(inout_params - set(seen_inout))
@@ -532,6 +576,8 @@ def _check_move(ctx, block, instr):
     src = local(instr.source, f"block {block.label} Move source")
     if dest.typ != src.typ:
         _fail(fn, f"Move {instr.dest} <- {instr.source} mismatches {dest.typ} vs {src.typ}")
+    if instr.dest == instr.source:
+        _fail(fn, f"Move source and destination are the same local {instr.source}")
 
 
 def _check_drop(ctx, block, instr):
@@ -543,10 +589,10 @@ def _check_drop(ctx, block, instr):
 
 
 def _check_forget(ctx, block, instr):
-    fn = ctx.fn
+    fn, types = ctx.fn, ctx.types
     local = ctx.local
     loc = local(instr.local, f"block {block.label} Forget")
-    if not loc.owned:
+    if not loc.owned or not types.is_owned(loc.typ):
         _fail(fn, f"Forget local {instr.local} is not an owned local")
 
 
@@ -645,6 +691,8 @@ def _check_get_field(ctx, block, instr):
         _fail(fn, f"GetField {instr.typ} has no field index {instr.field!r}")
     if dest.typ != fields[instr.field]:
         _fail(fn, f"GetField dest has type {dest.typ}, expected {fields[instr.field]}")
+    if instr.alias and dest.owned:
+        _fail(fn, f"GetField alias dest {instr.dest} must not be owned")
 
 
 def _check_get_tuple(ctx, block, instr):
@@ -659,6 +707,8 @@ def _check_get_tuple(ctx, block, instr):
         _fail(fn, f"GetTuple index {instr.index!r} is outside {src.typ}")
     if dest.typ != parts[instr.index]:
         _fail(fn, f"GetTuple dest has type {dest.typ}, expected {parts[instr.index]}")
+    if instr.alias and dest.owned:
+        _fail(fn, f"GetTuple alias dest {instr.dest} must not be owned")
 
 
 def _check_enum_test(ctx, block, instr):
@@ -766,7 +816,7 @@ def _check_fn_ref(ctx, block, instr):
         target = program_functions.get(instr.callee)
         if target is None:
             _fail(fn, f"FnRef names unknown function {instr.callee!r}")
-        target_locals = target.local_map()
+        target_locals = ctx.param_map(target)
         target_params = tuple(target_locals[pid].typ for pid in target.params)
         target_ret = target.return_type if target.return_type is not None else "void"
         want_params, want_ret = types.fn_ptr_sig(instr.typ)
@@ -805,6 +855,8 @@ def _check_invoke(ctx, block, instr):
         dest = local(instr.dest, f"block {block.label} Invoke dest")
         if dest.typ != instr.return_type:
             _fail(fn, f"Invoke dest has type {dest.typ}, expected {instr.return_type}")
+        if types.is_owned(instr.return_type) and not dest.owned:
+            _fail(fn, f"Invoke returns owned {instr.return_type} into unowned local {instr.dest}")
 
 
 def _check_builtin(ctx, block, instr):
@@ -821,9 +873,29 @@ def _check_builtin(ctx, block, instr):
         _fail(fn, f"Builtin {instr.kind} needs a receiver")
     if not isinstance(instr.meta, tuple) or not all(isinstance(p, tuple) and len(p) == 2 for p in instr.meta):
         _fail(fn, f"Builtin {instr.kind} has malformed metadata")
+    seen_meta = set()
     for meta_key, meta_value in instr.meta:
+        if not isinstance(meta_key, str):
+            _fail(fn, f"Builtin {instr.kind} has non-string metadata key {meta_key!r}")
+        if meta_key in seen_meta:
+            _fail(fn, f"Builtin {instr.kind} repeats metadata key {meta_key!r}")
+        seen_meta.add(meta_key)
         if meta_key == "check_site" and (type(meta_value) is not int or meta_value not in evidence):
             _fail(fn, f"Builtin {instr.kind} check_site {meta_value!r} has no per-function evidence")
+    meta = dict(instr.meta)
+    if instr.kind in ("__getitem", "__setitem") and instr.has_receiver and instr.args:
+        rtype = locals_by_id[instr.args[0]].typ
+        if types.map_parts(rtype) is None:
+            internal = meta.get("internal")
+            if "internal" in meta and type(internal) is not bool:
+                _fail(fn, f"Builtin {instr.kind} internal metadata must be a bool")
+            has_site = "check_site" in meta
+            if has_site and internal is not None:
+                _fail(fn, f"Builtin {instr.kind} cannot carry both check_site and internal metadata")
+            if not has_site and internal is not True:
+                _fail(fn, f"Builtin {instr.kind} needs check_site evidence or internal=True metadata")
+        if "alias" in meta and type(meta["alias"]) is not bool:
+            _fail(fn, f"Builtin {instr.kind} alias metadata must be a bool")
     if instr.result_typ is None:
         if instr.dest is not None:
             _fail(fn, f"void Builtin {instr.kind} must not have a destination")
@@ -857,6 +929,11 @@ def _check_builtin(ctx, block, instr):
         _fail(fn, f"Builtin {instr.kind}: {sig_error}")
     spec = mir_spec(instr.kind)
     if spec is not None:
+        if spec.mutates_receiver and instr.has_receiver and instr.args:
+            receiver = ctx.storage(instr.args[0])
+            if receiver is None or not (receiver.mutable or receiver.kind == "temp"
+                                        or types.slice_elem(receiver.typ) is not None):
+                _fail(fn, f"Builtin {instr.kind} mutates read-only local {instr.args[0]}")
         roles = spec.mir_roles
         if roles == ("move*",):
             if instr.has_receiver:

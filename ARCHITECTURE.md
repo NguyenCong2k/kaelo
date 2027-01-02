@@ -1,6 +1,6 @@
 # A map of the source
 
-A program goes through four layers, each in its own folder. A later layer uses the earlier ones, never the other way round.
+A program goes through four layers, each in its own folder. A later layer uses the earlier ones, never the other way round. MIR instruction contracts and the boundary between verified rules and assumptions are in `docs/MIR_SEMANTICS.md`.
 
 ```text
 file.klo -> syntax/ -> sema/ -> interp/   runs at once, checks every contract

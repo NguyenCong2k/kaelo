@@ -22,7 +22,7 @@ from mir.ir import (
     Alias, Binary, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget,
     FnRef, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct,
     MakeTuple, MirFunction, MirProgram, Move, ReleaseVariant, Return, TextConvert, TextEqual,
-    TextLength, Trap, TrapText, Unary, Unreachable,
+    TextLength, Trap, TrapText, Unary, Unreachable, param_modes_of,
 )
 from mir.scalars import MirTrap, binary, cast, coerce_argument, compare, number_method, scalar_const, unary
 
@@ -385,10 +385,7 @@ def _run_call(ctx, instr):
         raise MirTrap(f"unknown callee {instr.callee!r}")
     callee = funcs[instr.callee]
     callee_locals = callee.local_map()
-    if len(callee.param_modes) == len(callee.params):
-        modes = callee.param_modes
-    else:
-        modes = tuple("inout" if callee_locals[pid].mutable else "" for pid in callee.params)
+    modes = param_modes_of(callee)
     # By-value owned parameters take ownership of the caller's argument local.
     for index, aid in enumerate(instr.args):
         pid = callee.params[index]

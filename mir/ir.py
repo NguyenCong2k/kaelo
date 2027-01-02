@@ -358,6 +358,14 @@ class MirFunction:
         return {loc.id: loc for loc in self.locals}
 
 
+def param_modes_of(fn: MirFunction) -> tuple[str, ...]:
+    """Effective parameter modes: explicit `param_modes`, or mutable params as inout for hand-built MIR."""
+    if len(fn.param_modes) == len(fn.params):
+        return fn.param_modes
+    locals_by_id = {loc.id: loc for loc in fn.locals}
+    return tuple("inout" if pid in locals_by_id and locals_by_id[pid].mutable else "" for pid in fn.params)
+
+
 @dataclass(frozen=True)
 class MirProgram:
     functions: tuple[MirFunction, ...]

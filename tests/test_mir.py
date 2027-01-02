@@ -1971,7 +1971,7 @@ fn alias_use() -> int {
                            (Builtin(0, "vec_new", (), "Vec[i64]", False, (), ()),
                             Const(1, 5, "i64"),
                             Builtin(None, "vec_push", (0, 1), None, True, (), ()),
-                            Builtin(2, "__getitem", (0, 1), "i64", True, (), ())),
+                            Builtin(2, "__getitem", (0, 1), "i64", True, (), (("internal", True),))),
                            Return(2)),)),
             MirProgram((fn("owned_builtin", (owned_vec, owned_str),
                            (Builtin(0, "vec_new", (), "Vec[String]", False, (), ()),
