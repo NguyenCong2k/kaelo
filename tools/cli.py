@@ -67,6 +67,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--copies", action="store_const", const="show", help="list where a whole list or text is copied without 'clone'")
     p.add_argument("--no-copies", action="store_const", const="refuse", dest="copies", help="such a copy is an error")
 
+    p = command("safety", "diagnose possible error stops separately from contracts", ("safety", "safety"), "extensions")
+    p.add_argument("--fn", metavar="NAME", help="only functions matching this name")
+
     p = command("diagnose", "verify contracts, shrink counterexamples, and replay causal traces as JSON", ("diagnose", "diagnose"), "extensions")
     p.add_argument("--fn", metavar="NAME", help="only functions matching this name")
     p.add_argument("--limit", type=int, default=5, help="maximum counterexamples to replay with causal trace (5)")

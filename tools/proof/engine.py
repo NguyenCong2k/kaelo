@@ -292,11 +292,20 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         text, doubts = found
         self.calls[key] = text, [*(self.calls[key][1] if key in self.calls else ()), *doubts]
 
-    def goes_on(self, state, *formulas):
+    def goes_on(self, state, *formulas, kind=None):
         """The state after a step that stops the program unless they are true; None when it certainly stops."""
-        if self.phase.contract == "shown" and not self.proven(state, both(*formulas), wide=True):
-            raise Stops((*state.facts, negated(both(*formulas))))
+        condition = both(*formulas)
+        if kind is not None:
+            self.safety_guard(state, condition, kind)
+        if self.phase.contract == "shown" and not self.proven(state, condition, wide=True):
+            raise Stops((*state.facts, negated(condition)))
         return state.add(*formulas)
+
+    def safety_guard(self, state, condition, kind):
+        """Hook for the diagnostic error-stop walk; contract proving does nothing here."""
+
+    def safety_may_stop(self, state, kind, detail):
+        """Hook for an unmodeled step that may stop; contract proving does nothing here."""
 
     def fits(self, state, r, typ):
         """The same for a result that has to fit into its type. Limits of 64 bits matter only to another such question:
@@ -304,14 +313,17 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         (lo, hi), narrow = int_range(typ), int_bits(typ) < 40
         limits = both(le(number(lo), r), le(r, number(hi)))
         if self.phase.contract == "shown":
-            return self.goes_on(state, limits)
+            return self.goes_on(state, limits, kind="overflow")
+        self.safety_guard(state, limits, "overflow")
         if limits == FALSE:
             return None
         state = state.replace(facts=(*state.facts, ("wide", limits, r)))
         return state if self.phase.contract else state.add(*[le(number(lo), r)] * (narrow or lo == 0), *[le(r, number(hi))] * narrow)
 
-    def may_stop(self, state):
+    def may_stop(self, state, kind=None, detail=""):
         """After a step that is not followed and that may stop the program."""
+        if kind is not None:
+            self.safety_may_stop(state, kind, detail)
         if self.phase.contract == "shown" and self.possible(state):
             raise Stops(state.facts)
 
@@ -478,19 +490,20 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             q, rest = self.the("/", a, b), self.the("%", a, b)
             zero = number(0)
             if int_range(typ)[0] < 0:  # the smallest number has no opposite
-                state = self.goes_on(state, either(lt(number(int_range(typ)[0]), a), lt(b, number(-1)), lt(number(-1), b)))
+                state = self.goes_on(state, either(lt(number(int_range(typ)[0]), a), lt(b, number(-1)), lt(number(-1), b)), kind="overflow")
                 if state is None:
                     return []
             if not b[0]:
                 k = b[1]
                 if k == 0:
+                    self.safety_guard(state, FALSE, "division_by_zero")
                     return self.may_stop(state) or []
                 if k > 0:
                     rest = plus(a, times(q, k), -1)
                     facts.append(either(both(le(zero, a), le(zero, q), le(zero, rest), lt(rest, b)),
                                         both(lt(a, zero), le(q, zero), le(rest, zero), lt(times(b, -1), rest))))
             else:
-                state = self.goes_on(state, either(lt(b, zero), lt(zero, b)))
+                state = self.goes_on(state, either(lt(b, zero), lt(zero, b)), kind="division_by_zero")
                 if state is None:
                     return []
                 facts += [either(lt(a, zero), le(b, zero), both(le(zero, q), le(q, a), le(zero, rest), le(rest, a), lt(rest, b)))]
@@ -499,7 +512,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             r = self.unknown(typ)
             facts += [le(number(0), r), le(r, b)]
         elif op in ("<<", ">>"):
-            state = self.goes_on(state, le(number(0), b), lt(b, number(int_bits(typ))))
+            state = self.goes_on(state, le(number(0), b), lt(b, number(int_bits(typ))), kind="shift")
             if state is None:
                 return []
         if r is None:
@@ -581,7 +594,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                 lo, hi = int_range(to)
                 fits = both(le(number(lo), v), le(v, number(hi)))
                 if e.checked:
-                    s = self.goes_on(s, fits)
+                    s = self.goes_on(s, fits, kind="cast")
                 elif to != self.type_of(e.expr) and not self.proven(s, fits, wide=True):
                     r = self.unknown(to)
                     s, v = s.add(either(negated(fits), eq(r, v))), r
@@ -592,7 +605,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                 v = fl.from_int_range(lo, hi, to, next(self.numbers))
             else:
                 if to in INT_TYPES:  # a float may be too large, or no number
-                    self.may_stop(s)
+                    self.may_stop(s, "cast", "float to integer cast may stop")
                 v = self.fresh(to)
             if s is not None:
                 out.append((s, v))
@@ -625,11 +638,11 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         for s, (obj, i) in self.eval_all((e.obj, e.index), state):
             v = self.fresh(self.type_of(e))
             if isinstance(obj, Obj) and _is_number(i) and (obj.typ in TEXT or list_elem(obj.typ)):
-                s = self.goes_on(s, le(number(0), i), lt(i, self.length(obj)))
+                s = self.goes_on(s, le(number(0), i), lt(i, self.length(obj)), kind="bounds")
                 if s and obj.typ not in TEXT:
                     s, v = self.looked_up(s, obj, i, v, self.type_of(e))
             else:  # the item of a map
-                self.may_stop(s)
+                self.may_stop(s, "bounds", "index target is not modeled")
             if s is not None:
                 out.append((s, v))
         return out
@@ -638,11 +651,11 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         """`v[a..b]`: it stops unless both ends are in the list, one behind the other; a text also between the bytes of a letter."""
         known = isinstance(obj, Obj) and _is_number(a) and _is_number(b)
         if known:
-            state = self.goes_on(state, le(number(0), a), le(a, b), le(b, self.length(obj)))
+            state = self.goes_on(state, le(number(0), a), le(a, b), le(b, self.length(obj)), kind="bounds")
         if state is None:
             return []
         if not known or typ in TEXT:
-            self.may_stop(state)
+            self.may_stop(state, "bounds", "slice bounds or element boundary are not modeled")
         return [(state, Obj(typ, {"len": plus(b, a, -1)}) if known else self.fresh(typ))]
 
     def read_at(self, x, clause):
@@ -788,7 +801,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             else:
                 there = None
             if e.kind != "forall" or there is None:
-                self.may_stop(s)
+                self.may_stop(s, "unsupported", "quantifier form is not analyzed")
                 out.append((s, self.some_bool()))
             else:
                 out += self.for_all(e, s, value, there)
@@ -896,7 +909,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                 elif e.name == "abs":
                     r = self.unknown(self.type_of(e))
                     lowest = int_range(self.type_of(e))[0]
-                    s = self.goes_on(s, le(number(lowest + (lowest < 0)), values[0]))
+                    s = self.goes_on(s, le(number(lowest + (lowest < 0)), values[0]), kind="overflow")
                     if s is None:
                         continue
                     s = s.add(either(both(le(number(0), values[0]), eq(r, values[0])), both(lt(values[0], number(0)), eq(r, times(values[0], -1)))))
@@ -980,7 +993,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         ways = None if self.phase.contract else self.helper(name, callee, before)
         if ways is not None:
             return [(state.replace(facts=facts, fbounds=fb), value) for facts, fb, value in ways]
-        self.may_stop(state)
+        self.may_stop(state, "call", f"call to '{name}' cannot be followed")
         after = state
         for p, a in zip(params, args):
             if p.mode == "inout":
@@ -1012,6 +1025,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
     def builtin(self, e, kind, args, state):
         if kind == "lib_panic":
             for s, _ in self.eval_all(args, state):
+                self.safety_guard(s, FALSE, "panic")
                 self.may_stop(s)
             return []
         out, typ = [], self.type_of(e)
@@ -1048,7 +1062,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                     r = self.is_variant(first, kind.rpartition("_")[2].capitalize())
             if r is None:
                 if kind not in NEVER_STOPS:
-                    self.may_stop(s)
+                    self.may_stop(s, "builtin", f"builtin '{kind}' is not modeled")
                 if kind not in LOOKS and isinstance(e, MethodCall):
                     s = self.list_changed(s, e, kind, values)
                 for a in e.args if hasattr(e, "args") else ():
@@ -1233,6 +1247,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
             obj, i = values
             typ = self.type_of(target)
             if not (isinstance(obj, Obj) and _is_number(i) and list_elem(obj.typ)):
+                self.safety_may_stop(st, "bounds", "index target is not modeled")
                 out.append(self.changed(st, target))
                 continue
             if step:  # the value is computed after the element was read, and may change others
@@ -1243,6 +1258,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                 ways = [(st, v)]
             for st, v in ways:
                 now = self.read(st, decl, path)
+                self.safety_guard(st, both(le(number(0), i), lt(i, self.length(obj))), "bounds")
                 new = self.changed(st, target).add(le(number(0), i), lt(i, self.length(obj)))
                 there = new and self.read(new, decl, path)
                 if new and isinstance(there, Obj) and there.typ == obj.typ and isinstance(now, Obj):

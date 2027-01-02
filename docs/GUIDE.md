@@ -488,6 +488,8 @@ For a direct call with an unproven `require`, `kaelo check` can try a bounded ru
 
 If the `ensure` itself stops the program (it reads outside of a list, divides by 0, or a number gets too large), the promise is wrong too, and you see the call. Whole numbers, the length and items of lists, structs, enums and loops can be proven, even a binary search in a sorted list. The compiler reads short helper functions by itself, so they need no `ensure` of their own. It cannot prove anything about numbers with a fraction yet, nor about what a text says.
 
+`kaelo safety` answers a different diagnostic question: can a function stop with an error at all (panic, integer overflow, division by zero, bad shift, checked cast, out-of-bounds index or slice)? It is separate from `ensure`: a function can prove every postcondition and still stop at `x = 0` or at the largest `int`. Each function gets one status: `counterexample` with a concrete input that stops, `safe` when every path in the supported scope was followed without one, or `unknown` when a callee, FFI, GPU code, unsupported construct or solver limit leaves part of it unchecked. `unknown` is never reported as `safe`. `kaelo safety --json` prints the structured result. This is only a diagnostic signal: it is not a termination proof and no compiler mode currently preserves it.
+
 ### Fast, and still right
 
 A condition may call functions of the program. So to write a fast function, first write one that is easy to read, and then promise that both give the same:

@@ -53,6 +53,7 @@ pip install .
 ```powershell
 kaelo run file.klo        # run it
 kaelo check file.klo      # look for mistakes and wrong promises, without building
+kaelo safety file.klo     # diagnose possible error stops separately from contracts
 kaelo trace a.klo --fn blur --args "[2,0], [0,0]"  # follow the example above, step by step
 kaelo test                # run the tests, and call every function with made-up values
 kaelo build file.klo      # make a program (.exe), or a library (.dll) if there is no main
