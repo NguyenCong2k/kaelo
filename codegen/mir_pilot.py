@@ -467,8 +467,6 @@ def _gate_callable(ctx: _Gate, instr):
         callee = typed.functions.get(instr.callee)
         if callee is None:
             return f"call to unknown function {instr.callee}"
-        if of_library(callee.ast.span):
-            return "call to library function"
         if callee.ast.attributes:
             return "callee has attributes"
         if callee.ast.name == "main":
@@ -1997,8 +1995,6 @@ def _emit_calls(p: _MirPilot, instr) -> None:
         callee_tf = em.typed.functions[instr.callee]
         sym = em.internal_symbol(callee_tf.canonical_name or callee_tf.ast.name,
                                  em.needs_c_wrapper(callee_tf))
-        if em.is_told(callee_tf):
-            raise _PilotUnsupported("call to function that takes a caller place")
         ret_mem = instr.return_type is not None and p._mem(instr.return_type)
         args_ir = [f"ptr {p.addr(instr.dest)}"] if ret_mem else []
         callee_modes = [p.mode for p in callee_tf.ast.params]
@@ -2019,6 +2015,8 @@ def _emit_calls(p: _MirPilot, instr) -> None:
                 args_ir.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}{p._value_of(lid)}")
             if mode == "" and loc.owned:
                 consumed.append(lid)
+        if em.is_told(callee_tf):
+            args_ir.append(f"ptr {em.caller_of(p.node_for(instr.site))}")
         if instr.return_type is None:
             p.line(f"call void {sym}({', '.join(args_ir)})")
         elif ret_mem:

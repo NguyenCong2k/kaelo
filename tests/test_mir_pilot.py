@@ -380,9 +380,9 @@ class MirPilot(unittest.TestCase):
             "closure_capture": "source node BlockExpr outside pilot",
             "parallel_sum": "parallel code outside pilot",
             "kernel": "attributes",
-            "library_caller": "call to library function",
+            "library_caller": "mir",
             "hoisted": "loop bounds hoist plan outside pilot",
-            "checked_cast": "call to library function",
+            "checked_cast": "mir",
         }
         for name, reason in expected.items():
             self.assertEqual(reason, result.pilot[name], name)
@@ -2048,6 +2048,143 @@ fn main() {
                     self.assertEqual(0, done.returncode, done.stdout[-2500:])
                     ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                     self.assertEqual((101, f"stopped: {want}"), (ran.returncode, ran.stderr.strip()), (debug, pilot))
+
+    def test_pilot_library_calls_match_ast_in_debug_and_release(self):
+        source = '''fn sum_all(v: Slice[int]) -> int { v.sum() }
+fn upper_len(s: str) -> int { s.upper().len as int }
+fn parse_or(s: str, d: int) -> int { match s.to_int() { n => n, None => d } }
+fn join_len(xs: Slice[str]) -> int { xs.join(",").len as int }
+fn queue_ops() -> int {
+  var q = [1, 2, 3]
+  let a = q.pop_front() ?? 0
+  q.push_front(a + 7)
+  a * 100 + q[0] * 10 + q.len
+}
+struct Acc { owner: str, money: int }
+fn key_sort() -> int {
+  var ps = [Acc { owner: "z", money: 1 }, Acc { owner: "a", money: 3 }]
+  ps.sort_by_key(|p| p.owner)
+  ps[0].money * 10 + ps[0].owner.len as int
+}
+fn rev_join(v: [int]) -> int {
+  let w = v.reversed()
+  let s = w.join("-")
+  s.len as int + w.len as int * 10
+}
+fn bool_checks(s: str) -> int {
+  var n = 0
+  for c in s { if c.is_alpha() { n += 1 } else if c.is_digit() { n += 2 } else if c.is_upper() { n += 4 } }
+  n
+}
+fn text_rev(s: str) -> int { s.reversed().len as int }
+fn main() {
+  print(sum_all([1, 2, 3]))
+  print(upper_len("ab"))
+  print(parse_or("42", -1), parse_or("zz", -1))
+  print(join_len(["a", "bb"]))
+  print(queue_ops())
+  print(key_sort())
+  print(rev_join([1, 2]))
+  print(bool_checks("a1B"))
+  print(text_rev("abcd"))
+}
+'''
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("sum_all", "upper_len", "parse_or", "join_len", "queue_ops",
+                     "key_sort", "rev_join", "bool_checks", "text_rev"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for debug in (False, True):
+            outcomes = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"libcalls_{'p' if pilot else 'a'}", pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                outcomes.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(outcomes[0], outcomes[1], f"debug={debug}")
+            self.assertEqual(0, outcomes[0][0])
+            self.assertTrue(outcomes[0][1].strip())
+
+    def test_pilot_library_stops_report_caller_location(self):
+        source = '''fn replace_bad(s: str) -> int {
+  let t = s.replace("", "x")
+  t.len as int
+}
+fn remove_bad(n: int) -> int {
+  var v = [1, 2]
+  return v.remove(n)
+}
+fn main() -> int {
+  let a = env.args()
+  if a.len > 0 { remove_bad(5) }
+  replace_bad("abc")
+}
+'''
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["replace_bad"])
+        self.assertEqual("mir", result.pilot["remove_bad"])
+        expected = {
+            (): "stopped: replace() of an empty text at case.klo:2:11",
+            ("x",): "stopped: remove at 5, but the list has 2 elements at case.klo:7:10",
+        }
+        for debug in (False, True):
+            outcomes = {}
+            for pilot in (False, True):
+                done, exe = _build(source, f"libstop_{'p' if pilot else 'a'}", pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-1500:] + done.stderr[-1500:])
+                for args, want in expected.items():
+                    ran = subprocess.run([str(exe), *args], capture_output=True, text=True,
+                                         encoding="utf-8", timeout=60)
+                    outcomes[(pilot, args)] = (ran.returncode, ran.stderr.strip())
+                    self.assertEqual((101, want), outcomes[(pilot, args)], (debug, pilot, args))
+            for args in expected:
+                self.assertEqual(outcomes[(False, args)], outcomes[(True, args)], (debug, args))
+
+    def test_pilot_library_owned_memory_matches_ast(self):
+        from core.layout import host_target
+        from tools.compile import compile_program
+        from tools.front import Front
+
+        source = '''fn churn(n: int) -> int {
+  var total = 0
+  for i in 0..n {
+    let a = [i, i + 1, i + 2]
+    let w = a.reversed()
+    let s = w.join("-")
+    total += s.len as int + w.sum()
+    var q = ["x".to_string()]
+    q.push_front("y".to_string())
+    let p = q.pop_front() ?? "z".to_string()
+    total += p.len as int + q.len as int
+    let u = "abc".upper()
+    total += u.len as int
+  }
+  total
+}
+@test fn library_memory() {
+  assert_eq(churn(20), 863)
+}
+'''
+        target = host_target() or ("win64" if os.name == "nt" else "linux64")
+        outcomes = []
+        for pilot in (False, True):
+            folder = Path(tempfile.mkdtemp(prefix="kaelo-lib-mem-"))
+            path = folder / "case.klo"
+            path.write_text(source, encoding="utf-8", newline="\n")
+            exe = folder / ("libmem" + EXE)
+            checked = Front(str(path)).read(mode="test", target=target)
+            made = compile_program(checked, exe, "exe", target=target, profile="release",
+                                   test_runner=True, mir_pilot=pilot)
+            self.assertEqual("mir" if pilot else "pilot disabled", made["mir_pilot"]["churn"])
+            ran = subprocess.run([str(exe), "1337", "1", "library_memory"], capture_output=True,
+                                 text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(0, ran.returncode, ran.stdout[-1500:] + ran.stderr[-1500:])
+            line = next(line for line in ran.stdout.splitlines() if line.startswith("RESULT\t"))
+            fields = line.split("\t")
+            self.assertEqual(["RESULT", "library_memory"], fields[:2])
+            outcomes.append((fields[2], fields[4], int(fields[3])))
+        self.assertEqual(outcomes[0], outcomes[1])
+        self.assertEqual(("0", "0"), outcomes[0][:2])
+        self.assertGreater(outcomes[0][2], 0)
 
     def test_cli_json_reports_mir_pilot_paths_and_switch(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-pilot-json-") as tmp:
