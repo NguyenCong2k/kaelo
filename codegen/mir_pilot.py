@@ -59,15 +59,16 @@ def _is_vec(typ: str | None) -> bool:
     return typ is not None and vec_elem(typ) is not None
 
 
-def _vec_elem_supported(elem: str | None, typed) -> bool:
-    if elem is None:
+def _vec_elem_supported(elem: str | None, typed, _seen: frozenset = frozenset()) -> bool:
+    if elem is None or elem in _seen:
         return False
     if _is_scalar(elem) or elem in ("Str", "String"):
         return True
+    seen = _seen | {elem}
     if _is_slice(elem):
-        return _vec_elem_supported(slice_elem(elem), typed)
+        return _vec_elem_supported(slice_elem(elem), typed, seen)
     if _is_vec(elem):
-        return _vec_elem_supported(vec_elem(elem), typed)
+        return _vec_elem_supported(vec_elem(elem), typed, seen)
     if typed is None:
         return False
     if elem == "Arena" or is_shared(elem):
@@ -78,15 +79,15 @@ def _vec_elem_supported(elem: str | None, typed) -> bool:
         fields = typed.structs[elem]
         if len(fields) == 1 and fields[0][0] == "__held":
             return False
-        return all(_vec_elem_supported(ft, typed) for _n, ft in fields)
+        return all(_vec_elem_supported(ft, typed, seen) for _n, ft in fields)
     if elem in typed.enums:
         if is_pointer(elem, typed.structs, typed.enums):
             return False
-        return all(_vec_elem_supported(pt, typed)
+        return all(_vec_elem_supported(pt, typed, seen)
                    for _vn, payload in typed.enums[elem] for pt in payload)
     parts = split_tuple_types(elem)
     if parts is not None:
-        return all(_vec_elem_supported(pt, typed) for pt in parts)
+        return all(_vec_elem_supported(pt, typed, seen) for pt in parts)
     return False
 
 
