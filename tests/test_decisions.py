@@ -922,7 +922,7 @@ class Decisions(unittest.TestCase):
                 self.assertEqual("not_applicable", check["mir_certificate"], (profile, check))
             self.assertEqual("mir", pilot_result.pilot["views"], profile)
             self.assertEqual("mir", pilot_result.pilot["mutate"], profile)
-            self.assertNotEqual("mir", pilot_result.pilot["vecswap"], profile)
+            self.assertEqual("mir", pilot_result.pilot["vecswap"], profile)
 
     def test_versioned_rules_for_arith_null_and_slice_guards(self):
         import dataclasses

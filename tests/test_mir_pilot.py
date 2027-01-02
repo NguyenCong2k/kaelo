@@ -252,6 +252,31 @@ class MirPilot(unittest.TestCase):
         self.assertEqual(["caller", "helper"], built)
         self.assertTrue({"caller", "helper"} <= session._verified)
 
+    def test_lowering_session_resolves_closure_callees_deferred(self):
+        from mir.lower import LoweringSession
+        source = "\n".join([
+            "fn sorter(v: [int]) -> int {",
+            "  var w = [2, 1]",
+            "  w.sort_by(|a, b| b.cmp(a))",
+            "  w[0] + v[0]",
+            "}",
+            "fn caller(n: int) -> int {",
+            "  var v = [n, 1]",
+            "  v.push(0)",
+            "  sorter(v) + v.len as int",
+            "}",
+            "",
+        ])
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+        session.lower_unverified("sorter", dependencies=False)
+        self.assertEqual(("sorter__closure_1",), session.lowerer.dependencies["sorter"])
+        self.assertEqual(("std__order__i64",),
+                         session.lowerer.dependencies["sorter__closure_1"])
+        session.verify_pending(resolve=True)
+        self.assertTrue({"sorter", "sorter__closure_1", "std__order__i64"} <= session._verified)
+
     def test_lowering_session_contract_policy_restores_default(self):
         from mir.lower import LoweringSession
         source = "fn guarded(n: int) -> int require n > 0 ensure result > n { n + 1 }\n"
@@ -301,17 +326,17 @@ class MirPilot(unittest.TestCase):
         self.assertEqual("mir", result.pilot["plain"])
         expected = {
             "main": "entry point or synthetic function",
-            "vec_owned": "owned local _builtin (Vec[i64])",
+            "vec_owned": "mir",
             "vec_mut": "parameter v mode 'inout'",
-            "vec_push": "owned local _builtin (Vec[i64])",
-            "vec_clone": "owned local _clone (Vec[i64])",
+            "vec_push": "mir",
+            "vec_clone": "mir",
             "sorted_by": "source node ClosureExpr outside pilot",
             "closure_capture": "source node BlockExpr outside pilot",
             "parallel_sum": "parallel code outside pilot",
             "kernel": "attributes",
             "library_caller": "call to library function",
             "hoisted": "loop bounds hoist plan outside pilot",
-            "checked_cast": "owned local _builtin (Vec[i64])",
+            "checked_cast": "call to library function",
         }
         for name, reason in expected.items():
             self.assertEqual(reason, result.pilot[name], name)
@@ -336,6 +361,103 @@ class MirPilot(unittest.TestCase):
                 else:
                     self.assertEqual(101, done.returncode)
             self.assertEqual(seen[0], seen[1], arg)
+
+    def test_pilot_owned_vec_scalar_ops_match_ast(self):
+        source = """fn f(n: int) -> int {
+  var v = [n, 2]
+  v.push(3)
+  v[0] + v.len as int
+}
+fn g(n: int) -> int {
+  let v = [n, 2]
+  v[0] + v[1]
+}
+fn ops(n: int) -> int {
+  var v = [n, 2]
+  v.push(3)
+  let a = v.pop()
+  v[0] = 9
+  v.swap(0, 1)
+  let w = v.clone()
+  let b = v.swap_remove(0)
+  v.clear()
+  v.reserve(8)
+  v.truncate(1)
+  a + v.len as int + w[0] + b
+}
+fn grow(n: int) -> int {
+  var v: [int] = []
+  var i = 0
+  while i < n { v.push(i)
+    i += 1 }
+  let w = v.clone()
+  v.push(99)
+  v.len as int + w.len as int + w[0] + v[n]
+}
+fn early(n: int) -> int {
+  var v = [n, 3, 4]
+  if n > 0 { return v[1] }
+  v.push(5)
+  v[0]
+}
+fn head(v: [int]) -> int { v[0] + v.len as int }
+fn calls(n: int) -> int {
+  var v = [n, 2]
+  v.push(3)
+  head(v) + v[2]
+}
+fn main() -> int { f(5) + g(2) + ops(4) + grow(10) + early(2) + early(-1) + calls(4) }
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("f", "g", "ops", "grow", "early", "head", "calls"):
+            self.assertEqual("mir", result.pilot[name], name)
+        outcomes = []
+        for pilot in (False, True):
+            proc, exe = _build(source, f"vecops{'p' if pilot else 'a'}", pilot=pilot, debug=False)
+            self.assertEqual(0, proc.returncode, proc.stdout)
+            done = subprocess.run([str(exe)], capture_output=True, text=True)
+            outcomes.append((done.returncode, done.stdout))
+        self.assertEqual(outcomes[0], outcomes[1])
+        traps = {
+            "empty pop": ("fn f(n: int) -> int { var v = [n]\n  v.clear()\n  v.pop() }\nfn main() -> int { f(1) }\n", "pop from an empty list"),
+            "swap bounds": ("fn f(n: int) -> int { var v = [n]\n  v.swap(0, 1)\n  0 }\nfn main() -> int { f(1) }\n", "index out of bounds"),
+            "remove bounds": ("fn f(n: int) -> int { var v = [n]\n  v.swap_remove(2) }\nfn main() -> int { f(1) }\n", "index out of bounds"),
+        }
+        for label, (src, says) in traps.items():
+            seen = []
+            for pilot in (False, True):
+                proc, exe = _build(src, f"vectrap{'p' if pilot else 'a'}", pilot=pilot, debug=False)
+                self.assertEqual(0, proc.returncode, proc.stdout + label)
+                done = subprocess.run([str(exe)], capture_output=True, text=True)
+                seen.append((done.returncode, says in (done.stdout + done.stderr)))
+            self.assertEqual((101, True), seen[0], label)
+            self.assertEqual(seen[0], seen[1], label)
+
+    def test_pilot_vec_caller_may_call_fallback_callee(self):
+        source = "\n".join([
+            "fn sorter(v: [int]) -> int {",
+            "  var w = [2, 1]",
+            "  w.sort_by(|a, b| b.cmp(a))",
+            "  w[0] + v[0]",
+            "}",
+            "fn caller(n: int) -> int {",
+            "  var v = [n, 1]",
+            "  v.push(0)",
+            "  sorter(v) + v.len as int",
+            "}",
+            "fn main() -> int { caller(3) }",
+            "",
+        ])
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["caller"])
+        self.assertIn("ClosureExpr", result.pilot["sorter"])
+        outcomes = []
+        for pilot in (False, True):
+            proc, exe = _build(source, f"vecfallback{'p' if pilot else 'a'}", pilot=pilot, debug=False)
+            self.assertEqual(0, proc.returncode, proc.stdout)
+            done = subprocess.run([str(exe)], capture_output=True, text=True)
+            outcomes.append((done.returncode, done.stdout))
+        self.assertEqual(outcomes[0], outcomes[1])
 
     def test_pilot_contracts_require_ensure_old_match_ast(self):
         source = "\n".join([

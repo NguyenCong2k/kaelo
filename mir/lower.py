@@ -2249,7 +2249,10 @@ class _Builder:
                 return self._lower_method_builtin(e, typ, bi)
             if kind in BUILTIN_KINDS:
                 extra = ({"site": e.node_id}
-                         if kind in ("slice_fill", "slice_swap", "slice_copy_from_slice", "slice_view")
+                         if kind in ("slice_fill", "slice_swap", "slice_copy_from_slice", "slice_view",
+                                     "vec_push", "vec_pop", "vec_clear", "vec_reserve",
+                                     "vec_capacity", "vec_truncate", "vec_swap",
+                                     "vec_swap_remove", "vec_clone")
                          else None)
                 return self._emit_generic_builtin(kind, e.obj, e.args, typ, bi=bi,
                                                   has_receiver=True, meta_extra=extra)
@@ -2530,7 +2533,9 @@ class _Builder:
         if kind == "lib_copy":
             raise MirUnsupported("copy of call result", self.name, e)
         if kind in BUILTIN_KINDS:
-            return self._emit_generic_builtin(kind, None, e.args, typ, bi=bi, has_receiver=False)
+            extra = {"site": e.node_id} if kind == "vec_new" else None
+            return self._emit_generic_builtin(kind, None, e.args, typ, bi=bi, has_receiver=False,
+                                              meta_extra=extra)
         raise MirUnsupported(f"builtin {kind!r}", self.name, e)
 
     def _lower_sort_by(self, e: Call, bi) -> None:
@@ -2587,6 +2592,7 @@ class _Builder:
             else:
                 capture_args.append(lid)
         closure_name = self.owner.lower_closure(self, closure, params, ret_t, captures, boxed)
+        self.pending.add(closure_name)
         meta = self._meta_of(bi, {"closure": closure_name})
         args = [seq] + capture_args
         self._emit(Builtin(None, "lib_sort_by", tuple(args), None, True, (), meta))
