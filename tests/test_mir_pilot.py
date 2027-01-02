@@ -821,6 +821,59 @@ fn main() -> int {
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
 
+    def test_pilot_owned_struct_fields_consume_and_custom_drop_replaces(self):
+        source = '''struct Account {
+  owner: str
+  money: int = 0
+  note: str?
+  fn text() -> str { f"{self.owner}: {self.money}" }
+  mut fn add(amount: int)
+    require amount > 0
+  { self.money += amount }
+}
+struct In {
+  n: str
+  mut fn drop() { print("in", self.n) }
+}
+struct Holder {
+  s: In
+  replace: bool
+  mut fn drop() {
+    print("end", self.s.n)
+    if self.replace {
+      self = Holder { s: In { n: "second" + "_x" }, replace: false }
+    }
+  }
+}
+fn replaced() {
+  let h = Holder { s: In { n: "first" + "_y" }, replace: true }
+  print("made", h.s.n)
+}
+fn main() {
+  var a = Account { owner: "Ann" }
+  a.add(50)
+  var b = a
+  b.owner = "Ben"
+  print(a.text(), "|", b.text(), "|", a.note ?? "no note")
+  replaced()
+}
+'''
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("Account__text", "Account__add", "In__drop", "Holder__drop", "replaced"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"ownedstruct_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+            self.assertEqual(0, built[0][0])
+            self.assertIn("Ann: 50 | Ben: 50 | no note", built[0][1])
+            self.assertIn("made first_y\nend first_y\nin first_y\nend second_x\nin second_x\n", built[0][1])
+
     def test_pilot_vec_caller_may_call_fallback_callee(self):
         source = "\n".join([
             "fn sorter(v: [int]) -> int {",

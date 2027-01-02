@@ -927,6 +927,10 @@ class _Builder:
             if self.types.is_owned(root_typ):
                 if lic.owned:
                     self._emit(Drop(root))
+                elif lic.kind == "param" and lic.mutable:
+                    old = self._temp(root_typ, "_old_param", owned=True)
+                    self._emit(Move(old, root))
+                    self._emit(Drop(old))
                 value = self._as_owned_arg(value, root_typ)
                 self._transfer(root, value)
             else:

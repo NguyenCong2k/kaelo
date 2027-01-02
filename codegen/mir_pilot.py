@@ -94,6 +94,13 @@ def _vec_type_ok(typ: str | None, typed) -> bool:
     return _is_vec(typ) and _vec_elem_supported(vec_elem(typ), typed)
 
 
+def _can_clone_type(typ: str, typed) -> bool:
+    if typed is None or not is_owned_type(typ, typed.owning_structs):
+        return True
+    from sema.common import can_clone
+    return can_clone(typ, typed.structs, typed.enums)
+
+
 def _is_plain(typ: str | None) -> bool:
     """Scalar stored by value in pilot allocas (integer/bool or function pointer)."""
     return _is_scalar(typ) or is_fn_ptr_type(typ)
@@ -620,6 +627,8 @@ def _gate_builtin_index(ctx: _Gate, instr):
             return "__getitem result"
         if memory_type(elem) and p_dest_mismatch(locals_, instr.dest, elem):
             return "__getitem destination type"
+        if is_vec and not internal and not meta.get("alias") and not _can_clone_type(elem, ctx.typed):
+            return f"__getitem of non-cloneable element {elem}"
     else:
         value = locals_.get(instr.args[2])
         if value is None or value.typ != elem:
@@ -793,6 +802,8 @@ def _gate_builtin_vec(ctx: _Gate, instr):
             return "vec_resize value type"
         if owned_elem and (not v.owned or 2 not in instr.moved):
             return "vec_resize move of owned element"
+        if owned_elem and not _can_clone_type(elem, typed):
+            return "vec_resize of non-cloneable element"
     elif kind == "vec_reverse":
         if len(instr.args) != 1 or instr.result_typ is not None or instr.dest is not None:
             return "vec_reverse signature"
@@ -819,6 +830,8 @@ def _gate_builtin_vec(ctx: _Gate, instr):
                 return "vec_extend_from_slice source type"
         else:
             return "vec_extend_from_slice source type"
+        if owned_elem and not _can_clone_type(elem, typed):
+            return "vec_extend_from_slice of non-cloneable element"
     else:
         return f"builtin {kind}"
     return None
@@ -1691,6 +1704,9 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
             fptr = p.let(f"getelementptr inbounds {et}, ptr {base}, i32 0, i32 {1 + offset}", "gepe")
             p._store_at(lid, fptr, ft)
             offset += flat_slot_len(ft, em.structs, em.enums)
+        for ft, lid in zip(payload, instr.fields):
+            if em.owns(ft):
+                p._zero_local(lid, ft)
         return
     if isinstance(instr, EnumTest):
         et = em.ll_type(instr.typ)
@@ -1725,6 +1741,9 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
             for i, (ft, value) in enumerate(zip(ftypes, values)):
                 made = p.let(f"insertvalue {st} {made}, {em.ll_type(ft)} {value}, {i}", "mkst")
             p._store(instr.dest, made)
+        for ft, lid in zip(ftypes, instr.fields):
+            if em.owns(ft):
+                p._zero_local(lid, ft)
         return
     if isinstance(instr, GetField):
         obj_typ = p.locals[instr.obj].typ
@@ -1761,6 +1780,9 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
             for i, (pt, value) in enumerate(zip(parts, values)):
                 made = p.let(f"insertvalue {tt} {made}, {em.ll_type(pt)} {value}, {i}", "mktp")
             p._store(instr.dest, made)
+        for pt, lid in zip(parts, instr.items):
+            if em.owns(pt):
+                p._zero_local(lid, pt)
         return
     if isinstance(instr, GetTuple):
         obj_typ = p.locals[instr.obj].typ
