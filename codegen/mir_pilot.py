@@ -1195,7 +1195,7 @@ def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]
         session.discard_pending()
         return None, reason
     try:
-        session.verify_pending(resolve=True)
+        session.verify_pending(resolve=True, skip_unsupported=True)
     except MirUnsupported as wrong:
         session.discard_pending()
         return None, f"mir unsupported: {wrong.reason}"

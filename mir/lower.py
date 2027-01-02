@@ -3155,14 +3155,14 @@ class LoweringSession:
                 self.lowerer.result.pop(n, None)
         self._pending.clear()
 
-    def verify_pending(self, *, resolve: bool = False) -> None:
+    def verify_pending(self, *, resolve: bool = False, skip_unsupported: bool = False) -> None:
         if resolve and self._pending:
             marker = len(self.lowerer.added_log)
             previous_eager = self.lowerer.eager
             self.lowerer.eager = False
             try:
                 for root in sorted(self._pending):
-                    self.lowerer.resolve_dependencies(root, skip_unsupported=True)
+                    self.lowerer.resolve_dependencies(root, skip_unsupported=skip_unsupported)
             except Exception:
                 self._rollback_added(marker)
                 self.lowerer.in_progress.clear()
