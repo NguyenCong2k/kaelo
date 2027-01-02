@@ -395,11 +395,11 @@ class ExpressionsMixin:
             if ai["wildcard"] is False:
                 _, payload = self.enum_variant(enum_name, ai["variant"])
                 if not borrow and any(self.owns(b[2]) for b in ai["bindings"]):
-                    offset = 0
-                    for pt in payload:
+                    offset = sum(_layout_flat_len(pt, self.structs, self.enums) for pt in payload)
+                    for pt in reversed(payload):  # the last part ends first, as in the glue of the whole value
+                        offset -= _layout_flat_len(pt, self.structs, self.enums)
                         if self.owns(pt) and not any(b[3] == offset for b in ai["bindings"]):
                             drop(self, pt, self.unpack(enum_name, scrut, pt, offset))
-                        offset += _layout_flat_len(pt, self.structs, self.enums)
                 for (bind_id, bname, btype, slot_start) in ai["bindings"]:
                     if bname == "_":
                         continue

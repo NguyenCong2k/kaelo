@@ -1761,12 +1761,12 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
         et = em.ll_type(instr.typ)
         base = p.addr(instr.local)
         payload = em.enums[instr.typ][instr.variant][1]
-        offset = 0
-        for index, ft in enumerate(payload):
+        offset = sum(flat_slot_len(ft, em.structs, em.enums) for ft in payload)
+        for index, ft in reversed(list(enumerate(payload))):  # the last part ends first, as in the glue of the whole value
+            offset -= flat_slot_len(ft, em.structs, em.enums)
             if index not in instr.keep and em.owns(ft):
                 fptr = p.let(f"getelementptr inbounds {et}, ptr {base}, i32 0, i32 {1 + offset}", "grvf")
                 _elem_drop_at(p, fptr, ft)
-            offset += flat_slot_len(ft, em.structs, em.enums)
         p._zero_local(instr.local, instr.typ)
         return
     if isinstance(instr, MakeEnum):

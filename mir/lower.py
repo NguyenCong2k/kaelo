@@ -1500,9 +1500,7 @@ class _Builder:
                             owned_bindings.append(bl)
                         self.decl_local[bind.node_id] = bl
                         self._emit(GetVariantField(bl, scrutinee, scr_t, variant_idx, bidx))
-                    # The AST destroys match bindings in pattern order; scope cleanup is reversed.
-                    for bl in reversed(owned_bindings):
-                        self.scopes[-1].owned.append(bl)
+                    self.scopes[-1].owned += owned_bindings  # the end of the scope takes the last one first
                     if not borrow and self._is_owned(scrutinee):
                         self._emit(ReleaseVariant(scrutinee, scr_t, variant_idx, tuple(named)))
                 if arm.body_kind == "expr":
