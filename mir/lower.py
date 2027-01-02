@@ -2956,6 +2956,7 @@ class _Lowerer:
         self.eager = True
         self.dependencies: dict[str, tuple[str, ...]] = {}
         self.added_log: list[str] = []
+        self._added_pos: dict[str, int] = {}
         self.unlowerable: set[str] = set()
 
     def signature(self, name: str, tf) -> MirSignature:
@@ -2970,10 +2971,45 @@ class _Lowerer:
             modes.append(mode)
         return MirSignature(name, tuple(params), _return_type(tf), tuple(locals_), tuple(modes))
 
+    def _record_added(self, name: str) -> None:
+        if name in self._added_pos:
+            self._forget_added(name)
+        self._added_pos[name] = len(self.added_log)
+        self.added_log.append(name)
+
+    def _forget_added(self, name: str) -> None:
+        pos = self._added_pos.pop(name, None)
+        if pos is None:
+            return
+        log = self.added_log
+        del log[pos]
+        for index in range(pos, len(log)):
+            self._added_pos[log[index]] = index
+
+    def _trim_added(self, marker: int) -> tuple[str, ...]:
+        log = self.added_log
+        removed = tuple(log[marker:])
+        del log[marker:]
+        for name in removed:
+            self._added_pos.pop(name, None)
+        return removed
+
+    def _forget_added_many(self, names) -> None:
+        wanted = set(names)
+        if not wanted:
+            return
+        log = self.added_log
+        if len(wanted) <= len(log) and set(log[len(log) - len(wanted):]) == wanted:
+            self._trim_added(len(log) - len(wanted))
+            return
+        for name in wanted:
+            self._forget_added(name)
+
     def _register_lowered(self, name: str, builder, fn) -> None:
         if name not in self.result:
-            self.added_log.append(name)
+            self._record_added(name)
         self.result[name] = fn
+        self.unlowerable.discard(name)
         pending = set(builder.pending)
         drops: set[str] = set()
         local_types = builder.locals_by_id
@@ -3001,19 +3037,22 @@ class _Lowerer:
                 continue
             seen.add(current)
             for callee in self.dependencies.get(current, ()):
-                if callee not in self.result and callee not in self.unlowerable:
-                    marker = len(self.added_log)
-                    try:
-                        self.ensure(callee)
-                    except MirUnsupported:
-                        if not skip_unsupported:
-                            raise
-                        for added in reversed(self.added_log[marker:]):
-                            self.result.pop(added, None)
-                        del self.added_log[marker:]
-                        self.in_progress.clear()
-                        self.unlowerable.add(callee)
-                        continue
+                if callee in self.result:
+                    todo.append(callee)
+                    continue
+                if skip_unsupported and callee in self.unlowerable:
+                    continue
+                marker = len(self.added_log)
+                try:
+                    self.ensure(callee)
+                except MirUnsupported:
+                    if not skip_unsupported:
+                        raise
+                    for added in self._trim_added(marker):
+                        self.result.pop(added, None)
+                    self.in_progress.clear()
+                    self.unlowerable.add(callee)
+                    continue
                 if callee in self.result:
                     todo.append(callee)
 
@@ -3106,11 +3145,9 @@ class LoweringSession:
                 selected(tf.ast.ensures, entry.get("ensures")))
 
     def _rollback_added(self, marker: int) -> None:
-        log = self.lowerer.added_log
-        for added in reversed(log[marker:]):
+        for added in self.lowerer._trim_added(marker):
             self.lowerer.result.pop(added, None)
             self._verified.discard(added)
-        del log[marker:]
 
     def lower_unverified(self, name: str, contract_policy=None, *, dependencies: bool = True):
         """Lower `name` and its callees without verifying yet; call `verify_pending` or `discard_pending`.
@@ -3121,11 +3158,12 @@ class LoweringSession:
         entry = contract_policy.get(name) if contract_policy else None
         new_eff = self._effective(name, entry)
         prev_eff = self._effective(name, self.lowerer.contract_policy.get(name))
-        marker = len(self.lowerer.added_log)
         if prev_eff != new_eff:
             self.lowerer.result.pop(name, None)
+            self.lowerer._forget_added(name)
             self._verified.discard(name)
             self._pending.pop(name, None)
+        marker = len(self.lowerer.added_log)
         if entry is None:
             self.lowerer.contract_policy.pop(name, None)
         else:
@@ -3150,9 +3188,10 @@ class LoweringSession:
 
     def discard_pending(self) -> None:
         """Roll back functions lowered but not verified yet (e.g. the pilot gate rejected the caller)."""
-        for n in self._pending:
-            if n not in self._verified:
-                self.lowerer.result.pop(n, None)
+        remove = [n for n in self._pending if n not in self._verified]
+        for n in remove:
+            self.lowerer.result.pop(n, None)
+        self.lowerer._forget_added_many(remove)
         self._pending.clear()
 
     def verify_pending(self, *, resolve: bool = False, skip_unsupported: bool = False) -> None:
@@ -3184,6 +3223,7 @@ class LoweringSession:
             for n in added:
                 self.lowerer.result.pop(n, None)
                 self._verified.discard(n)
+            self.lowerer._forget_added_many(added)
             self._pending.clear()
             raise
         self._verified.update(added)

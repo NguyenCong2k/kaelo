@@ -337,6 +337,119 @@ class MirPilot(unittest.TestCase):
         self.assertEqual(full.blocks, back.blocks)
         self.assertIn("guarded", session._verified)
 
+    def test_lowering_session_strict_resolution_does_not_reuse_skip_cache(self):
+        from mir.ir import MirUnsupported
+        from mir.lower import LoweringSession
+        source = "\n".join([
+            "fn helper(n: int) -> int { let c: Channel[int] = Channel.new(1)",
+            "  c.send(n)",
+            "  n }",
+            "fn caller(n: int) -> int { helper(n) + 1 }",
+            "fn caller2(n: int) -> int { helper(n) + 2 }",
+            "",
+        ])
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+        session.lower_unverified("caller", dependencies=False)
+        session.verify_pending(resolve=True, skip_unsupported=True)
+        self.assertIn("caller", session._verified)
+        self.assertNotIn("helper", session.lowerer.result)
+        self.assertEqual(["caller"], list(session.lowerer.result))
+        self.assertEqual(["caller"], session.lowerer.added_log)
+        session.lower_unverified("caller2", dependencies=False)
+        with self.assertRaises(MirUnsupported):
+            session.verify_pending(resolve=True)
+        self.assertEqual(["caller", "caller2"], list(session.lowerer.result))
+        self.assertEqual({"caller"}, session._verified)
+        session.discard_pending()
+        self.assertEqual(["caller"], list(session.lowerer.result))
+        self.assertEqual(["caller"], session.lowerer.added_log)
+        session.lower_unverified("caller2", dependencies=False)
+        session.verify_pending(resolve=True, skip_unsupported=True)
+        self.assertTrue({"caller", "caller2"} <= session._verified)
+        self.assertEqual(["caller", "caller2"], list(session.lowerer.result))
+        self.assertEqual(["caller", "caller2"], session.lowerer.added_log)
+        strict = LoweringSession(typed)
+        with self.assertRaises(MirUnsupported):
+            strict.lower("caller")
+        self.assertEqual([], list(strict.lowerer.result))
+        self.assertEqual([], strict.lowerer.added_log)
+
+    def test_lowering_session_added_log_cleanup_keeps_deferred_closure_flow(self):
+        from mir.ir import MirUnsupported
+        from mir.lower import LoweringSession
+        source = "\n".join([
+            "fn guarded(n: int) -> int require n > 0 ensure result > n { n + 1 }",
+            "fn good(x: int) -> int { x + 1 }",
+            "fn zbad(x: int) -> int { let c: Channel[int] = Channel.new(1)",
+            "  c.send(x)",
+            "  x }",
+            "fn chain(x: int) -> int { good(x) + zbad(x) }",
+            "fn sorter(v: [int]) -> int {",
+            "  var w = [2, 1]",
+            "  w.sort_by(|a, b| b.cmp(a))",
+            "  w[0] + v[0]",
+            "}",
+            "",
+        ])
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+
+        def clean():
+            log = session.lowerer.added_log
+            self.assertEqual(len(log), len(set(log)))
+            self.assertEqual(set(log), set(session.lowerer.result))
+
+        full = session.lower("guarded")
+        self.assertEqual(["guarded"], session.lowerer.added_log)
+        clean()
+        for _ in range(3):
+            off = session.lower_unverified("guarded", {"guarded": {"requires": (), "ensures": ()}})
+            self.assertNotEqual(full.blocks, off.blocks)
+            clean()
+            self.assertEqual(["guarded"], session.lowerer.added_log)
+            session.discard_pending()
+            self.assertEqual({}, session.lowerer.result)
+            self.assertEqual([], session.lowerer.added_log)
+            back = session.lower("guarded")
+            self.assertEqual(full.blocks, back.blocks)
+            self.assertEqual(["guarded"], session.lowerer.added_log)
+            clean()
+
+        session.lower_unverified("chain", dependencies=False)
+        clean()
+        self.assertEqual(["guarded", "chain"], session.lowerer.added_log)
+        session.discard_pending()
+        self.assertEqual(["guarded"], session.lowerer.added_log)
+        clean()
+        with self.assertRaises(MirUnsupported):
+            session.lower_unverified("chain")
+        clean()
+        self.assertEqual(["guarded"], session.lowerer.added_log)
+
+        session.lower_unverified("sorter", dependencies=False)
+        self.assertEqual(("sorter__closure_1",), session.lowerer.dependencies["sorter"])
+        self.assertEqual(("std__order__i64",), session.lowerer.dependencies["sorter__closure_1"])
+        session.verify_pending(resolve=True)
+        self.assertTrue({"guarded", "sorter", "sorter__closure_1", "std__order__i64"} <= session._verified)
+        self.assertEqual(["guarded", "sorter__closure_1", "sorter", "std__order__i64"],
+                         session.lowerer.added_log)
+        clean()
+
+        before = len(session.lowerer.added_log)
+        session.lower_unverified("guarded", {"guarded": {"requires": (), "ensures": ()}})
+        self.assertEqual(before, len(session.lowerer.added_log))
+        clean()
+        session.discard_pending()
+        clean()
+        self.assertNotIn("guarded", session.lowerer.result)
+        back = session.lower("guarded")
+        self.assertEqual(full.blocks, back.blocks)
+        clean()
+        self.assertIn("guarded", session.lowerer.result)
+
     def test_pilot_fallback_groups_report_explicit_reasons(self):
         source = "\n".join([
             "fn plain(a: int) -> int { a + 1 }",

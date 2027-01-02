@@ -229,6 +229,82 @@ fn par_sum_const(a: [float; 4]) -> float
         with self.assertRaises(MirVerifyError):
             verify_program(alias_bad)
 
+    def test_verifier_move_updates_discriminant_dataflow(self):
+        from mir import (Alias, Block, Branch, Const, Copy, EnumDef, EnumTest, GetVariantField, Jump, Local,
+                         MakeEnum, MirFunction, MirProgram, MirVerifyError, Move, ReleaseVariant, Return,
+                         verify_program)
+        edef = EnumDef("E", (("A", ("i64",)), ("B", ("i64",))))
+
+        def run(locals_, blocks, *, owning=frozenset(), ret="i64"):
+            program = MirProgram((MirFunction("f", (), ret, tuple(locals_), tuple(blocks), "entry"),),
+                                 enums=(edef,), owning=owning)
+            verify_program(program)
+
+        def base_locals():
+            return [Local(0, "y", "E", mutable=True), Local(1, "x", "E"),
+                    Local(2, "t", "bool"), Local(3, "o", "i64", mutable=True),
+                    Local(4, "a", "i64"), Local(5, "b", "i64")]
+
+        forged = (
+            Block("entry", (Const(4, 1, "i64"), Const(5, 2, "i64"), MakeEnum(0, "E", 0, (4,)),
+                            MakeEnum(1, "E", 1, (5,)), EnumTest(2, 0, "E", 0)), Branch(2, "yes", "no")),
+            Block("yes", (Move(0, 1), GetVariantField(3, 0, "E", 0, 0)), Return(3)),
+            Block("no", (Const(3, 0, "i64"),), Return(3)),
+        )
+        with self.assertRaises(MirVerifyError):
+            run(base_locals(), forged)
+
+        valid = (Block("entry", (Const(2, False, "bool"), Const(4, 1, "i64"), Const(5, 2, "i64"),
+                                 MakeEnum(0, "E", 0, (4,)), MakeEnum(1, "E", 1, (5,)), Move(0, 1),
+                                 GetVariantField(3, 0, "E", 1, 0)), Return(3)),)
+        run(base_locals(), valid)
+        copy_valid = (Block("entry", (Const(2, False, "bool"), Const(4, 1, "i64"), Const(5, 2, "i64"),
+                                      MakeEnum(0, "E", 0, (4,)), MakeEnum(1, "E", 1, (5,)), Copy(0, 1),
+                                      GetVariantField(3, 0, "E", 1, 0)), Return(3)),)
+        run(base_locals(), copy_valid)
+
+        merge_bad = (
+            Block("entry", (Const(4, 1, "i64"), Const(5, 2, "i64"), MakeEnum(0, "E", 0, (4,)),
+                            MakeEnum(1, "E", 1, (5,)), EnumTest(2, 1, "E", 1)), Branch(2, "yes", "no")),
+            Block("yes", (Move(0, 1),), Jump("join")),
+            Block("no", (), Jump("join")),
+            Block("join", (GetVariantField(3, 0, "E", 0, 0),), Return(3)),
+        )
+        with self.assertRaises(MirVerifyError):
+            run(base_locals(), merge_bad)
+
+        owned_locals = [Local(0, "y", "E", mutable=True, owned=True), Local(1, "x", "E", owned=True),
+                        Local(2, "a", "i64"), Local(3, "b", "i64")]
+
+        def release_case(variant):
+            return (Block("entry", (Const(2, 1, "i64"), Const(3, 2, "i64"), MakeEnum(0, "E", 0, (2,)),
+                                    MakeEnum(1, "E", 1, (3,)), Move(0, 1),
+                                    ReleaseVariant(0, "E", variant, ())), Return(None)),)
+
+        with self.assertRaises(MirVerifyError):
+            run(owned_locals, release_case(0), owning=frozenset({"E"}), ret=None)
+        run(owned_locals, release_case(1), owning=frozenset({"E"}), ret=None)
+
+        def alias_locals():
+            return [Local(0, "y", "E", mutable=True), Local(1, "x", "E"), Local(2, "al", "E"),
+                    Local(3, "o", "i64"), Local(4, "a", "i64"), Local(5, "b", "i64")]
+
+        def alias_case(variant):
+            return (Block("entry", (Const(4, 1, "i64"), Const(5, 2, "i64"), MakeEnum(0, "E", 0, (4,)),
+                                    Alias(2, 0), MakeEnum(1, "E", 1, (5,)), Move(0, 1),
+                                    GetVariantField(3, 2, "E", variant, 0)), Return(3)),)
+
+        run(alias_locals(), alias_case(1))
+        with self.assertRaises(MirVerifyError):
+            run(alias_locals(), alias_case(0))
+
+        same_locals = [Local(0, "y", "E", mutable=True), Local(1, "al", "E", mutable=True),
+                       Local(2, "o", "i64"), Local(3, "a", "i64")]
+        same_root = (Block("entry", (Const(3, 1, "i64"), MakeEnum(0, "E", 0, (3,)), Alias(1, 0),
+                                     MakeEnum(0, "E", 0, (3,)), Move(1, 0),
+                                     GetVariantField(2, 1, "E", 0, 0)), Return(2)),)
+        run(same_locals, same_root)
+
     def test_mcp_json_truncation_stays_json_and_fails(self):
         from tools.mcp import LONGEST, bounded
         payload = json.dumps({"ok": True, "text": "x" * (LONGEST + 10)})

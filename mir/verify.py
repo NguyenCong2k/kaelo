@@ -433,10 +433,11 @@ def _verify_discriminants(fn, blocks, ctx):
             source_tests = tests.get(instr.source)
             if source_tests is not None:
                 tests[instr.dest] = source_tests
-            if isinstance(instr, Copy) and root_type(instr.dest) in types.enums:
-                source_root = root_of(instr.source)
-                if source_root in possible:
-                    possible[root_of(instr.dest)] = possible[source_root]
+            dest_type = root_type(instr.dest)
+            if dest_type in types.enums:
+                source_possible = possible.get(root_of(instr.source))
+                possible[root_of(instr.dest)] = (
+                    source_possible if source_possible is not None else full[dest_type])
         elif isinstance(instr, EnumTest):
             for d in writes:
                 unknown_dest(d)
