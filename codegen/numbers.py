@@ -5,6 +5,9 @@ from sema.common import int_bits, is_unsigned
 
 INTRINSIC = {"abs": "fabs", "ln": "log"}
 BITS = {"popcnt": "ctpop", "ctz": "cttz", "clz": "ctlz"}
+FLOAT_CMP = {"==": "oeq", "!=": "une", "<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}
+INT_CMP_SIGNED = {"==": "eq", "!=": "ne", "<": "slt", "<=": "sle", ">": "sgt", ">=": "sge"}
+INT_CMP_UNSIGNED = {"==": "eq", "!=": "ne", "<": "ult", "<=": "ule", ">": "ugt", ">=": "uge"}
 
 
 def lower_number(g, name: str, typ: str, args: list[str], at) -> str:

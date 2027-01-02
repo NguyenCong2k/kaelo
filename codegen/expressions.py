@@ -18,11 +18,8 @@ from core.types import args_of, is_a, is_fn_ptr_type, is_ptr, list_elem, split_t
 from core.ops import DIV_ZERO_TEXT, INT_BITWISE_OPS, INT_OVERFLOW_OPS, INT_PLAIN_OPS, SHIFT_RANGE_TEXT
 
 from .base import EMPTY, U64_MAX, VarLoc, double_literal, float_literal
+from .numbers import FLOAT_CMP, INT_CMP_SIGNED, INT_CMP_UNSIGNED
 from codegen.builtins import CODEGEN_BUILTIN_OPS, lower_builtin, lower_slice_builtin
-
-FLOAT_CMP = {"==": "oeq", "!=": "une", "<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}
-INT_CMP_SIGNED = {"==": "eq", "!=": "ne", "<": "slt", "<=": "sle", ">": "sgt", ">=": "sge"}
-INT_CMP_UNSIGNED = {"==": "eq", "!=": "ne", "<": "ult", "<=": "ule", ">": "ugt", ">=": "uge"}
 
 class ExpressionsMixin:
     def address(self, e) -> str:

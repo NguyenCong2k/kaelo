@@ -877,8 +877,8 @@ fn main() {
     def test_pilot_vec_caller_may_call_fallback_callee(self):
         source = "\n".join([
             "fn sorter(v: [int]) -> int {",
-            "  let scale = 1.5",
-            "  v[0] + v.len as int + (if scale > 0.0 { 1 } else { 0 })",
+            "  defer { let _ = v.len }",
+            "  v[0] + v.len as int",
             "}",
             "fn caller(n: int) -> int {",
             "  var v = [n, 1]",
@@ -1862,6 +1862,98 @@ fn main() {
             self.assertTrue(all(c["mir_certificate"] == "not_applicable" for c in ast_checks), profile)
             self.assertEqual({"certified", "not_certified"},
                              {c["mir_certificate"] for c in pilot_checks}, profile)
+
+    def test_pilot_float_scalars_casts_methods_and_collections_match_ast(self):
+        source = """
+fn fsum(a: float, b: float) -> float { (a + b) * 2.5 / 3.0 - a.abs() }
+fn f32mix(x: f32) -> f32 {
+  let y = x * 1.5 - 0.25
+  if y > 0.0 { y } else { -y }
+}
+fn fcmp(a: float, b: float) -> bool { a < b or a != b and not (a == a) }
+fn fcast(x: float) -> int { x as int }
+fn fcast_i(x: int) -> float { x as float }
+fn fcast_u(x: u64) -> float { x as float }
+fn fcast_back(x: float) -> u64 { x as u64 }
+fn fminmax(a: float, b: float) -> float { a.max(b) - a.min(b) }
+fn fbits(x: i32) -> int { x.popcnt() + x.clz() + x.ctz() }
+fn fvec(v: [float]) -> float {
+  var s = 0.0
+  for x in v { s += x.abs() }
+  s
+}
+fn fopt(x: float) -> float? { if x > 1.0 { Some(x.sqrt()) } else { None } }
+fn main() {
+  print(fsum(1.5, 2.0), f32mix(2.0), fcmp(0.0 / 0.0, 1.0))
+  print(fcast(-2.9), fcast_i(-7), fcast_u(18446744073709551615 as u64), fcast_back(42.0))
+  print(fminmax(1.5, 4.0), fbits(12 as i32), fvec([1.5, -2.5, 3.0]))
+  print(fopt(9.0), fopt(0.5))
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("fsum", "f32mix", "fcmp", "fcast", "fcast_i", "fcast_u", "fcast_back",
+                     "fminmax", "fbits", "fvec", "fopt"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"float{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+            self.assertEqual(0, built[0][0])
+
+    def test_pilot_float_cast_traps_match_ast(self):
+        sources = (
+            "fn f(x: float) -> int { x as int }\nfn main() { print(f(1.0e30)) }\n",
+            "fn g(x: float) -> u64 { x as u64 }\nfn main() { print(g(0.0 / 0.0)) }\n",
+        )
+        for index, source in enumerate(sources):
+            _typed, _text, result, _report = _generate(source, pilot=True)
+            self.assertEqual("mir", result.pilot["f" if index == 0 else "g"])
+            outcomes = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"floatrap{index}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=False)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                outcomes.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertNotEqual(0, outcomes[0][0], index)
+            self.assertEqual(outcomes[0], outcomes[1], index)
+
+    def test_pilot_owned_enum_match_releases_unkept_fields(self):
+        source = """
+struct Token { n: int
+  mut fn drop() { print("drop", self.n) } }
+enum Held { One(Token), Two(Token), Empty }
+fn take(h: Held) -> int {
+  match h {
+    One(t) => t.n + 10,
+    Two(_) => 20,
+    Empty => 0
+  }
+}
+fn main() {
+  print(take(Held.One(Token { n: 1 })))
+  print(take(Held.Two(Token { n: 2 })))
+  print(take(Held.Empty))
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["take"])
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"held{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+            self.assertEqual(0, built[0][0])
+            self.assertIn("drop 2", built[0][1])
 
     def test_cli_json_reports_mir_pilot_paths_and_switch(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-pilot-json-") as tmp:

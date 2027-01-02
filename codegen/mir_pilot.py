@@ -16,7 +16,7 @@ Design constraints:
 from __future__ import annotations
 
 from core.c_abi import c_ext
-from core.layout import INT_TYPES, PRIM_SIZES, enum_slot_count, flat_slot_len, is_pointer
+from core.layout import FLOAT_TYPES, INT_TYPES, PRIM_SIZES, enum_slot_count, flat_slot_len, is_pointer
 from core.tree import (
     AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare, CompoundAssignStmt,
     ContinueStmt, EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt,
@@ -30,6 +30,7 @@ from sema.facts.natural import NUMBERS as SORT_NUMBERS
 from sema.names.prelude import of_library
 
 PILOT_INT_TYPES = frozenset(t for t in INT_TYPES if PRIM_SIZES.get(t, 16) <= 8)
+PILOT_METHOD_TYPES = frozenset(t for t in PILOT_INT_TYPES if int_bits(t) in (32, 64)) | FLOAT_TYPES
 _ALLOWED_AST = (
     Lit, Var, Binary, Unary, Cast, Compare, BoolOp, IfExpr, IfStmt, ForStmt, WhileStmt,
     LetStmt, AssignStmt, CompoundAssignStmt, ReturnStmt, BreakStmt, ContinueStmt, ExprStmt,
@@ -46,8 +47,16 @@ def _is_int(typ: str | None) -> bool:
     return typ in PILOT_INT_TYPES
 
 
+def _is_float(typ: str | None) -> bool:
+    return typ in FLOAT_TYPES
+
+
+def _is_numeric(typ: str | None) -> bool:
+    return _is_int(typ) or _is_float(typ)
+
+
 def _is_scalar(typ: str | None) -> bool:
-    return _is_int(typ) or typ == "bool"
+    return _is_numeric(typ) or typ == "bool"
 
 
 def _is_slice(typ: str | None) -> bool:
@@ -191,7 +200,7 @@ def _precheck(emitter, tf) -> str | None:
         return f"return type {tf.ast.return_type}"
     for p in tf.ast.params:
         pt = tf.param_types.get(p.node_id, p.type)
-        if pt == "bool" or _is_int(pt):
+        if _is_scalar(pt):
             if p.mode not in ("", "inout"):
                 return f"parameter mode {p.mode!r}"
         elif _is_slice(pt):
@@ -260,7 +269,7 @@ class _Gate:
 
 
 def _gate_aggregate(ctx: _Gate, instr):
-    from mir.ir import EnumTest, GetField, GetTuple, GetVariantField, MakeEnum, MakeStruct, MakeTuple
+    from mir.ir import EnumTest, GetField, GetTuple, GetVariantField, MakeEnum, MakeStruct, MakeTuple, ReleaseVariant
     typed, locals_, data_type = ctx.typed, ctx.locals, ctx.data_type
     if isinstance(instr, (MakeStruct, GetField, MakeTuple, GetTuple)):
         if typed is None:
@@ -295,7 +304,7 @@ def _gate_aggregate(ctx: _Gate, instr):
             if instr.dest in locals_ and locals_[instr.dest].typ != parts[instr.index]:
                 return "GetTuple destination type"
         return None
-    if isinstance(instr, (MakeEnum, EnumTest, GetVariantField)):
+    if isinstance(instr, (MakeEnum, EnumTest, GetVariantField, ReleaseVariant)):
         if typed is None:
             return f"{type(instr).__name__} requires a typed program"
         if instr.typ not in typed.enums or not data_type(instr.typ):
@@ -313,7 +322,7 @@ def _gate_aggregate(ctx: _Gate, instr):
                 return "EnumTest variant"
             if instr.dest not in locals_ or locals_[instr.dest].typ != "bool":
                 return "EnumTest destination type"
-        else:
+        elif isinstance(instr, GetVariantField):
             if not 0 <= instr.variant < len(variants):
                 return "GetVariantField variant"
             payload = variants[instr.variant][1]
@@ -321,6 +330,16 @@ def _gate_aggregate(ctx: _Gate, instr):
                 return "GetVariantField field"
             if instr.dest in locals_ and locals_[instr.dest].typ != payload[instr.field]:
                 return "GetVariantField destination type"
+        else:
+            loc = locals_.get(instr.local)
+            if loc is None or loc.typ != instr.typ or not loc.owned:
+                return "ReleaseVariant local type"
+            if not 0 <= instr.variant < len(variants):
+                return "ReleaseVariant variant"
+            payload = variants[instr.variant][1]
+            if (not isinstance(instr.keep, tuple) or len(set(instr.keep)) != len(instr.keep)
+                    or any(not 0 <= i < len(payload) for i in instr.keep)):
+                return "ReleaseVariant keep"
         return None
     return None
 
@@ -436,23 +455,36 @@ def _gate_text(ctx: _Gate, instr):
 
 def _gate_scalar(instr):
     from mir.ir import Binary as MBinary, Cast as MCast, Compare as MCompare, Unary as MUnary
+    from mir.scalars import FLOAT_BINARY_OPS, INT_BINARY_OPS
     if isinstance(instr, MBinary):
-        if not _is_int(instr.typ):
+        if _is_float(instr.typ):
+            if instr.op not in FLOAT_BINARY_OPS:
+                return f"float binary operator {instr.op!r}"
+        elif _is_int(instr.typ):
+            if instr.op not in INT_BINARY_OPS:
+                return f"integer binary operator {instr.op!r}"
+        else:
             return f"binary type {instr.typ}"
     elif isinstance(instr, MUnary):
         if instr.op == "not":
             if instr.typ != "bool":
                 return "not on non-bool"
-        elif not _is_int(instr.typ):
-            return f"unary type {instr.typ}"
+        elif instr.op == "~":
+            if not _is_int(instr.typ):
+                return f"unary type {instr.typ}"
+        elif instr.op == "-":
+            if not _is_numeric(instr.typ):
+                return f"unary type {instr.typ}"
     elif isinstance(instr, MCompare):
         if not _is_scalar(instr.operand_typ):
             return f"compare type {instr.operand_typ}"
         if instr.operand_typ == "bool" and instr.op not in ("==", "!="):
             return "ordered bool comparison"
     elif isinstance(instr, MCast):
-        if not (_is_int(instr.from_typ) and _is_int(instr.to_typ)):
-            return "non-integer cast"
+        if not (_is_numeric(instr.from_typ) and _is_numeric(instr.to_typ)):
+            return "non-numeric cast"
+        if instr.checked and not (_is_int(instr.from_typ) and _is_int(instr.to_typ)):
+            return "checked cast outside integers"
     return None
 
 
@@ -504,7 +536,7 @@ def _gate_builtin_slice(ctx: _Gate, instr):
         else:
             return f"{instr.kind} receiver type"
         opt = instr.result_typ
-        if _is_int(elem) and opt in typed.enums and not typed.lies_in_memory(opt):
+        if _is_numeric(elem) and opt in typed.enums and not typed.lies_in_memory(opt):
             names = {vn for vn, _p in typed.enums[opt]}
             if {"Some", "None"} <= names and instr.dest in locals_ \
                     and locals_[instr.dest].typ == opt:
@@ -539,7 +571,7 @@ def _gate_builtin_slice(ctx: _Gate, instr):
                 or array_parts(recv.typ) is None:
             return "vec_sort receiver type"
         elem, count = array_parts(recv.typ)
-        if not _is_int(elem) or count <= 0 or elem not in SORT_NUMBERS:
+        if not _is_numeric(elem) or count <= 0 or elem not in SORT_NUMBERS:
             return f"vec_sort element type {elem}"
         if dict(instr.meta).get("elem") not in (None, elem):
             return "vec_sort metadata"
@@ -553,7 +585,7 @@ def _gate_builtin_slice(ctx: _Gate, instr):
         if recv is None or not _is_slice(recv.typ):
             return f"{instr.kind} receiver type"
         elem = slice_elem(recv.typ)
-        if not _is_int(elem):
+        if not _is_numeric(elem):
             return f"{instr.kind} element type"
         if instr.kind == "slice_fill":
             val = locals_.get(instr.args[1]) if len(instr.args) == 2 else None
@@ -604,7 +636,7 @@ def _gate_builtin_index(ctx: _Gate, instr):
         if len(instr.args) != 1 or instr.result_typ != "usize":
             return "lib_len signature"
         return None
-    if _is_slice(recv.typ) and not _is_int(slice_elem(recv.typ)):
+    if _is_slice(recv.typ) and not _is_numeric(slice_elem(recv.typ)):
         return f"{instr.kind} element type {slice_elem(recv.typ)}"
     if len(instr.args) != (2 if instr.kind == "__getitem" else 3):
         return f"{instr.kind} arity"
@@ -811,7 +843,7 @@ def _gate_builtin_vec(ctx: _Gate, instr):
     elif kind == "vec_sort":
         if len(instr.args) != 1 or instr.result_typ is not None or instr.dest is not None:
             return "vec_sort signature"
-        if not (_is_int(elem) and elem in SORT_NUMBERS):
+        if not (_is_numeric(elem) and elem in SORT_NUMBERS):
             return f"vec_sort element type {elem}"
     elif kind == "vec_extend_from_slice":
         if len(instr.args) != 2 or instr.result_typ is not None or instr.dest is not None:
@@ -862,7 +894,7 @@ def _gate_builtin_sort_by(ctx: _Gate, instr):
     if not isinstance(closure, str):
         return "sort_by closure metadata"
     if meta.get("natural"):
-        if not (_is_int(elem) and elem in SORT_NUMBERS):
+        if not (_is_numeric(elem) and elem in SORT_NUMBERS):
             return f"sort_by element type {elem}"
         if len(instr.args) != 1:
             return "sort_by natural capture"
@@ -898,6 +930,25 @@ def _gate_builtin_text(ctx: _Gate, instr):
     return None
 
 
+def _gate_intrinsic(ctx: _Gate, instr):
+    from mir.scalars import method_result
+    typed, locals_ = ctx.typed, ctx.locals
+    if typed is None:
+        return "Intrinsic requires a typed program"
+    if instr.operand_typ not in PILOT_METHOD_TYPES or instr.result_typ not in PILOT_METHOD_TYPES:
+        return f"Intrinsic type {instr.operand_typ} -> {instr.result_typ}"
+    if method_result(instr.name, instr.operand_typ, len(instr.args)) != instr.result_typ:
+        return f"Intrinsic signature {instr.name}"
+    for i, aid in enumerate(instr.args):
+        loc = locals_.get(aid)
+        if loc is None or loc.typ != instr.operand_typ:
+            return f"Intrinsic arg {i} type"
+    dest = locals_.get(instr.dest)
+    if dest is None or dest.typ != instr.result_typ:
+        return "Intrinsic destination type"
+    return None
+
+
 def _gate_builtin(ctx: _Gate, instr):
     if instr.kind in TEXT_PILOT_KINDS:
         return _gate_builtin_text(ctx, instr)
@@ -928,7 +979,7 @@ _GATE_HANDLERS = {}
 
 
 def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, Return, TextConvert, TextEqual, TextLength, Trap, Unary as MUnary, Unreachable
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, ReleaseVariant, Return, TextConvert, TextEqual, TextLength, Trap, Unary as MUnary, Unreachable
     ctx = _Gate(typed, evidence)
     if fn.return_type is not None and not (ctx.data_type(fn.return_type)
                                            or _vec_type_ok(fn.return_type, typed)):
@@ -947,9 +998,9 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
         if mode == "inout" and not _is_slice(loc.typ) and not ctx.data_type(loc.typ) \
                 and not _vec_elem_supported(loc.typ, typed):
             return f"inout parameter {loc.name} type {loc.typ}"
-    allowed = (Const, Copy, Alias, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast, Builtin, MCall,
+    allowed = (Const, Copy, Alias, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast, Intrinsic, Builtin, MCall,
                FnRef, Invoke, MakeStruct, GetField, MakeTuple, GetTuple,
-               MakeEnum, EnumTest, GetVariantField,
+               MakeEnum, EnumTest, GetVariantField, ReleaseVariant,
                TextConvert, TextEqual, TextLength,
                Jump, Branch, Return, Unreachable)
     global _GATE_HANDLERS
@@ -957,9 +1008,10 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
         _GATE_HANDLERS.update({
             MakeStruct: _gate_aggregate, GetField: _gate_aggregate, MakeTuple: _gate_aggregate,
             GetTuple: _gate_aggregate, MakeEnum: _gate_aggregate, EnumTest: _gate_aggregate,
-            GetVariantField: _gate_aggregate, FnRef: _gate_callable, Invoke: _gate_callable,
+            GetVariantField: _gate_aggregate, ReleaseVariant: _gate_aggregate,
+            FnRef: _gate_callable, Invoke: _gate_callable,
             MCall: _gate_callable, MBinary: _gate_scalar, MUnary: _gate_scalar, MCompare: _gate_scalar,
-            MCast: _gate_scalar, Builtin: _gate_builtin,
+            MCast: _gate_scalar, Intrinsic: _gate_intrinsic, Builtin: _gate_builtin,
             TextConvert: _gate_text, TextEqual: _gate_text, TextLength: _gate_text,
             Move: _gate_owned, Drop: _gate_owned, Forget: _gate_owned,
         })
@@ -1335,11 +1387,20 @@ class _MirPilot:
     def _literal(self, typ: str, value) -> str:
         if typ == "bool":
             return "true" if value else "false"
+        if _is_float(typ):
+            from .base import double_literal, float_literal
+            return float_literal(float(value)) if typ == "f32" else double_literal(float(value))
         bits = int_bits(typ)
         v = int(value) % (1 << bits)
         if v >= 1 << (bits - 1):
             v -= 1 << bits
         return str(v)
+
+    def ll_type(self, typ: str) -> str:
+        return self.em.ll_type(typ)
+
+    def emit_binary(self, op: str, a: str, b: str, typ: str, node) -> str:
+        return _emit_binary_value(self, op, a, b, typ, node)
 
     def _to_i64(self, value: str, typ: str) -> str:
         if typ == "i64" or typ == "usize" or typ == "u64":
@@ -1592,6 +1653,8 @@ def _debug_type(p: _MirPilot, typ: str, seen: tuple[str, ...] = ()) -> int:
         return p._dbg_type_cache[typ]
     if _is_int(typ):
         tid = dbg.add_basic_type(typ, int_bits(typ), 7 if is_unsigned(typ) else 5)
+    elif _is_float(typ):
+        tid = dbg.add_basic_type(typ, 32 if typ == "f32" else 64, 4)
     elif typ == "bool":
         tid = dbg.add_basic_type("bool", 8, 2)
     elif is_fn_ptr_type(typ) or is_ptr(typ):
@@ -1691,9 +1754,21 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
 
 
 def _emit_aggregates(p: _MirPilot, instr) -> None:
-    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Unary as MUnary
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, EnumTest, FnRef, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, ReleaseVariant, Unary as MUnary
 
     em = p.em
+    if isinstance(instr, ReleaseVariant):
+        et = em.ll_type(instr.typ)
+        base = p.addr(instr.local)
+        payload = em.enums[instr.typ][instr.variant][1]
+        offset = 0
+        for index, ft in enumerate(payload):
+            if index not in instr.keep and em.owns(ft):
+                fptr = p.let(f"getelementptr inbounds {et}, ptr {base}, i32 0, i32 {1 + offset}", "grvf")
+                _elem_drop_at(p, fptr, ft)
+            offset += flat_slot_len(ft, em.structs, em.enums)
+        p._zero_local(instr.local, instr.typ)
+        return
     if isinstance(instr, MakeEnum):
         et = em.ll_type(instr.typ)
         base = p.addr(instr.dest)
@@ -1902,8 +1977,57 @@ def _emit_text(p: _MirPilot, instr) -> None:
         p._store(instr.dest, h)
 
 
+def _emit_binary_value(p: _MirPilot, op: str, a: str, b: str, typ: str, node) -> str:
+    em = p.em
+    if _is_float(typ):
+        fty = em.ll_type(typ)
+        if op == "/":
+            return p.let(f"fdiv {fty} {a}, {b}")
+        mnemonic = {"+": "fadd", "-": "fsub", "*": "fmul"}.get(op)
+        if mnemonic is None:
+            raise _PilotUnsupported(f"float operator {op!r}")
+        return p.let(f"{mnemonic} {fty} {a}, {b}")
+    ity, width = em.int_ll(typ), int_bits(typ)
+    signed = not is_unsigned(typ)
+    if op in ("+", "-", "*") and em.checked:
+        ov = ("s" if signed else "u") + INT_OVERFLOW_OPS[op]
+        pair = p.let(f"call {{ {ity}, i1 }} @llvm.{ov}.with.overflow.{ity}({ity} {a}, {ity} {b})", "ovp")
+        res = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 0", "ovr")
+        flag = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 1", "ovf")
+        p.guard(flag, em.too_large(op, typ, node), node)
+        return res
+    if op in ("+", "-", "*", "+%", "-%", "*%"):
+        return p.let(f"{INT_PLAIN_OPS[op]} {ity} {a}, {b}")
+    if op in ("&", "|", "^"):
+        return p.let(f"{INT_BITWISE_OPS[op]} {ity} {a}, {b}")
+    if op in ("/", "%"):
+        bad = p.let(f"icmp eq {ity} {b}, 0", "divz")
+        if signed:
+            least = p.let(f"icmp eq {ity} {a}, {-(1 << (width - 1))}", "divmin")
+            negone = p.let(f"icmp eq {ity} {b}, -1", "divneg")
+            both = p.let(f"and i1 {least}, {negone}", "divov")
+            bad = p.let(f"or i1 {bad}, {both}", "divbad")
+        p.guard(bad, DIV_ZERO_TEXT, node)
+        mnem = ("s" if signed else "u") + ("div" if op == "/" else "rem")
+        return p.let(f"{mnem} {ity} {a}, {b}")
+    if op in ("<<", ">>"):
+        if signed:
+            neg = p.let(f"icmp slt {ity} {b}, 0", "shneg")
+            big = p.let(f"icmp sge {ity} {b}, {width}", "shbig")
+            bad = p.let(f"or i1 {neg}, {big}", "shbad")
+        else:
+            bad = p.let(f"icmp uge {ity} {b}, {width}", "shbad")
+        p.guard(bad, SHIFT_RANGE_TEXT, node)
+        if op == "<<":
+            return p.let(f"shl {ity} {a}, {b}")
+        if signed:
+            return p.let(f"ashr {ity} {a}, {b}")
+        return p.let(f"lshr {ity} {a}, {b}")
+    raise _PilotUnsupported(f"integer operator {op!r}")
+
+
 def _emit_values(p: _MirPilot, instr) -> None:
-    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Move, Unary as MUnary
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, MakeEnum, MakeStruct, MakeTuple, Move, Unary as MUnary
 
     em = p.em
     if isinstance(instr, Const):
@@ -1922,49 +2046,15 @@ def _emit_values(p: _MirPilot, instr) -> None:
     if isinstance(instr, Copy):
         p._copy(instr.dest, instr.source)
         return
+    if isinstance(instr, Intrinsic):
+        from codegen.numbers import lower_number
+        vals = [p._load(a) for a in instr.args]
+        res = lower_number(p, instr.name, instr.operand_typ, vals, p.node_for(None))
+        p._store(instr.dest, res)
+        return
     if isinstance(instr, MBinary):
-        typ = instr.typ
-        ity, width = em.int_ll(typ), int_bits(typ)
-        signed = not is_unsigned(typ)
         a, b = p._load(instr.left), p._load(instr.right)
-        op = instr.op
-        node = p.node_for(instr.site)
-        if op in ("+", "-", "*") and em.checked:
-            ov = ("s" if signed else "u") + INT_OVERFLOW_OPS[op]
-            pair = p.let(f"call {{ {ity}, i1 }} @llvm.{ov}.with.overflow.{ity}({ity} {a}, {ity} {b})", "ovp")
-            res = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 0", "ovr")
-            flag = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 1", "ovf")
-            p.guard(flag, em.too_large(op, typ, node), node)
-        elif op in ("+", "-", "*", "+%", "-%", "*%"):
-            res = p.let(f"{INT_PLAIN_OPS[op]} {ity} {a}, {b}")
-        elif op in ("&", "|", "^"):
-            res = p.let(f"{INT_BITWISE_OPS[op]} {ity} {a}, {b}")
-        elif op in ("/", "%"):
-            bad = p.let(f"icmp eq {ity} {b}, 0", "divz")
-            if signed:
-                least = p.let(f"icmp eq {ity} {a}, {-(1 << (width - 1))}", "divmin")
-                negone = p.let(f"icmp eq {ity} {b}, -1", "divneg")
-                both = p.let(f"and i1 {least}, {negone}", "divov")
-                bad = p.let(f"or i1 {bad}, {both}", "divbad")
-            p.guard(bad, DIV_ZERO_TEXT, node)
-            mnem = ("s" if signed else "u") + ("div" if op == "/" else "rem")
-            res = p.let(f"{mnem} {ity} {a}, {b}")
-        elif op in ("<<", ">>"):
-            if signed:
-                neg = p.let(f"icmp slt {ity} {b}, 0", "shneg")
-                big = p.let(f"icmp sge {ity} {b}, {width}", "shbig")
-                bad = p.let(f"or i1 {neg}, {big}", "shbad")
-            else:
-                bad = p.let(f"icmp uge {ity} {b}, {width}", "shbad")
-            p.guard(bad, SHIFT_RANGE_TEXT, node)
-            if op == "<<":
-                res = p.let(f"shl {ity} {a}, {b}")
-            elif signed:
-                res = p.let(f"ashr {ity} {a}, {b}")
-            else:
-                res = p.let(f"lshr {ity} {a}, {b}")
-        else:
-            raise _PilotUnsupported(f"integer operator {op!r}")
+        res = _emit_binary_value(p, instr.op, a, b, instr.typ, p.node_for(instr.site))
         p._store(instr.dest, res)
         return
     if isinstance(instr, MUnary):
@@ -1976,34 +2066,35 @@ def _emit_values(p: _MirPilot, instr) -> None:
         elif instr.op == "~":
             res = p.let(f"xor {em.int_ll(typ)} {v}, -1")
         elif instr.op == "-":
-            ity, width = em.int_ll(typ), int_bits(typ)
-            signed = not is_unsigned(typ)
-            if em.checked:
-                ov = "s" if signed else "u"
-                zero = "0"
-                pair = p.let(f"call {{ {ity}, i1 }} @llvm.{ov}sub.with.overflow.{ity}({ity} {zero}, {ity} {v})", "ovp")
-                res = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 0", "ovr")
-                flag = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 1", "ovf")
-                p.guard(flag, em.too_large("-", typ, node), node)
+            if _is_float(typ):
+                res = p.let(f"fneg {em.ll_type(typ)} {v}")
             else:
-                res = p.let(f"sub {ity} 0, {v}")
+                ity, width = em.int_ll(typ), int_bits(typ)
+                signed = not is_unsigned(typ)
+                if em.checked:
+                    ov = "s" if signed else "u"
+                    zero = "0"
+                    pair = p.let(f"call {{ {ity}, i1 }} @llvm.{ov}sub.with.overflow.{ity}({ity} {zero}, {ity} {v})", "ovp")
+                    res = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 0", "ovr")
+                    flag = p.let(f"extractvalue {{ {ity}, i1 }} {pair}, 1", "ovf")
+                    p.guard(flag, em.too_large("-", typ, node), node)
+                else:
+                    res = p.let(f"sub {ity} 0, {v}")
         else:
             raise _PilotUnsupported(f"unary operator {instr.op!r}")
         p._store(instr.dest, res)
         return
     if isinstance(instr, MCompare):
+        from codegen.numbers import FLOAT_CMP, INT_CMP_SIGNED, INT_CMP_UNSIGNED
         typ = instr.operand_typ
         a, b = p._load(instr.left), p._load(instr.right)
         if typ == "bool":
             pred = {"==": "eq", "!=": "ne"}[instr.op]
             res = p.let(f"icmp {pred} i1 {a}, {b}")
+        elif _is_float(typ):
+            res = p.let(f"fcmp {FLOAT_CMP[instr.op]} {em.ll_type(typ)} {a}, {b}")
         else:
-            signed = not is_unsigned(typ)
-            table = {
-                "==": "eq", "!=": "ne",
-                "<": "slt" if signed else "ult", "<=": "sle" if signed else "ule",
-                ">": "sgt" if signed else "ugt", ">=": "sge" if signed else "uge",
-            }
+            table = INT_CMP_UNSIGNED if is_unsigned(typ) else INT_CMP_SIGNED
             res = p.let(f"icmp {table[instr.op]} {em.int_ll(typ)} {a}, {b}")
         p._store(instr.dest, res)
         return
@@ -2026,23 +2117,53 @@ def _emit_values(p: _MirPilot, instr) -> None:
         p._zero_local(instr.local, loc.typ)
         return
     if isinstance(instr, MCast):
+        from .base import double_literal, float_literal
+        from syntax.display import readable
         v = p._load(instr.source)
-        sw, dw = int_bits(instr.from_typ), int_bits(instr.to_typ)
-        src_signed, dst_signed = not is_unsigned(instr.from_typ), not is_unsigned(instr.to_typ)
+        src, dst = instr.from_typ, instr.to_typ
         node = p.node_for(instr.site)
-        if instr.checked and src_signed != dst_signed:
-            bad = p.let(f"icmp slt i{sw} {v}, 0")
-            p.guard(bad, em.too_large("cast", instr.to_typ, node), node)
-        if sw == dw:
+        if src == dst:
             res = v
-        elif dw < sw:
-            res = p.let(f"trunc i{sw} {v} to i{dw}")
+        elif _is_float(src) and _is_float(dst):
+            res = (p.let(f"fpext float {v} to double") if src == "f32"
+                   else p.let(f"fptrunc double {v} to float"))
+        elif _is_float(src):
+            sty, dty, dw = em.ll_type(src), em.ll_type(dst), int_bits(dst)
+            flit = float_literal if src == "f32" else double_literal
+            if is_unsigned(dst):
+                lo = p.let(f"fcmp oge {sty} {v}, 0x0000000000000000")
+                hi = p.let(f"fcmp olt {sty} {v}, {flit(float(1 << dw))}")
+                ok = p.let(f"and i1 {lo}, {hi}")
+                bad = p.let(f"xor i1 {ok}, true")
+                p.guard(bad, f"this number does not fit in {readable(dst)}", node)
+                res = p.let(f"fptoui {sty} {v} to {dty}")
+            else:
+                lo = p.let(f"fcmp oge {sty} {v}, {flit(float(-(1 << (dw - 1))))}")
+                hi = p.let(f"fcmp olt {sty} {v}, {flit(float(1 << (dw - 1)))}")
+                ok = p.let(f"and i1 {lo}, {hi}")
+                bad = p.let(f"xor i1 {ok}, true")
+                p.guard(bad, f"this number does not fit in {readable(dst)}", node)
+                res = p.let(f"fptosi {sty} {v} to {dty}")
+        elif _is_float(dst):
+            ity, dty = em.ll_type(src), em.ll_type(dst)
+            conv = "uitofp" if is_unsigned(src) else "sitofp"
+            res = p.let(f"{conv} {ity} {v} to {dty}")
         else:
-            res = p.let(f"{'sext' if src_signed else 'zext'} i{sw} {v} to i{dw}")
-        if instr.checked and dw < sw:
-            back = p.let(f"{'sext' if dst_signed else 'zext'} i{dw} {res} to i{sw}")
-            bad = p.let(f"icmp ne i{sw} {back}, {v}")
-            p.guard(bad, em.too_large("cast", instr.to_typ, node), node)
+            sw, dw = int_bits(src), int_bits(dst)
+            src_signed, dst_signed = not is_unsigned(src), not is_unsigned(dst)
+            if instr.checked and src_signed != dst_signed:
+                bad = p.let(f"icmp slt i{sw} {v}, 0")
+                p.guard(bad, em.too_large("cast", dst, node), node)
+            if sw == dw:
+                res = v
+            elif dw < sw:
+                res = p.let(f"trunc i{sw} {v} to i{dw}")
+            else:
+                res = p.let(f"{'sext' if src_signed else 'zext'} i{sw} {v} to i{dw}")
+            if instr.checked and dw < sw:
+                back = p.let(f"{'sext' if dst_signed else 'zext'} i{dw} {res} to i{sw}")
+                bad = p.let(f"icmp ne i{sw} {back}, {v}")
+                p.guard(bad, em.too_large("cast", dst, node), node)
         p._store(instr.dest, res)
         return
 
@@ -3040,15 +3161,15 @@ def _emit_builtin(p: _MirPilot, instr) -> None:
 
 
 def _emit_instr(p: _MirPilot, instr) -> None:
-    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Move, TextConvert, TextEqual, TextLength, Unary as MUnary
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, MakeEnum, MakeStruct, MakeTuple, Move, ReleaseVariant, TextConvert, TextEqual, TextLength, Unary as MUnary
 
-    if isinstance(instr, (MakeEnum, EnumTest, GetVariantField, MakeStruct, GetField, MakeTuple, GetTuple)):
+    if isinstance(instr, (MakeEnum, EnumTest, GetVariantField, ReleaseVariant, MakeStruct, GetField, MakeTuple, GetTuple)):
         _emit_aggregates(p, instr)
     elif isinstance(instr, (FnRef, Invoke, MCall)):
         _emit_calls(p, instr)
     elif isinstance(instr, (TextConvert, TextEqual, TextLength)):
         _emit_text(p, instr)
-    elif isinstance(instr, (Const, Alias, Copy, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast)):
+    elif isinstance(instr, (Const, Alias, Copy, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast, Intrinsic)):
         _emit_values(p, instr)
     elif isinstance(instr, Builtin):
         _emit_builtin(p, instr)
