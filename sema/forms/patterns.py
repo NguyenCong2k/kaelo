@@ -19,6 +19,11 @@ from sema.forms.rewrite import TEXT
 HOLDERS = ("Some", "Ok", "Err")
 
 
+def _duplicate_part(checker, pattern, name):
+    checker.error(ErrorCode.E217_DUPLICATE_DEFINITION, f"'{name}' stands twice in this pattern", pattern,
+                  suggested_fix="write each part once")
+
+
 def _always(p) -> bool:
     return isinstance(p, PatternBind) or p.kind in ("wildcard", "bind")
 
@@ -141,6 +146,9 @@ class _PatternMixin:
             if wrong:
                 self.error(ErrorCode.E205_UNDEFINED_NAME, f"'{p.variant}' has no part '{wrong}'", p,
                            suggested_fix=f"its parts are {', '.join(decl.names)}" if decl.names else f"write '{p.variant}(...)'")
+            dup = next((n for n in p.names if p.names.count(n) > 1), None)
+            if dup is not None:
+                _duplicate_part(self, p, dup)
             given = dict(zip(p.names, binds))
             binds = tuple(given.get(n) or self._new(p, PatternBind, name="_") for n in decl.names)
         if len(binds) == len(payload):

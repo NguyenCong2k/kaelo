@@ -23,6 +23,7 @@ from sema.forms.rewrite import has_call, is_place
 from sema.names.library import is_map
 from sema.forms.methods import kind_of
 from sema.names.namespace import ResolutionError
+from sema.names.constants import default_helper_name
 from core.templates import KNOWN, known
 from core.types import (
     LIVE, args_of, is_a, is_fn_ptr_type, is_ptr, list_elem, made, own_elem, parse_fn_ptr_type, slice_elem, split_tuple_types, type_node, vec_elem,
@@ -34,6 +35,12 @@ from syntax.patterns import PRESENT
 WRAPPING = ("+%", "-%", "*%", "<<")
 OPERATORS = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem"}  # methods that a struct may have
 EMPTY = {f"{type_node(typ).head}::{op}": typ for typ in UNKNOWN for op in ("new", "with_capacity")}
+
+
+def _reject_mut_function_pointer(checker, node, name):
+    checker.error(ErrorCode.E204_TYPE_MISMATCH,
+                  f"'{name}' changes a parameter with 'mut' and cannot be a function pointer",
+                  node, suggested_fix="pass it directly instead")
 
 
 def _only_written(e) -> bool:
@@ -612,6 +619,8 @@ class ExpressionsMixin:
                         exp_params, exp_ret = parsed
                         got_ret = entry["return_type"] if entry["return_type"] is not None else "void"
                         if tuple(entry["param_types"]) == exp_params and got_ret == exp_ret:
+                            if any(p.mode == "inout" for p in entry["ast"].params):
+                                _reject_mut_function_pointer(self, e, e.name)
                             if any(map(self.owns, exp_params)) and e.name not in self._lifts.values():  # a call through a pointer gives every argument away
                                 return self._pointer_to(e, expected, scopes)
                             self.tf.fn_ptr_calls[e.node_id] = {
@@ -807,7 +816,8 @@ class ExpressionsMixin:
         else:
             types = {} if generic else dict(self.structs.get(symbol.canonical, ()))
             fields += [self._new(e, FieldInit, name=f.name, value=self._again(f.default) if generic else self._default(
-                f.default, types.get(f.name), symbol.module_id, f"{symbol.raw}__{f.name}", e))
+                f.default, types.get(f.name), symbol.module_id,
+                default_helper_name(f"{symbol.module_id}:{symbol.canonical}", f"{symbol.raw}__{f.name}"), e))
                        for f in decl if f.name not in given and f.default is not None]
         if len(fields) == len(e.fields) and base is None:
             return None

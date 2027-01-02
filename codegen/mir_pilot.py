@@ -1010,7 +1010,7 @@ def _gate_intrinsic(ctx: _Gate, instr):
     typed, locals_ = ctx.typed, ctx.locals
     if typed is None:
         return "Intrinsic requires a typed program"
-    if instr.operand_typ not in PILOT_METHOD_TYPES or instr.result_typ not in PILOT_METHOD_TYPES:
+    if instr.operand_typ not in PILOT_METHOD_TYPES or instr.result_typ not in PILOT_METHOD_TYPES | {"bool"}:
         return f"Intrinsic type {instr.operand_typ} -> {instr.result_typ}"
     if method_result(instr.name, instr.operand_typ, len(instr.args)) != instr.result_typ:
         return f"Intrinsic signature {instr.name}"
@@ -1054,7 +1054,7 @@ _GATE_HANDLERS = {}
 
 
 def _mir_gate(fn, evidence: dict[int, dict], typed=None, memo: dict | None = None) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, ReleaseVariant, Return, TextConvert, TextEqual, TextLength, Trap, Unary as MUnary, Unreachable
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, ReleaseVariant, Return, TextConvert, TextEqual, TextLength, Trap, TrapText, Unary as MUnary, Unreachable
     ctx = _Gate(typed, evidence, memo)
     if fn.return_type is not None and not (ctx.data_type(fn.return_type)
                                            or ctx.vec_type_ok(fn.return_type)):
@@ -1100,7 +1100,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None, memo: dict | None = Non
                 if reason is not None:
                     return reason
         term = block.terminator
-        if not isinstance(term, (Jump, Branch, Return, Unreachable, Trap)):
+        if not isinstance(term, (Jump, Branch, Return, Unreachable, Trap, TrapText)):
             return f"terminator {type(term).__name__} outside pilot"
     return None
 
@@ -1844,12 +1844,12 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
         et = em.ll_type(instr.typ)
         base = p.addr(instr.local)
         payload = em.enums[instr.typ][instr.variant][1]
-        offset = 0
-        for index, ft in enumerate(payload):
+        offset = sum(flat_slot_len(ft, em.structs, em.enums) for ft in payload)
+        for index, ft in reversed(list(enumerate(payload))):  # the last part ends first, as in the glue of the whole value
+            offset -= flat_slot_len(ft, em.structs, em.enums)
             if index not in instr.keep and em.owns(ft):
                 fptr = p.let(f"getelementptr inbounds {et}, ptr {base}, i32 0, i32 {1 + offset}", "grvf")
                 _elem_drop_at(p, fptr, ft)
-            offset += flat_slot_len(ft, em.structs, em.enums)
         p._zero_local(instr.local, instr.typ)
         return
     if isinstance(instr, MakeEnum):
@@ -2132,7 +2132,7 @@ def _emit_values(p: _MirPilot, instr) -> None:
     if isinstance(instr, Intrinsic):
         from codegen.numbers import lower_number
         vals = [p._load(a) for a in instr.args]
-        res = lower_number(p, instr.name, instr.operand_typ, vals, p.node_for(None))
+        res = lower_number(p, instr.name, instr.operand_typ, vals, p.node_for(instr.site))
         p._store(instr.dest, res)
         return
     if isinstance(instr, MBinary):
@@ -2737,21 +2737,38 @@ def _ensure_sort_helpers(p: _MirPilot, closure_name: str, elem: str) -> tuple[st
         em.result.glue[f"pilot_closure_{safe}"] = "\n".join(lines)
         layout, _total = _capture_layout(em, cf)
         ll, align = em.ll_type(elem), em.align_of(elem)
-        call_args = [f"{ll} {c_ext(elem)}%av", f"{ll} {c_ext(elem)}%bv"]
-        wrapper = [
-            f"define internal i1 {less}(ptr %c, ptr %a, ptr %b) {{",
-            f"  %av = load {ll}, ptr %a, align {align}",
-            f"  %bv = load {ll}, ptr %b, align {align}",
-        ]
+        modes = cf.param_modes or ("",) * len(cf.params)
+        wrapper = [f"define internal i1 {less}(ptr %c, ptr %a, ptr %b) {{"]
+        call_args: list[str] = []
+
+        def from_storage(ptr: str, typ: str, mode: str, stem: str) -> list[str]:
+            if _is_slice(typ):
+                lty, talign = em.ll_type(typ), em.align_of(typ)
+                value = f"%{stem}_v"
+                wrapper.append(f"  {value} = load {lty}, ptr {ptr}, align {talign}")
+                p0, n0 = f"%{stem}_p", f"%{stem}_n"
+                wrapper.append(f"  {p0} = extractvalue {lty} {value}, 0")
+                wrapper.append(f"  {n0} = extractvalue {lty} {value}, 1")
+                return [f"ptr {p0}", f"i64 {n0}"]
+            if mode == "inout" or p._mem(typ):
+                return [f"ptr {ptr}"]
+            lty, talign = em.ll_type(typ), em.align_of(typ)
+            value = f"%{stem}_v"
+            wrapper.append(f"  {value} = load {lty}, ptr {ptr}, align {talign}")
+            return [f"{lty} {c_ext(typ)}{value}"]
+
+        for stem, ptr, index in (("a", "%a", 0), ("b", "%b", 1)):
+            mode = modes[index] if index < len(modes) else ""
+            call_args += from_storage(ptr, elem, mode, stem)
         for i, (ctype, mode, off, _size, calign) in enumerate(layout):
-            wrapper.append(f"  %cp{i}_p = getelementptr inbounds i8, ptr %c, i64 {off}")
+            field = f"%cp{i}_p"
+            wrapper.append(f"  {field} = getelementptr inbounds i8, ptr %c, i64 {off}")
             if mode == "inout":
-                wrapper.append(f"  %cp{i} = load ptr, ptr %cp{i}_p, align 8")
-                call_args.append(f"ptr %cp{i}")
+                value = f"%cp{i}"
+                wrapper.append(f"  {value} = load ptr, ptr {field}, align 8")
+                call_args.append(f"ptr {value}")
             else:
-                cl = em.ll_type(ctype)
-                wrapper.append(f"  %cp{i} = load {cl}, ptr %cp{i}_p, align {calign}")
-                call_args.append(f"{cl} {c_ext(ctype)}%cp{i}")
+                call_args += from_storage(field, ctype, mode, f"cp{i}")
         wrapper.append(f"  %r = call {c_ext('i32')}i32 {cmp_name}({', '.join(call_args)})")
         wrapper.append("  %lt = icmp slt i32 %r, 0")
         wrapper.append("  ret i1 %lt")
@@ -3262,7 +3279,7 @@ def _emit_instr(p: _MirPilot, instr) -> None:
 
 
 def _emit_term(p: _MirPilot, term) -> None:
-    from mir.ir import Branch, Jump, Return, Trap, Unreachable
+    from mir.ir import Branch, Jump, Return, Trap, TrapText, Unreachable
 
     if isinstance(term, Jump):
         p.line(f"br label %{p.labels[term.target]}")
@@ -3289,6 +3306,11 @@ def _emit_term(p: _MirPilot, term) -> None:
             where = p.em._cstr_const(term.reason or "trap", "tr")
             p.line(f"call void @stop_at(ptr {where}, {place})")
         p.line("call void @llvm.trap()")
+        p.line("unreachable")
+    elif isinstance(term, TrapText):
+        node = p.node_for(term.site)
+        p._cur_node = node
+        p.line(f"call void @kaelort_panic(i64 {p._load(term.value)}, {p.em.place_of(node)})")
         p.line("unreachable")
     elif isinstance(term, Unreachable):
         p.line("unreachable")

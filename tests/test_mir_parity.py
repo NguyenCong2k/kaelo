@@ -428,6 +428,25 @@ def _same_value(left, right):
     return type(left) is type(right) and left == right
 
 
+# Functions in the conformance table that intentionally still take the AST fallback path.
+# Every other table function must be emitted through the MIR pilot, so a feature cannot
+# silently pass this table on the AST path after losing MIR coverage.
+KNOWN_PILOT_FALLBACKS = frozenset({
+    "agg_truth", "agg_truth_false", "defer_panic_native", "defer_value",
+    "implies_0_0", "implies_0_1", "implies_1_0", "implies_1_1", "method_popcnt",
+    "s3_array_copy", "s3_array_fill", "s3_list_more", "s3_map_iter", "s3_map_ops",
+    "s3_map_slot", "s3_set_ops", "s3_std_list", "s3_string_mut", "s3_text_ops",
+    "s3_text_replace", "s3_vec_ops", "s4_atomic", "s4_map_array_copy",
+    "s4_mutex_early", "s4_mutex_lock", "s4_parallel_for", "s4_parallel_scope",
+    "s5_closure_field", "s5_closure_fixed_array", "s5_closure_owned_reassign",
+    "s5_closure_struct", "s5_mutex_twice",
+})
+
+
+def _normal_stop(text: str) -> str:
+    return text.replace("i64", "int")
+
+
 class MirParity(unittest.TestCase):
     def test_three_way_conformance_table(self):
         table = make_table()
@@ -451,6 +470,18 @@ fn main() {{
 '''
         typed, errors = check(source)
         self.assertEqual([], [d.message for d in errors])
+        from codegen import generate
+        from core.config import BuildConfig
+        from core.layout import host_target
+        from tools.compile import plan_contracts
+        target = host_target() or ("win64" if os.name == "nt" else "linux64")
+        pilot_cfg = BuildConfig(target=target, profile="release", checked=True, clang_flags=(), mir_pilot=True)
+        pilot_plan, _doubts, _calls = plan_contracts(typed, "exe", False, False, pilot_cfg)
+        _pilot_text, pilot_wrong, pilot = generate(typed, pilot_cfg, contract_plan=pilot_plan)
+        self.assertEqual([], pilot_wrong)
+        table_fns = {fn for fn, _ in (*table.success, *table.traps)}
+        fallback = {fn for fn in table_fns if pilot.pilot.get(fn) != "mir"}
+        self.assertLessEqual(fallback, KNOWN_PILOT_FALLBACKS, sorted(fallback - KNOWN_PILOT_FALLBACKS))
         program = lower_program(typed, [fn for fn, _ in (*table.success, *table.traps)])
         expected_lines, failures = [], []
         for fn, args in table.success:
@@ -480,8 +511,10 @@ fn main() {{
 
                 def run_trap(i):
                     done = subprocess.run([str(exe), str(i)], capture_output=True, text=True, encoding="utf-8", timeout=60)
-                    if done.returncode == 0:
-                        exe_errors.append(f"{profile} trap#{i} returned 0: {done.stdout}")
+                    stderr = done.stderr.strip()
+                    if (done.returncode != 101 or not stderr.startswith("stopped: ") or " at parity.klo:" not in stderr):
+                        exe_errors.append(
+                            f"{profile} trap#{i} returned {done.returncode}: got {stderr or done.stdout!r}")
                 with ThreadPoolExecutor(max_workers=min(8, max(1, len(table.traps)))) as pool:
                     list(pool.map(run_trap, range(len(table.traps))))
                 self.assertEqual([], exe_errors)

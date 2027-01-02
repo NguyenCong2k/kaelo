@@ -241,10 +241,19 @@ class _Analysis:
         self.blocks = fn.block_map()
         self.order = [b.label for b in fn.blocks]
         self.defs: dict[int, list[tuple[str, int, object]]] = {}
+        self.site_instructions: dict[int, list[tuple[str, int, object]]] = {}
+        self.check_ops: dict[int, list[tuple[str, int, object]]] = {}
         for block in fn.blocks:
             for pos, instr in enumerate(block.instructions):
                 for lid in _writes(instr):
                     self.defs.setdefault(lid, []).append((block.label, pos, instr))
+                site = getattr(instr, "site", None)
+                if site is not None:
+                    self.site_instructions.setdefault(site, []).append((block.label, pos, instr))
+                if isinstance(instr, Builtin) and instr.kind in ("__getitem", "__setitem"):
+                    check_site = dict(instr.meta).get("check_site")
+                    if check_site is not None:
+                        self.check_ops.setdefault(check_site, []).append((block.label, pos, instr))
         self.reachable: set[str] = set()
         todo = [fn.entry]
         while todo:
@@ -280,6 +289,13 @@ class _Analysis:
 
     def dominates(self, outer: str, inner: str) -> bool:
         return inner in self.reachable and outer in self.dom.get(inner, set())
+
+    def instructions_at(self, site: int, kinds) -> list[tuple[str, int, object]]:
+        return [(label, pos, instr) for label, pos, instr in self.site_instructions.get(site, ())
+                if isinstance(instr, kinds)]
+
+    def check_ops_at(self, site: int) -> list[tuple[str, int, object]]:
+        return list(self.check_ops.get(site, ()))
 
     def reachable_without(self, start: str, skip: str) -> set[str]:
         seen: set[str] = set()
@@ -562,10 +578,6 @@ class _Proof:
             return False
         if not self._stable_sequence(root_b, errors):
             return False
-        len_a = self._length_locals(root_a)
-        len_b = self._length_locals(root_b)
-        if not len_a or not len_b:
-            return False
         preds = self.an.preds
         for label in self.order:
             if label not in self.reachable or not self.dominates(label, condition_block):
@@ -588,8 +600,11 @@ class _Proof:
             if not isinstance(cinstr, Compare) or cinstr.op != "==" \
                     or cinstr.operand_typ != "usize":
                 continue
-            left, right = cinstr.left, cinstr.right
-            if (left in len_a and right in len_b) or (left in len_b and right in len_a):
+            left_root, _ = self._length_of(cinstr.left)
+            right_root, _ = self._length_of(cinstr.right)
+            if left_root is None or right_root is None:
+                continue
+            if (left_root == root_a and right_root == root_b) or (left_root == root_b and right_root == root_a):
                 return True
         return False
 
@@ -665,22 +680,11 @@ class _Proof:
 
 
 def site_ops(fn, site: int) -> list[tuple[str, int, object]]:
-    out = []
-    for block in fn.blocks:
-        for pos, instr in enumerate(block.instructions):
-            if isinstance(instr, Builtin) and instr.kind in ("__getitem", "__setitem") \
-                    and dict(instr.meta).get("check_site") == site:
-                out.append((block.label, pos, instr))
-    return out
+    return _analysis_for(fn).check_ops_at(site)
 
 
 def _site_instructions(fn, site: int, kinds) -> list[tuple[str, int, object]]:
-    out = []
-    for block in fn.blocks:
-        for pos, instr in enumerate(block.instructions):
-            if isinstance(instr, kinds) and getattr(instr, "site", None) == site:
-                out.append((block.label, pos, instr))
-    return out
+    return _analysis_for(fn).instructions_at(site, kinds)
 
 
 def _int_type(typ) -> bool:

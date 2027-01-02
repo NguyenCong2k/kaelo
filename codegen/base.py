@@ -420,8 +420,12 @@ class BaseMixin:
 
     def _remember_old(self):
         """Keep a copy of each parameter that `old(...)` reads, and let the names in there mean that copy."""
+        from sema.owners.snapshots import ContractSnapshotPlan, plan_contract_snapshots
         self.promised = self.contract_plan.promised(self.tf, self.profile)
         if not self.promised:
+            return
+        plan = plan_contract_snapshots(self.tf, tuple(ens for ens, _ in self.promised))
+        if not plan:
             return
         given = {p.node_id for p in self.fn.params}
         resolved = {}
@@ -430,7 +434,7 @@ class BaseMixin:
             decl = self.tf.resolved.get(owner(place).node_id)
             if decl not in given:
                 return place
-            name = ".".join(map(str, ("old", decl, *field_path(place))))
+            name = ContractSnapshotPlan.old_name(decl, field_path(place))
             if name not in self.vars:
                 self._keep(name, place)
             resolved[place.node_id] = name

@@ -87,7 +87,7 @@ def parser() -> argparse.ArgumentParser:
                                                                      "for programs that call C, and to test Kaelo itself")
     p.add_argument("--with-test", action="store_true", help="run the tests first")
     default_target = host_target() or "win64"
-    p.add_argument("--target", choices=("win64", *TRIPLES), default=default_target, help=f"the system it is for ({default_target})")
+    p.add_argument("--target", choices=tuple(dict.fromkeys(("win64", *TRIPLES))), default=default_target, help=f"the system it is for ({default_target})")
     p.add_argument("--cpu", choices=("avx2", "neon", "generic"), help="what the processor must have")
     p.add_argument("--bindgen", metavar="py,cs", help="write Python or C# code that calls the library")
     p.add_argument("--debug-traps", action="store_true", help="a library says why and where it stops")

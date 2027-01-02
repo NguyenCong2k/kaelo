@@ -249,16 +249,37 @@ class Server:
         return there.uri, there.range(span.line, span.col, span.length)
 
     # ---- questions ----
+    def _revision(self, text, paths):
+        parts = [(text.uri, text.text)]
+        for uri, other in sorted(self.open.items()):
+            if uri != text.uri:
+                parts.append((uri, other.text))
+        root = str(text.path)
+        for path in sorted(set(paths) - {root}):
+            try:
+                st = Path(path).stat()
+                parts.append((path, st.st_mtime_ns, st.st_size))
+            except OSError:
+                parts.append((path, None))
+        return tuple(parts)
+
     def program(self, text, now=True):
         """The checked program, with every body. `now`: only if it is that of the text as it stands."""
         known = self.known.get(text.uri)
-        if known is None or known[0] != text.text:
-            try:
-                self.as_open()
-                known = self.known[text.uri] = text.text, Front(str(text.path)).read().typed
-            except (Refused, ParseError):
-                return None if now or known is None else known[1]
-        return known[1]
+        if known is not None and known[0] == text.text:
+            if len(known) == 2:
+                return known[1]
+            if len(known) == 4 and known[1] == self._revision(text, known[2]):
+                return known[3]
+        try:
+            self.as_open()
+            typed = Front(str(text.path)).read().typed
+            deps = sorted({str(Path(unit.path)) for unit in typed.namespace.units
+                           if getattr(unit, "path", None) is not None})
+            known = self.known[text.uri] = (text.text, self._revision(text, deps), deps, typed)
+        except (Refused, ParseError):
+            return None if now or known is None else (known[1] if len(known) == 2 else known[3])
+        return known[3]
 
     @staticmethod
     def around(typed, text, line) -> list:
@@ -341,7 +362,8 @@ class Server:
                 return members
 
             cached = self.known.get(text.uri)
-            source = cached[0] if cached and cached[1] is typed else text.text
+            cached_typed = cached[3] if cached and len(cached) == 4 else cached[1] if cached and len(cached) == 2 else None
+            source = cached[0] if cached and cached_typed is typed else text.text
             lines = source.split("\n")
             starts = _line_offsets(source)
             if 1 <= line_at <= len(lines):

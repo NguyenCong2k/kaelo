@@ -34,6 +34,7 @@ typedef struct { Byte *home; U size, there, room; int written, once; } Lent;  /*
 enum { WAYS = 3 };
 /* What the card notes at a stop: which launch of this lane it was, which round of it, and which of the stops. It keeps the least. */
 enum { NOTED = 40, ROUNDS = 1 << 24, STOPS = 0xFFFF };
+enum { CARD_OK = 0, CARD_EXEC_ERROR = 1, CARD_TRANSFER_ERROR = 2 };
 typedef struct Lane {
     struct Lane *next;
     void *stream;
@@ -43,6 +44,7 @@ typedef struct Lane {
     const CardStop *stops;
     U stopped;              /* where the card notes the first stop that this lane reaches: see NOTED */
     U order;                /* how many kernels were launched since the card was last found to be well */
+    int fault;              /* CARD_OK, CARD_EXEC_ERROR or CARD_TRANSFER_ERROR */
     void *ways[WAYS];       /* more orders of work, for lists that go through in pieces */
 } Lane;
 static struct {
@@ -240,11 +242,29 @@ static int lane_waits(void) {
     return cu.wait(lane->stream);
 }
 
-static void look_for_stop(int lost) {
+static void card_fail(int fault) __attribute__((noreturn, cold));
+static void card_fail(int fault) {
+    stop(fault == CARD_TRANSFER_ERROR
+         ? "the graphics card did not return its data"
+         : "the graphics card was lost, and with it what it had computed");
+}
+
+/* Read the stop the card noted. Returns 0 on a failed read or wait, telling execution and transfer failures apart in lane->fault. */
+static int look_for_stop(int failed) {
     U stopped = ~0ULL;
-    lost = lost || cu.from_card(&stopped, lane->stopped, sizeof stopped, lane->stream) || lane_waits();
-    if (lost) return;
-    if (stopped == ~0ULL) { lane->order = 0; return; }
+    if (failed) {
+        if (!lane->fault) lane->fault = CARD_EXEC_ERROR;
+        return 0;
+    }
+    if (cu.from_card(&stopped, lane->stopped, sizeof stopped, lane->stream)) {
+        if (!lane->fault) lane->fault = CARD_TRANSFER_ERROR;
+        return 0;
+    }
+    if (lane_waits()) {
+        if (!lane->fault) lane->fault = CARD_EXEC_ERROR;
+        return 0;
+    }
+    if (stopped == ~0ULL) { lane->order = 0; return 1; }
     const CardStop *s = &lane->stops[(stopped & STOPS) - 1];
     if (s->reason) stop_at(s->reason, s->file, s->line, s->col);
     __builtin_trap();
@@ -252,17 +272,19 @@ static void look_for_stop(int lost) {
 
 /* The lists come home; those that were lent for one loop only, or all of them. */
 static void bring(int all) {
+    lane->fault = CARD_OK;
+    if (!look_for_stop(0)) card_fail(lane->fault);
     int lost = 0;
-    look_for_stop(0);
     for (U i = lane->count; i--;) {
         Lent one = lane->lent[i];
         if (!all && !one.once) continue;
         if (one.written) pin(one.home, one.size);
-        if (one.written) lost |= cu.from_card(one.home, one.there, one.size, lane->stream);
+        if (one.written && cu.from_card(one.home, one.there, one.size, lane->stream)) lost = 1;
         lane->lent[i] = lane->lent[--lane->count];
         lane->lent[lane->count] = one;
     }
-    if (lost | lane_waits()) stop("the graphics card was lost, and with it what it had computed");
+    if (lost) card_fail(CARD_TRANSFER_ERROR);
+    if (lane_waits()) card_fail(CARD_EXEC_ERROR);
 }
 
 /* Room for `size` bytes, at the end of what is lent. */
@@ -327,14 +349,17 @@ static int card_works_off(CardLoop *loop, void *context, const U *lists, U start
     if (!part) part = 4096;
     while (start < end) {
         U stop = end - start > part ? start + part : end;
-        if (lane->order == ROUNDS - 1) look_for_stop(0);
+        if (lane->order == ROUNDS - 1 && !look_for_stop(0)) return 0;
         U order = lane->order++ << NOTED;
         void *given[] = {context, &start, &stop, &order, &lane->stopped};
         long long began = kaelort_clock_ns();
         if (card.by_cl ? cl_launch(loop, lane->stream, context, lists, start, stop, order, lane->stopped)
-            : cu.launch(loop->kernel, (unsigned)((stop - start + 127) / 128), 1, 1, 128, 1, 1, 0, lane->stream, given, 0)) return 0;
+            : cu.launch(loop->kernel, (unsigned)((stop - start + 127) / 128), 1, 1, 128, 1, 1, 0, lane->stream, given, 0)) {
+            lane->fault = CARD_EXEC_ERROR;
+            return 0;
+        }
         if (stop < end) {
-            if (lane_waits()) return 0;
+            if (lane_waits()) { lane->fault = CARD_EXEC_ERROR; return 0; }
             long long took = kaelort_clock_ns() - began;
             if (took < 25000000 && part < ROUNDS) part *= 4;
             else if (took > 200000000 && part > 128) part /= 4;
@@ -355,7 +380,11 @@ static int heads_send(CardLoop *loop, U *copy, const BoxVec *heads, U used) {
     for (U i = 0; i < loop->count; i++) if (loop->fields[i].kind == LIST) copy[loop->fields[i].at / 8] = there + nth++ * sizeof(BoxVec);
     copy_bytes((Byte *)(lane->heads_here + first), (const Byte *)heads, used * sizeof(BoxVec));
     lane->heads_used += used;
-    return !cu.to_card(there, lane->heads_here + first, used * sizeof(BoxVec), lane->stream);
+    if (cu.to_card(there, lane->heads_here + first, used * sizeof(BoxVec), lane->stream)) {
+        if (!lane->fault) lane->fault = CARD_TRANSFER_ERROR;
+        return 0;
+    }
+    return 1;
 }
 
 typedef struct { Byte *home; U len, each, there[WAYS]; int use; } Sliding;
@@ -382,6 +411,7 @@ static int on_card_in_pieces(CardLoop *loop, U start, U end, Byte *context) {
         lists[i] = one;
     }
     if (all < SLIDES_FROM) return 0;
+    lane->fault = CARD_OK;
     for (int k = 0; k < WAYS; k++) if (!lane->ways[k] && cu.stream(&lane->ways[k], 0)) return 0;
     U rounds = PIECE / each & ~127ULL, copy[(loop->size + 15) / 8], places[n + 1];
     if (!rounds) rounds = 128;
@@ -398,18 +428,29 @@ static int on_card_in_pieces(CardLoop *loop, U start, U end, Byte *context) {
     for (U from = start, k = 0; well && from < end; from += rounds, k = (k + 1) % WAYS) {
         U to = end - from > rounds ? from + rounds : end;
         lane->stream = lane->ways[k];
-        if ((well = !cu.wait(lane->stream)) == 0) break;  /* what went this way before is at home */
+        if ((well = !cu.wait(lane->stream)) == 0) {  /* what went this way before is at home */
+            lane->fault = CARD_EXEC_ERROR;
+            break;
+        }
         for (U i = 0; well && i < n; i++) {
             Sliding *one = &lists[i];
             U last = to < one->len ? to : one->len, there = one->there[k] - from * one->each;  /* where element 0 would be */
-            if (from < last && !(one->use & EACH)) well = !cu.to_card(one->there[k], one->home + from * one->each, (last - from) * one->each, lane->stream);
+            if (from < last && !(one->use & EACH) && cu.to_card(one->there[k], one->home + from * one->each, (last - from) * one->each, lane->stream)) {
+                well = 0;
+                lane->fault = CARD_TRANSFER_ERROR;
+                break;
+            }
             places[i] = there;
             if (loop->fields[i].kind == LIST && card.by_cl) there = one->len;
             else if (loop->fields[i].kind == LIST) {
                 BoxVec *head = lane->heads_here + k * n + i;
                 *head = (BoxVec){(Byte *)there, one->len, one->len};
                 there = lane->heads + (k * n + i) * sizeof *head;
-                well = well && !cu.to_card(there, head, sizeof *head, lane->stream);
+                if (cu.to_card(there, head, sizeof *head, lane->stream)) {
+                    well = 0;
+                    lane->fault = CARD_TRANSFER_ERROR;
+                    break;
+                }
             }
             copy[loop->fields[i].at / 8] = there;
         }
@@ -418,22 +459,31 @@ static int on_card_in_pieces(CardLoop *loop, U start, U end, Byte *context) {
             Sliding *one = &lists[i];
             U last = to < one->len ? to : one->len;
             begun = 1;
-            if (from < last && one->use & WRITTEN) well = !cu.from_card(one->home + from * one->each, one->there[k], (last - from) * one->each, lane->stream);
+            if (from < last && one->use & WRITTEN && cu.from_card(one->home + from * one->each, one->there[k], (last - from) * one->each, lane->stream)) {
+                well = 0;
+                lane->fault = CARD_TRANSFER_ERROR;
+                break;
+            }
         }
     }
-    for (int k = 0; k < WAYS; k++) lost |= cu.wait(lane->ways[k]);
+    for (int k = 0; k < WAYS; k++) if (cu.wait(lane->ways[k])) {
+        lost = 1;
+        if (!lane->fault) lane->fault = CARD_EXEC_ERROR;
+    }
     lane->stream = own;
     well = well && !lost;
-    look_for_stop(!well);
-    if (!well && begun && !again) stop("the graphics card was lost, and with it what it had computed");
+    if (!look_for_stop(!well)) well = 0;
+    if (!well && begun && !again) card_fail(lane->fault ? lane->fault : CARD_EXEC_ERROR);
     return well;
 }
 
 static int on_card(CardLoop *loop, U start, U end, Byte *context, int keep) {
     if (!lane_take()) return 0;
+    lane->fault = CARD_OK;
     if (!keep && lane->count) bring(1);
     lane->stops = loop->stops;
     if (!keep && on_card_in_pieces(loop, start, end, context)) { lane_give(); return 1; }
+    lane->fault = CARD_OK;
     int only_there = 0, twins = 0, once = 0, well = 1;
     no_room = 0;
     for (U i = 0; i < lane->count; i++) only_there |= lane->lent[i].written;
@@ -464,7 +514,12 @@ static int on_card(CardLoop *loop, U start, U end, Byte *context, int keep) {
                 found = lend(home, size);
                 pin(home, size);
                 int each = f->use & EACH && !start && size / f->size == end;
-                if (!found || !each && cu.to_card(found->there, home, size, lane->stream)) { well = 0; break; }
+                if (!found) { well = 0; break; }
+                if (!each && cu.to_card(found->there, home, size, lane->stream)) {
+                    well = 0;
+                    lane->fault = CARD_TRANSFER_ERROR;
+                    break;
+                }
                 once |= found->once = f->kind == MEMORY || on_stack(home);
             }
             found->written |= f->use & WRITTEN;
@@ -485,9 +540,14 @@ static int on_card(CardLoop *loop, U start, U end, Byte *context, int keep) {
         return 0;
     }
     well = well && card_works_off(loop, copy, places, start, end);
-    if (well && !keep) well = !lane_waits();
+    if (well && !keep) {
+        if (lane_waits()) {
+            well = 0;
+            lane->fault = CARD_EXEC_ERROR;
+        }
+    }
     if (!well) {
-        if (only_there) stop("the graphics card was lost, and with it what it had computed");
+        if (only_there) card_fail(lane->fault ? lane->fault : CARD_EXEC_ERROR);
         lane->count = 0;
         lock(&card_lock);
         card.works = 0;  /* its memory or its driver is not what it was: it is not asked again */

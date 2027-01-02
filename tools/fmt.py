@@ -434,6 +434,10 @@ def replace_fn(ns) -> int:
     path = Path(ns.file)
     resolved = path.resolve()
     source = read_source(path)
+    try:
+        original_bytes = path.read_bytes()
+    except OSError:
+        original_bytes = None
     if ns.new:
         new = read_source(Path(ns.new))
     else:
@@ -517,11 +521,17 @@ def replace_fn(ns) -> int:
                     f"replacement for '{ns.name}' introduces ??? holes under --strict ({before_holes} -> {after_holes})",
                     "finish the implementation before replacing under --strict, or omit --strict for a draft",
                 )
-    instead.pop(resolved, None)  # success: the candidate is no longer needed for diagnostics
-
     own = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         own.write_text(out, encoding="utf-8", newline="\n")
+        try:
+            current_bytes = path.read_bytes()
+        except OSError:
+            current_bytes = None
+        if current_bytes != original_bytes:
+            instead.pop(resolved, None)
+            refuse(f"'{path}' changed while the replacement was being checked", "run it again with the current file")
+        instead.pop(resolved, None)  # success: the candidate is no longer needed for diagnostics
         os.replace(own, path)
     finally:
         own.unlink(missing_ok=True)

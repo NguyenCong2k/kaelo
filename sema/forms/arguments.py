@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from core.tree import InOutArg, Lit, NamedArg, Var
 from core.diagnostics import ErrorCode
+from sema.names.constants import default_helper_name
 
 
 class _ArgumentMixin:
@@ -38,7 +39,9 @@ class _ArgumentMixin:
             return args
         for n, p, typ in zip(names, params, entry["param_types"][-len(params):]):
             if slots[n] is None and p.default is not None:
-                slots[n] = self._default(p.default, typ, entry["module_id"], f"{entry['ast'].name}__{n}", node)
+                identity = f"{entry['module_id']}:{entry.get('canonical') or entry['ast'].name}"
+                helper = default_helper_name(identity, f"{entry['ast'].name}__{n}")
+                slots[n] = self._default(p.default, typ, entry["module_id"], helper, node)
         if None in slots.values():
             if any(isinstance(a, NamedArg) for a in args):
                 missing = ", ".join(f"'{n}'" for n, v in slots.items() if v is None)

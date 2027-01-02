@@ -78,7 +78,7 @@ for _t, _bits, _cs, _ct in (
     if _cs:
         CS_TYPES[_t], CT_TYPES[_t] = _cs, "ctypes." + _ct
 
-TRIPLES = {"linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu", "macos-arm64": "arm64-apple-macosx11.0.0"}
+TRIPLES = {"win64": "x86_64-pc-windows-msvc", "linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu", "macos-arm64": "arm64-apple-macosx11.0.0"}
 
 
 def host_target() -> str | None:

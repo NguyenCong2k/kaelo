@@ -146,17 +146,17 @@ fn json_text(text: str, mut at: usize) -> str or str {
     else if sign == 'f' { push_code(mut out, 12) }
     else if sign == '"' or sign == '\\' or sign == '/' { out += sign }
     else {
-      let bad = json_bad(text, at - 2, "there is no such sign in a text")
-      if sign != 'u' { fail bad }
-      var code = json_four(text, at) ?? fail bad
+      let bad_at = at - 2
+      if sign != 'u' { fail json_bad(text, bad_at, "there is no such sign in a text") }
+      var code = json_four(text, at) ?? fail json_bad(text, bad_at, "there is no such sign in a text")
       at += 4
       if code >= 0xD800 and code < 0xDC00 and at + 1 < text.len and text[at] == '\\' and text[at + 1] == 'u' {
-        let low = json_four(text, at + 2) ?? fail bad
-        if low < 0xDC00 or low > 0xDFFF { fail bad }
+        let low = json_four(text, at + 2) ?? fail json_bad(text, bad_at, "there is no such sign in a text")
+        if low < 0xDC00 or low > 0xDFFF { fail json_bad(text, bad_at, "there is no such sign in a text") }
         code = 0x10000 + (code - 0xD800) * 1024 + low - 0xDC00
         at += 6
       }
-      if code >= 0xD800 and code < 0xE000 { fail bad }
+      if code >= 0xD800 and code < 0xE000 { fail json_bad(text, bad_at, "there is no such sign in a text") }
       push_code(mut out, code)
     }
     from = at

@@ -935,7 +935,8 @@ def _execute_vectors(x: _Exec):
                 destroy(old, elem)
             del recv.data[new_len:]
         elif new_len > cur:
-            recv.ensure_cap(new_len)
+            if new_len > recv.cap:
+                recv.cap = new_len
             recv.data.extend(clone(value, elem) for _ in range(cur, new_len))
         destroy(value, elem)
         return None
@@ -997,8 +998,12 @@ def _execute_vectors(x: _Exec):
         elem = types.vec_elem(rtype) or recv.elem_typ
         n = sequence_len(src, src_type, types)
         items = [copy_value(sequence_item(src, src_type, i, types), elem, types) for i in range(n)]
+        need = len(recv.data) + n
+        if need > recv.cap:
+            least = 4 if recv.cap == 0 else recv.cap * 2
+            recv.cap = max(need, least)
         for item in items:
-            recv.push(clone(item, elem))
+            recv.data.append(clone(item, elem))
         return None
     if kind in ("vec_clone", "deep_clone"):
         targs(0)

@@ -130,6 +130,7 @@ class Intrinsic:
     args: tuple[int, ...]
     operand_typ: str
     result_typ: str
+    site: int | None = None  # source AST node id for diagnostics (optional)
 
 
 @dataclass(frozen=True)
@@ -309,8 +310,9 @@ class Trap:
 
 @dataclass(frozen=True)
 class TrapText:
-    """A deliberate stop whose message is a text value held in `value` (dynamic panic/assert)."""
+    """`panic(text)`: a deliberate stop whose message is the text value held in `value`."""
     value: int
+    site: int | None = None  # source AST node id for diagnostics (optional)
 
 
 Terminator = Jump | Branch | Return | Unreachable | Trap | TrapText
@@ -337,6 +339,19 @@ class EnumDef:
 
 
 @dataclass(frozen=True)
+class MirSignature:
+    """The callable surface of a function, independent of whether its body is lowered."""
+    name: str
+    params: tuple[int, ...]
+    return_type: str | None
+    locals: tuple[Local, ...]
+    param_modes: tuple[str, ...] = ()
+
+    def local_map(self) -> dict[int, Local]:
+        return {loc.id: loc for loc in self.locals}
+
+
+@dataclass(frozen=True)
 class MirFunction:
     name: str
     params: tuple[int, ...]
@@ -358,7 +373,7 @@ class MirFunction:
         return {loc.id: loc for loc in self.locals}
 
 
-def param_modes_of(fn: MirFunction) -> tuple[str, ...]:
+def param_modes_of(fn: MirFunction | MirSignature) -> tuple[str, ...]:
     """Effective parameter modes: explicit `param_modes`, or mutable params as inout for hand-built MIR."""
     if len(fn.param_modes) == len(fn.params):
         return fn.param_modes

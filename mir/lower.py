@@ -14,10 +14,12 @@ from __future__ import annotations
 
 from typing import Iterable
 from types import SimpleNamespace
+from collections import ChainMap
 
 from dataclasses import dataclass, field, replace
 
 from core.layout import FLOAT_TYPES, INT_TYPES
+from core.types import is_shared
 from core.tree import (
     AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare,
     CompoundAssignStmt, ContinueStmt, DeferStmt, EnumInit, ExprStmt, Field, ForStmt, Function,
@@ -36,7 +38,7 @@ from mir.ir import (
     Compare as MirCompare, Const, Copy, Drop, EnumDef, EnumTest, Forget, FnRef, GetField, GetTuple,
     GetVariantField,
     Intrinsic as MirIntrinsic, Invoke, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction, MirProgram,
-    MirUnsupported, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, StructDef, TEXT_TYPES, TextConvert,
+    MirSignature, MirUnsupported, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, StructDef, TEXT_TYPES, TextConvert,
     TextEqual, TextLength, Trap, TrapText, Unary as MirUnary, Unreachable,
 )
 from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, method_result, to_f32
@@ -86,6 +88,7 @@ class _Builder:
         self.check_evidence: dict[int, tuple[tuple[str, object], ...]] = {}
         self.pending: set[str] = set()
         self.old_locals: dict[int, int] = {}
+        self.contract_snapshots: list[int] = []
         self.site: int | None = None  # enclosing statement node id for Copy/Move sites
         self.in_old = 0
         self.ensure_label: str | None = None
@@ -199,7 +202,7 @@ class _Builder:
                 self._lower_stmts(body)
                 if self.terminated:
                     term = self.blocks[self.cur][1]
-                    if isinstance(term, Trap):
+                    if isinstance(term, (Trap, TrapText)):
                         return True
                     raise MirUnsupported("exit inside defer block", self.name)
                 if self._emit_one_scope(self.scopes[-1]):
@@ -210,16 +213,16 @@ class _Builder:
 
     def _emit_one_scope(self, scope: _Scope) -> bool:
         if self.terminated:
-            return isinstance(self.blocks[self.cur][1], Trap)
+            return isinstance(self.blocks[self.cur][1], (Trap, TrapText))
         if scope.defers and self._emit_defer_bodies(scope.defers):
             return True
         for lid in reversed(scope.owned):
             if self.terminated:
-                return isinstance(self.blocks[self.cur][1], Trap)
+                return isinstance(self.blocks[self.cur][1], (Trap, TrapText))
             self._emit(Drop(lid))
         for action in reversed(scope.finish):
             if self.terminated:
-                return isinstance(self.blocks[self.cur][1], Trap)
+                return isinstance(self.blocks[self.cur][1], (Trap, TrapText))
             action(self)
         return False
 
@@ -495,23 +498,47 @@ class _Builder:
                                                     owned=self.types.is_owned(self.ret))
                 self.decl_local[rid] = self.result_local
                 self._emit_default(self.result_local, self.ret, self.tf.ast)
-            for p in self.tf.ast.params:
-                parameter = self.decl_local[p.node_id]
-                ptype = self._local_type(parameter)
-                snapshot = self._new_local(f"_old_{p.name}", ptype, False, "temp", p.node_id)
-                if ptype in SCALAR_TYPES:
-                    self._emit(Copy(snapshot, parameter))
-                else:
-                    # Deep snapshot: old() must not see later in-place changes of containers/structs.
-                    self._emit(Builtin(snapshot, "__clone", (parameter,), ptype, True, (), ()))
-                self.old_locals[p.node_id] = snapshot
         self._lower_clauses("require")
+        if self.ensure_indices:
+            from sema.owners.snapshots import plan_contract_snapshots
+            clauses = tuple(self.tf.ast.ensures[i] for i in self.ensure_indices)
+            plan = plan_contract_snapshots(self.tf, clauses)
+            params = {p.node_id: p for p in self.tf.ast.params}
+            for decl in plan.roots:
+                p = params[decl]
+                parameter = self.decl_local[decl]
+                ptype = self._local_type(parameter)
+                elem = self.types.slice_elem(ptype)
+                owned = self.types.is_owned(ptype)
+                if elem is not None:
+                    snapshot = self._new_local(f"_old_{p.name}", ptype, False, "temp", p.node_id)
+                    vec_typ = f"Vec[{elem}]"
+                    buf = self._new_local(f"_old_{p.name}_buf", vec_typ, False, "temp", p.node_id, owned=True)
+                    self._emit(Builtin(buf, "vec_new", (), vec_typ, False, (), (("has_capacity", False),)))
+                    self._emit(Builtin(None, "vec_extend_from_slice", (buf, parameter), None, True, (), ()))
+                    self._emit(Builtin(snapshot, "slice_view", (buf,), ptype, True, (), (("full", True), ("elem", elem))))
+                    self.contract_snapshots.append(buf)
+                elif owned and not is_shared(ptype) and ptype != "Arena":
+                    # Deep snapshot: old() must not see later in-place changes of containers/structs.
+                    snapshot = self._new_local(f"_old_{p.name}", ptype, False, "temp", p.node_id, owned=True)
+                    self._emit(Builtin(snapshot, "__clone", (parameter,), ptype, True, (), ()))
+                    self.contract_snapshots.append(snapshot)
+                else:
+                    snapshot = self._new_local(f"_old_{p.name}", ptype, False, "temp", p.node_id)
+                    self._emit(Copy(snapshot, parameter))
+                self.old_locals[p.node_id] = snapshot
 
     def _lower_ensures(self) -> None:
         if self.ensure_label is None:
             raise MirUnsupported("ensure without block", self.name, self.tf.ast)
         self._switch(self.ensure_label)
         self._lower_clauses("ensure")
+        for lid in reversed(self.contract_snapshots):
+            if self.terminated:
+                break
+            self._emit(Drop(lid))
+        if self.terminated:
+            return
         if self.ret is None:
             self._terminate(Return(None))
         else:
@@ -1500,9 +1527,7 @@ class _Builder:
                             owned_bindings.append(bl)
                         self.decl_local[bind.node_id] = bl
                         self._emit(GetVariantField(bl, scrutinee, scr_t, variant_idx, bidx))
-                    # The AST destroys match bindings in pattern order; scope cleanup is reversed.
-                    for bl in reversed(owned_bindings):
-                        self.scopes[-1].owned.append(bl)
+                    self.scopes[-1].owned += owned_bindings  # the end of the scope takes the last one first
                     if not borrow and self._is_owned(scrutinee):
                         self._emit(ReleaseVariant(scrutinee, scr_t, variant_idx, tuple(named)))
                 if arm.body_kind == "expr":
@@ -2727,14 +2752,10 @@ class _Builder:
     def _lower_panic(self, e: Call) -> None:
         if len(e.args) != 1:
             raise MirUnsupported("panic arity", self.name, e)
-        arg = e.args[0]
-        if isinstance(arg, Lit) and type(arg.value) is str:
-            self._terminate(Trap(f"panic: {arg.value}"))
-            return None
-        value = self.lower_expr(arg)
+        value = self.lower_expr(e.args[0])
         if value is None or self._local_type(value) not in TEXT_TYPES or self.terminated:
             raise MirUnsupported("panic message", self.name, e)
-        self._terminate(TrapText(value))
+        self._terminate(TrapText(value, e.node_id))
         return None
 
     def _lower_number_method(self, e: MethodCall, typ: str) -> int:
@@ -2756,7 +2777,7 @@ class _Builder:
                 raise MirUnsupported(f"MethodCall .{e.name} argument type", self.name, e)
             args.append(value)
         dest = self._temp(typ, "_method")
-        self._emit(MirIntrinsic(dest, e.name, (obj, *args), obj_t, typ))
+        self._emit(MirIntrinsic(dest, e.name, (obj, *args), obj_t, typ, e.node_id))
         return dest
 
     def _lower_invoke(self, e: Call, typ: str | None, fpc) -> int | None:
@@ -2935,6 +2956,19 @@ class _Lowerer:
         self.eager = True
         self.dependencies: dict[str, tuple[str, ...]] = {}
         self.added_log: list[str] = []
+        self.unlowerable: set[str] = set()
+
+    def signature(self, name: str, tf) -> MirSignature:
+        locals_, params, modes = [], [], []
+        for pid, p in enumerate(tf.ast.params):
+            typ = tf.param_types.get(p.node_id, p.type)
+            mode = p.mode or ""
+            owned = self.types.is_owned(typ) and mode not in ("read", "inout")
+            locals_.append(Local(pid, p.name, typ, mutable=(mode == "inout"), kind="param",
+                                 source_node=p.node_id, owned=owned))
+            params.append(pid)
+            modes.append(mode)
+        return MirSignature(name, tuple(params), _return_type(tf), tuple(locals_), tuple(modes))
 
     def _register_lowered(self, name: str, builder, fn) -> None:
         if name not in self.result:
@@ -2957,7 +2991,7 @@ class _Lowerer:
                 if callee not in self.result:
                     self.ensure(callee)
 
-    def resolve_dependencies(self, name: str) -> None:
+    def resolve_dependencies(self, name: str, *, skip_unsupported: bool = False) -> None:
         """Lower every callee and drop helper reachable from `name`, directly or through other helpers."""
         todo = [name]
         seen: set[str] = set()
@@ -2967,9 +3001,21 @@ class _Lowerer:
                 continue
             seen.add(current)
             for callee in self.dependencies.get(current, ()):
-                if callee not in self.result:
-                    self.ensure(callee)
-                todo.append(callee)
+                if callee not in self.result and callee not in self.unlowerable:
+                    marker = len(self.added_log)
+                    try:
+                        self.ensure(callee)
+                    except MirUnsupported:
+                        if not skip_unsupported:
+                            raise
+                        for added in reversed(self.added_log[marker:]):
+                            self.result.pop(added, None)
+                        del self.added_log[marker:]
+                        self.in_progress.clear()
+                        self.unlowerable.add(callee)
+                        continue
+                if callee in self.result:
+                    todo.append(callee)
 
     def lower_closure(self, caller_builder, closure, params, ret_t, captures, boxed=()) -> str:
         self.closure_counter += 1
@@ -3042,6 +3088,8 @@ class LoweringSession:
             raise MirVerifyError("duplicate MIR enum definition")
         if set(struct_names) & set(enum_names):
             raise MirVerifyError("type is defined as both struct and enum")
+        self.signatures = {name: self.lowerer.signature(name, tf)
+                           for name, tf in typed.functions.items()}
 
     def _effective(self, name: str, entry):
         tf = self.typed.functions.get(name)
@@ -3114,7 +3162,7 @@ class LoweringSession:
             self.lowerer.eager = False
             try:
                 for root in sorted(self._pending):
-                    self.lowerer.resolve_dependencies(root)
+                    self.lowerer.resolve_dependencies(root, skip_unsupported=True)
             except Exception:
                 self._rollback_added(marker)
                 self.lowerer.in_progress.clear()
@@ -3128,7 +3176,7 @@ class LoweringSession:
         if not added:
             self._pending.clear()
             return
-        functions = self.lowerer.result
+        functions = ChainMap(self.lowerer.result, self.signatures)
         try:
             for n in added:
                 verify_function(self.lowerer.result[n], functions, self.lowerer.types)

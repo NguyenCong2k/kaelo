@@ -34,7 +34,7 @@ People write the short form, and the core knows only one form. While `sema/` wor
 | `forms/` | short forms into core forms | `adapt.py`, `arguments.py`, `loops.py`, `patterns.py`, `closures.py`, `methods.py`, `functions.py`, `derived.py`, `keys.py`, `rewrite.py` |
 | | JSON: a function is made for each type (what they share is in `std/json.klo`) | `json.py` |
 | `types/` | checks types | `checker.py` puts all parts together; `decls.py`, `stmts.py`, `exprs.py`, `calls.py`, `parallel.py`, `contracts.py`; `fixed.py` only for `[T; N]`, `shared.py` only for `Mutex`, `Channel` and `AtomicI64`, `holes.py` for `???` |
-| `owners/` | who holds a value, who borrows it, when it ends | `keeps.py` which parameters are only read; `ownership.py`, `loans.py`, `places.py` |
+| `owners/` | who holds a value, who borrows it, when it ends | `keeps.py` which parameters are only read; `ownership.py`, `loans.py`, `places.py`, `snapshots.py` which `old(...)` places a contract needs |
 | `facts/` | what a function does besides computing | `effects.py` |
 | | which functions need no new check after the last `check` | `memory.py` |
 | | what is certain about numbers and their order, to leave out needless work | `analysis.py`, `natural.py`, `operations.py` |

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import re
 import signal
@@ -150,7 +151,7 @@ def in_here(command, text="") -> tuple[str, bool]:
     return says.getvalue(), fine
 
 
-def outside(command, text="", seconds=60) -> tuple[str, bool]:
+def outside(command, text="", seconds=60, *, as_json=False) -> tuple[str, bool]:
     """The same in a process of its own. What it starts ends with it if it takes too long."""
     with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as says:
         given.write(text.encode())
@@ -171,13 +172,23 @@ def outside(command, text="", seconds=60) -> tuple[str, bool]:
             started.wait()
         says.seek(0)
         found = says.read(4 * LONGEST + 4).decode("utf-8", "replace")
-        if command[0] == "trace" and len(found) > LONGEST:
-            return '{"ok":false,"diagnostics":[{"message":"trace reply too large"}]}', False
-        return shortened(found) + late, started.returncode == 0
+        if len(found) > LONGEST:
+            if as_json:
+                return json.dumps({"ok": False, "truncated": True, "error": "reply too large"}), False
+            return shortened(found) + late, started.returncode == 0
+        return found + late, started.returncode == 0
 
 
 def shortened(says) -> str:
     return says if len(says) <= LONGEST else f"{says[:LONGEST]}\n... and more"
+
+
+def bounded(says: str, fine: bool, *, as_json: bool = False) -> tuple[str, bool]:
+    if len(says) <= LONGEST:
+        return says, fine
+    if as_json:
+        return json.dumps({"ok": False, "truncated": True, "error": "reply too large"}), False
+    return shortened(says), fine
 
 
 def call(name, given) -> dict:
@@ -189,13 +200,13 @@ def call(name, given) -> dict:
             says, fine = guide(a.get("topic"))
         elif name == "check":
             says, fine = in_here(["check", a["file"], *(["--json"] if a.get("json") else [])])
-            says = shortened(says)
+            says, fine = bounded(says, fine, as_json=bool(a.get("json")))
         elif name == "diagnose":
             dflags = [*(f"--{k.replace('_', '-')}={a[k]}" for k in ("fn", "limit", "trace_limit") if k in a)]
-            says, fine = outside(["diagnose", a["file"], *dflags], seconds=a.get("seconds", 60))
+            says, fine = outside(["diagnose", a["file"], *dflags], seconds=a.get("seconds", 60), as_json=True)
         elif name in ("outline", "fmt"):
             says, fine = in_here([name, *a.values()])
-            says = shortened(says)
+            says, fine = bounded(says, fine)
         elif name == "replace_fn":
             rflags = [*(["--allow-contract-change"] if a.get("allow_contract_change") else []),
                       *(["--strict"] if a.get("strict") else [])]
@@ -205,12 +216,12 @@ def call(name, given) -> dict:
         elif name == "trace":
             flag += [f"--watch={v}" for v in a.get("watch", ())]
             flag += [f"--{k}={a[k]}" for k in ("skip", "limit", "until", "slice") if k in a]
-            says, fine = outside([name, a["file"], *flag], seconds=a.get("seconds", 60))
+            says, fine = outside([name, a["file"], *flag], seconds=a.get("seconds", 60), as_json=True)
         elif name == "build":
             bflags = [f"--{k.replace('_', '-')}" for k in ("keep_contracts", "keep_ensure", "cert", "debug", "fast") if a.get(k)]
             says, fine = outside(["build", a["file"], "-o", a["out"], *bflags], seconds=300)
         elif name == "cert":
-            says, fine = outside(["cert", a["file"], "--json"], seconds=a.get("seconds", 120))
+            says, fine = outside(["cert", a["file"], "--json"], seconds=a.get("seconds", 120), as_json=True)
         else:
             says, fine = outside([name, a["file" if name == "run" else "target"], *flag, *["--"] * ("words" in a), *a.get("words", ())], a.get("input", ""), a.get("seconds", 60))
     except Unfit as why:

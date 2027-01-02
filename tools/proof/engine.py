@@ -899,6 +899,7 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
         if callee is not None:
             return [w for s, values in self.eval_all(args, state) for w in self.user_call(e, name, callee, args, values, s)]
         out = []
+        indirect = tf.fn_ptr_calls.get(e.node_id, {}).get("kind") == "indirect"
         for s, values in self.eval_all(args, state):
             r = None
             if isinstance(e, MethodCall) and all(map(_is_number, values)):
@@ -924,6 +925,8 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                     r = fl.method(e.name, f0, self._narrow_f(values[1], s))
             if r is None:
                 r = self.fresh(self.type_of(e))
+                if indirect:
+                    self.may_stop(s, "call", "call through a function value cannot be followed")
                 for a in args:
                     if isinstance(a, InOutArg):
                         s = self.changed(s, a.expr)
@@ -1258,8 +1261,9 @@ class _Walk(FloatProofs, IntegerProofs, LoopProofs):
                 ways = [(st, v)]
             for st, v in ways:
                 now = self.read(st, decl, path)
-                self.safety_guard(st, both(le(number(0), i), lt(i, self.length(obj))), "bounds")
-                new = self.changed(st, target).add(le(number(0), i), lt(i, self.length(obj)))
+                fits = (le(number(0), i), lt(i, self.length(obj)))
+                self.goes_on(st, *fits, kind="bounds")
+                new = self.changed(st, target).add(*fits)
                 there = new and self.read(new, decl, path)
                 if new and isinstance(there, Obj) and there.typ == obj.typ and isinstance(now, Obj):
                     was, new_one = self.element(now, typ, st.age), self.element(there, typ, new.age)

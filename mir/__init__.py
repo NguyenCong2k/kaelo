@@ -19,7 +19,7 @@ _EXPORTS = {
     "GetField": "mir.ir", "GetTuple": "mir.ir", "GetVariantField": "mir.ir", "Intrinsic": "mir.ir",
     "Invoke": "mir.ir", "Jump": "mir.ir", "Local": "mir.ir", "MakeEnum": "mir.ir",
     "MakeStruct": "mir.ir", "MakeTuple": "mir.ir", "MirError": "mir.ir", "MirFunction": "mir.ir",
-    "MirProgram": "mir.ir", "MirUnsupported": "mir.ir", "MirVerifyError": "mir.ir", "Move": "mir.ir",
+    "MirProgram": "mir.ir", "MirSignature": "mir.ir", "MirUnsupported": "mir.ir", "MirVerifyError": "mir.ir", "Move": "mir.ir",
     "ReleaseVariant": "mir.ir", "Return": "mir.ir", "SCALAR_TYPES": "mir.ir", "StructDef": "mir.ir",
     "TEXT_TYPES": "mir.ir", "TextConvert": "mir.ir", "TextEqual": "mir.ir", "TextLength": "mir.ir",
     "Trap": "mir.ir", "TrapText": "mir.ir", "Unary": "mir.ir", "Unreachable": "mir.ir",

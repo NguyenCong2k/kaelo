@@ -19,7 +19,7 @@ from mir.builtins import SUPPORTED_KINDS as BUILTIN_KINDS, validate_builtin
 from mir.ir import (
     Alias, Binary, Block, Branch, Builtin, Call, Cast, Compare, Const, Copy, Drop, EnumTest, Forget, GetField, FnRef, Invoke,
     GetTuple, GetVariantField, Intrinsic, Jump, Local, MakeEnum, MakeStruct, MakeTuple, MirFunction,
-    MirProgram, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, TEXT_TYPES, TextConvert,
+    MirProgram, MirSignature, MirVerifyError, Move, ReleaseVariant, Return, SCALAR_TYPES, TEXT_TYPES, TextConvert,
     TextEqual, TextLength, Trap, TrapText, Unary, Unreachable, param_modes_of,
 )
 from mir.scalars import COMPARE_OPS, FLOAT_BINARY_OPS, INT_BINARY_OPS, UNARY_OPS, method_result
@@ -153,7 +153,7 @@ def _verify_blocks(fn):
     return blocks
 
 
-def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] | None = None,
+def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction | MirSignature] | None = None,
                     types: TypeTable | None = None) -> None:
     types = types or TypeTable()
     locals_by_id = _verify_header(fn, types)
@@ -170,6 +170,7 @@ def verify_function(fn: MirFunction, program_functions: dict[str, MirFunction] |
         _verify_terminator(ctx, block, blocks)
     _verify_definitions(ctx)
     _verify_definite_assignment(fn, blocks, ctx)
+    _verify_discriminants(fn, blocks, ctx)
 
 
 def _verify_terminator(ctx, block, blocks):
@@ -332,6 +333,24 @@ def _kills_of(ctx, instr):
 def _verify_definite_assignment(fn, blocks, ctx):
     # Each new path can only remove available locals at a join. Revisit the
     # block when its input shrinks, including back edges into the entry.
+    alias_dependents: dict[int, set[int]] = {}
+    for lid, source in ctx.alias_sources.items():
+        if source is None:
+            continue
+        root = ctx.storage(lid)
+        if root is not None and root.id != lid:
+            alias_dependents.setdefault(root.id, set()).add(lid)
+
+    def alive_after_kills(cur, killed):
+        if not killed:
+            return
+        extra = set(killed)
+        for lid in killed:
+            root = ctx.storage(lid)
+            if root is not None:
+                extra.update(alias_dependents.get(root.id, ()))
+        cur.difference_update(extra)
+
     inputs = {fn.entry: set(fn.params)}
     pending = [fn.entry]
     while pending:
@@ -343,7 +362,7 @@ def _verify_definite_assignment(fn, blocks, ctx):
                 if lid not in cur:
                     _fail(fn, f"block {block.label} reads possibly uninitialized local {lid}")
             cur.update(_writes_of(instr))
-            cur.difference_update(_kills_of(ctx, instr))
+            alive_after_kills(cur, _kills_of(ctx, instr))
         term = block.terminator
         if isinstance(term, Branch) and term.condition not in cur:
             _fail(fn, f"block {block.label} branches on possibly uninitialized local {term.condition}")
@@ -366,6 +385,130 @@ def _verify_definite_assignment(fn, blocks, ctx):
             else:
                 inputs[target].intersection_update(cur)
             pending.append(target)
+
+
+def _verify_discriminants(fn, blocks, ctx):
+    """Check GetVariantField/ReleaseVariant only read a variant that every reaching path has."""
+    types = ctx.types
+    enum_roots: dict[int, frozenset[int]] = {}
+    for loc in fn.locals:
+        if loc.typ in types.enums:
+            root = ctx.storage(loc.id)
+            rid = root.id if root is not None else loc.id
+            enum_roots.setdefault(rid, frozenset(range(len(types.enum_variants(loc.typ)))))
+    initial_possible = dict(enum_roots)
+    full = {loc.typ: frozenset(range(len(types.enum_variants(loc.typ)))) for loc in fn.locals if loc.typ in types.enums}
+
+    def root_of(lid: int) -> int:
+        root = ctx.storage(lid)
+        return root.id if root is not None else lid
+
+    def root_type(lid: int):
+        loc = ctx.locals.get(lid)
+        root = ctx.storage(lid)
+        return (root or loc).typ if (root or loc) is not None else None
+
+    def transfer(state, instr):
+        possible, tests = state
+        possible, tests = dict(possible), dict(tests)
+        writes = _writes_of(instr)
+
+        def unknown_dest(dest):
+            if dest is None:
+                return
+            tests.pop(dest, None)
+            loc = ctx.locals.get(dest)
+            if loc is not None and loc.typ in types.enums:
+                possible[root_of(dest)] = full[loc.typ]
+
+        if isinstance(instr, MakeEnum):
+            for d in writes:
+                unknown_dest(d)
+            possible[root_of(instr.dest)] = frozenset({instr.variant})
+        elif isinstance(instr, (Copy, Move)):
+            for d in writes:
+                if d != instr.dest:
+                    unknown_dest(d)
+            tests.pop(instr.dest, None)
+            source_tests = tests.get(instr.source)
+            if source_tests is not None:
+                tests[instr.dest] = source_tests
+            if isinstance(instr, Copy) and root_type(instr.dest) in types.enums:
+                source_root = root_of(instr.source)
+                if source_root in possible:
+                    possible[root_of(instr.dest)] = possible[source_root]
+        elif isinstance(instr, EnumTest):
+            for d in writes:
+                unknown_dest(d)
+            tests[instr.dest] = (root_of(instr.obj), instr.variant)
+        elif isinstance(instr, Alias):
+            for d in writes:
+                unknown_dest(d)
+        else:
+            for d in writes:
+                unknown_dest(d)
+        return possible, tests
+
+    provisional = initial_possible
+    inputs: dict[str, tuple[dict[int, frozenset[int]], dict[int, tuple[int, int]]]] = {
+        fn.entry: (dict(provisional), {})
+    }
+    pending = [fn.entry]
+    while pending:
+        label = pending.pop()
+        block = blocks.get(label)
+        if block is None:
+            continue
+        cur = inputs[label]
+        for instr in block.instructions:
+            cur = transfer(cur, instr)
+        term = block.terminator
+        edges: list[tuple[str, tuple[dict[int, frozenset[int]], dict[int, tuple[int, int]]]]] = []
+        if isinstance(term, Jump):
+            edges.append((term.target, cur))
+        elif isinstance(term, Branch):
+            then_state, else_state = cur, cur
+            proven = cur[1].get(term.condition)
+            if proven is not None and proven[0] in cur[0]:
+                root, variant = proven
+                then_possible = dict(cur[0])
+                else_possible = dict(cur[0])
+                then_possible[root] = cur[0][root] & {variant}
+                else_possible[root] = cur[0][root] - {variant}
+                then_state = (then_possible, dict(cur[1]))
+                else_state = (else_possible, dict(cur[1]))
+            edges.append((term.then_target, then_state))
+            edges.append((term.else_target, else_state))
+        for target, out_state in edges:
+            if target not in blocks:
+                continue
+            previous = inputs.get(target)
+            if previous is None:
+                merged = out_state
+            else:
+                p0, t0 = previous
+                p1, t1 = out_state
+                roots = set(p0) | set(p1)
+                merged_possible = {r: p0.get(r, frozenset()) | p1.get(r, frozenset()) for r in roots}
+                merged_tests = {k: v for k, v in t0.items() if t1.get(k) == v}
+                merged = (merged_possible, merged_tests)
+            if merged != previous:
+                inputs[target] = merged
+                pending.append(target)
+    for block in fn.blocks:
+        cur = inputs.get(block.label, (dict(initial_possible), {}))
+        for instr in block.instructions:
+            if isinstance(instr, (GetVariantField, ReleaseVariant)):
+                if isinstance(instr, GetVariantField):
+                    lid, variant = instr.obj, instr.variant
+                    what = "GetVariantField"
+                else:
+                    lid, variant = instr.local, instr.variant
+                    what = "ReleaseVariant"
+                possible = cur[0].get(root_of(lid))
+                if possible is not None and not possible <= {variant}:
+                    _fail(fn, f"block {block.label} {what} may read inactive variant {variant}")
+            cur = transfer(cur, instr)
 
 
 def _check_const(ctx, block, instr):

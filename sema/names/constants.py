@@ -4,6 +4,7 @@ A number, a text or a `Slice` of them is evaluated here once and stands in the p
 map, tuple or struct has storage of its own: the function `__const_NAME` makes it, and a function that uses the
 name calls that once, as late as every use allows. The constant of another module is made where it is used.
 """
+import hashlib
 import operator
 from core.constants import constant_type, shared_type
 from core.layout import FLOAT_TYPES, INT_TYPES, NUM_TYPES, float_fits, round_float
@@ -196,6 +197,11 @@ class Constants:
 
 
 BUILT = "__const_"
+
+
+def default_helper_name(identity: str, name: str) -> str:
+    digest = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:10]
+    return f"{name}__{digest}"
 
 
 class _ConstantMixin:

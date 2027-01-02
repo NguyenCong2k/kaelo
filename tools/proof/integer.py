@@ -6,33 +6,44 @@ from tools.linear import le, number, plus, times
 
 class IntegerProofs:
     def _sum_bounds(self, x, state) -> tuple[int | None, int | None]:
-        """Fast sound constant bounds `(lo, hi)` for a 1-atom linear sum from top-level facts in `state`."""
+        """Sound constant bounds `(lo, hi)` for a linear sum from top-level facts in `state`."""
         terms, off = x
-        if len(terms) != 1:
-            return None, None
-        v, k = terms[0]
-        lo_v, hi_v = self.ranges.get(v, (None, None))
-        if lo_v is not None and abs(lo_v) > 1_000_000_000:
-            lo_v = None
-        if hi_v is not None and abs(hi_v) > 1_000_000_000:
-            hi_v = None
+        atom_lo: dict[int, int] = {}
+        atom_hi: dict[int, int] = {}
         stack = [f for f in state.facts if f[0] != "wide"]
         while stack:
             f = stack.pop()
             if f[0] == "and":
                 stack.extend(f[1])
-            elif f[0] == "le" and len(f[1][0]) == 1:
-                (v2, ck), c = f[1][0][0], f[1][1]
-                if v2 == v:
-                    if ck > 0:
-                        b = (-c) // ck
-                        hi_v = b if hi_v is None else min(hi_v, b)
-                    else:
-                        m = -ck
-                        b = (c + m - 1) // m
-                        lo_v = b if lo_v is None else max(lo_v, b)
-        lo = (None if lo_v is None else k * lo_v + off) if k > 0 else (None if hi_v is None else k * hi_v + off)
-        hi = (None if hi_v is None else k * hi_v + off) if k > 0 else (None if lo_v is None else k * lo_v + off)
+            elif f[0] == "le":
+                fact_terms, c = f[1]
+                if len(fact_terms) != 1:
+                    continue
+                v, k = fact_terms[0]
+                if k > 0:
+                    b = (-c) // k
+                    atom_hi[v] = min(atom_hi[v], b) if v in atom_hi else b
+                elif k < 0:
+                    m = -k
+                    b = (c + m - 1) // m
+                    atom_lo[v] = max(atom_lo[v], b) if v in atom_lo else b
+        lo, hi = off, off
+        for v, k in terms:
+            range_lo, range_hi = self.ranges.get(v, (None, None))
+            if range_lo is not None and abs(range_lo) > 1_000_000_000:
+                range_lo = None
+            if range_hi is not None and abs(range_hi) > 1_000_000_000:
+                range_hi = None
+            if v in atom_lo:
+                range_lo = atom_lo[v] if range_lo is None else max(range_lo, atom_lo[v])
+            if v in atom_hi:
+                range_hi = atom_hi[v] if range_hi is None else min(range_hi, atom_hi[v])
+            if k > 0:
+                lo = None if lo is None or range_lo is None else lo + k * range_lo
+                hi = None if hi is None or range_hi is None else hi + k * range_hi
+            else:
+                lo = None if lo is None or range_hi is None else lo + k * range_hi
+                hi = None if hi is None or range_lo is None else hi + k * range_lo
         if lo is not None and abs(lo) > 1_000_000_000:
             lo = None
         if hi is not None and abs(hi) > 1_000_000_000:

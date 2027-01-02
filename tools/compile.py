@@ -40,7 +40,7 @@ def suffix(kind: str, target: str) -> str:
 def compiler() -> str:
     """This compiler, this Python and this clang: a test or build may end differently with another one."""
     root = Path(__file__).resolve().parents[1]
-    made_of = sorted(f for part in ("core", "syntax", "sema", "interp", "codegen", "runtime", "std", "extensions", "tools") for f in (root / part).rglob("*")
+    made_of = sorted(f for part in ("core", "syntax", "sema", "interp", "mir", "codegen", "runtime", "std", "extensions", "tools") for f in (root / part).rglob("*")
                      if f.suffix in (".py", ".c", ".cpp", ".klo"))
     return digest(sys.version, *((f.name, sha256(f.read_bytes()).hexdigest()) for f in made_of))
 
@@ -86,7 +86,7 @@ def compile_program(checked: Checked, out: Path, kind: str, *, target: str, cpu:
     """Write `out`; returns what there is to say about it."""
     typed, arm, debug = checked.typed, target.endswith("arm64"), profile == "debug"
     cpu = cpu or ("neon" if arm else "avx2")
-    flags = [f"--target={TRIPLES[target]}", "-fPIC", "-fvisibility=hidden"] if target in TRIPLES else []
+    flags = [f"--target={TRIPLES[target]}", *(["-fPIC", "-fvisibility=hidden"] if target != "win64" else [])] if target in TRIPLES else []
     flags.append(("-march=armv8-a" if cpu == "generic" else "-march=armv8-a+simd") if arm else "-mavx2" if cpu == "avx2" else "-march=x86-64")
     races = sanitize == "thread" and target == "win64"
     if races:  # it does not look at uses of more than 16 bytes

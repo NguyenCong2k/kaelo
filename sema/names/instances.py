@@ -15,6 +15,7 @@ from sema.common import is_numeric_lit
 from core.templates import KNOWN, fill, with_types
 from core.types import TypeNode, args_of, is_a, parse_fn_ptr_type, type_node
 from sema.names.namespace import ResolutionError
+from sema.names.constants import default_helper_name
 
 
 class _InstancesMixin:
@@ -117,7 +118,8 @@ class _InstancesMixin:
         supplied = {p.name for p, _a in ordered}
         for p in params:
             if p.name not in supplied and p.default is not None:
-                ordered.append((p, self._default(p.default, p.type, unit_id, f"{fn.name}__{p.name}", e)))
+                helper = default_helper_name(f"{unit_id}:{fn.name}", f"{fn.name}__{p.name}")
+                ordered.append((p, self._default(p.default, p.type, unit_id, helper, e)))
         return ordered
 
     def _resolve_generic(self, e: Call, where, scopes, expected) -> str:

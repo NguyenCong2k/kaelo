@@ -6,6 +6,7 @@ import json
 
 from core.tree import Call, EnumInit, Function, MethodCall, StructLit, Var, canonical_json, walk
 from core.types import type_node
+from core.diagnostics import ErrorCode
 from sema.facts.analysis import find_finite_slice_params
 from sema.names.namespace import ResolutionError
 
@@ -17,11 +18,17 @@ def check_contract_clauses(checker, fn: Function, scopes, ens_scopes) -> tuple[s
     now.mutable.update(dict.fromkeys(given, False))  # a contract only looks at them
     now.contract = "require"
     for clause in fn.requires:
-        checker.check_expr(clause, scopes, expected="bool")
+        got = checker.check_expr(clause, scopes, expected="bool")
+        if got != "bool":
+            checker.error(ErrorCode.E207_NON_BOOL_CONDITION,
+                          f"'require' needs a bool, got {got}", clause)
     finite_slice_params = find_finite_slice_params(checker, fn)
     now.contract = "ensure"
     for clause in fn.ensures:
-        checker.check_expr(clause, ens_scopes, expected="bool")
+        got = checker.check_expr(clause, ens_scopes, expected="bool")
+        if got != "bool":
+            checker.error(ErrorCode.E207_NON_BOOL_CONDITION,
+                          f"'ensure' needs a bool, got {got}", clause)
     now.contract = ""
     now.mutable.update(mutable)
     return finite_slice_params

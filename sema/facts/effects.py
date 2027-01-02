@@ -134,6 +134,11 @@ def _in_contracts(typed, runs, found) -> list[Diagnostic]:
                 says(x, f"a contract only computes, and this uses {', '.join(sorted(more))}", "leave it out: check that in the function itself")
             elif tf.fn_ptr_calls.get(x.node_id, {}).get("kind") == "indirect":
                 says(x, "a contract only computes, and what this function does is not known", "call a function by its own name")
+            elif unknown := next((c for c in sorted(reached(callees, runs))
+                                  if any(info.get("kind") == "indirect"
+                                         for info in getattr(typed.functions[c], "fn_ptr_calls", {}).values())), None):
+                says(x, f"a contract only computes, and a call through a function value in '{typed.functions[unknown].ast.name}' is not known",
+                     "call a function by its own name")
             elif callee := next((c for c in sorted(callees) if name in reached({c}, runs)), None):
                 again = "" if callee == name else f", and it calls '{tf.ast.name}' again"
                 says(x, f"the contract of '{tf.ast.name}' calls '{typed.functions[callee].ast.name}'{again}: that would never end",

@@ -31,7 +31,7 @@ def projects() -> list[Path]:
 
 def compiler_now() -> str:
     """Another compiler makes another library."""
-    files = [(e.path, e.stat().st_mtime_ns, e.stat().st_size) for part in ("codegen", "core", "extensions", "runtime", "sema", "std", "syntax", "tools")
+    files = [(e.path, e.stat().st_mtime_ns, e.stat().st_size) for part in ("codegen", "core", "extensions", "mir", "runtime", "sema", "std", "syntax", "tools")
              for at, _, _ in os.walk(COMPILER / part) for e in os.scandir(at) if e.name.endswith((".py", ".c", ".cpp", ".klo"))]
     return sha256(repr((sys.version_info[:2], sorted(files))).encode()).hexdigest()
 

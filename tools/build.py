@@ -37,6 +37,8 @@ def build(ns) -> int:
     kind = ns.emit or (KINDS.get(out.suffix) if ns.out else None) or (project.emit if project else "exe" if is_program else "dll")
     if kind == "exe" and not is_program:
         refuse("a program needs a 'main'", "write 'fn main() { ... }', or build a library with --emit=dll")
+    if ns.emit and not ns.out and out is not None:
+        out = out.with_suffix(suffix(kind, target))
     out = out or Path(front.path).with_suffix(suffix(kind, target))
     languages = [x for x in ("cs", "py") if x in (ns.bindgen.split(",") if ns.bindgen else project.bindgen_targets if project else ())]
     if ns.bindgen and len(languages) != len(set(ns.bindgen.split(","))):
