@@ -62,15 +62,15 @@ def _is_vec(typ: str | None) -> bool:
 def _vec_elem_supported(elem: str | None, typed) -> bool:
     if elem is None:
         return False
-    if _is_scalar(elem) or elem == "String":
+    if _is_scalar(elem) or elem in ("Str", "String"):
         return True
     if _is_slice(elem):
-        return False
+        return _vec_elem_supported(slice_elem(elem), typed)
     if _is_vec(elem):
         return _vec_elem_supported(vec_elem(elem), typed)
     if typed is None:
         return False
-    if typed.lies_in_memory(elem) or elem == "Arena" or is_shared(elem):
+    if elem == "Arena" or is_shared(elem):
         return False
     if _is_data(elem, typed):
         return True
@@ -135,7 +135,8 @@ def _is_data(typ: str | None, typed) -> bool:
 
 def _is_memory(typ: str | None, typed) -> bool:
     """Aggregate values the AST ABI passes by address (arrays and what contains one)."""
-    return bool(typ) and typed.lies_in_memory(typ) and _is_data(typ, typed)
+    return bool(typ) and typed.lies_in_memory(typ) and (
+        _is_data(typ, typed) or _vec_elem_supported(typ, typed))
 
 
 def _is_value(typ: str | None, typed) -> bool:
@@ -178,8 +179,7 @@ def _precheck(emitter, tf) -> str | None:
     if of_library(tf.ast.span):
         return "library function"
     if tf.ast.return_type not in (None, "void") and not (
-            _is_data(tf.ast.return_type, typed)
-            or (_is_vec(tf.ast.return_type) and _vec_elem_supported(vec_elem(tf.ast.return_type), typed))):
+            _is_data(tf.ast.return_type, typed) or _vec_elem_supported(tf.ast.return_type, typed)):
         return f"return type {tf.ast.return_type}"
     for p in tf.ast.params:
         pt = tf.param_types.get(p.node_id, p.type)
@@ -195,6 +195,9 @@ def _precheck(emitter, tf) -> str | None:
         elif _is_vec(pt):
             if not _vec_elem_supported(vec_elem(pt), typed):
                 return f"parameter {p.name} type {pt}"
+            if p.mode not in ("", "read", "inout"):
+                return f"parameter {p.name} mode {p.mode!r}"
+        elif _vec_elem_supported(pt, typed):
             if p.mode not in ("", "read", "inout"):
                 return f"parameter {p.name} mode {p.mode!r}"
         elif _is_data(pt, typed) and not is_owned_type(pt, typed.owning_structs):
@@ -237,7 +240,9 @@ class _Gate:
         return dest not in locs or locs[dest].typ != typ
 
     def value_type(self, t: str | None) -> bool:
-        return _is_scalar(t) or (_is_plain(t) if self.typed is None else _is_value(t, self.typed))
+        if self.typed is None:
+            return _is_scalar(t) or _is_plain(t)
+        return _is_scalar(t) or _is_value(t, self.typed) or _vec_elem_supported(t, self.typed)
 
     def memory_type(self, t: str | None) -> bool:
         return self.typed is not None and _is_memory(t, self.typed)
@@ -392,6 +397,35 @@ def _gate_callable(ctx: _Gate, instr):
     return None
 
 
+def _gate_text(ctx: _Gate, instr):
+    from mir.ir import TextConvert, TextEqual, TextLength
+    typed, locals_ = ctx.typed, ctx.locals
+    if typed is None:
+        return "text requires a typed program"
+    if isinstance(instr, TextLength):
+        src = locals_.get(instr.source)
+        dest = locals_.get(instr.dest)
+        if instr.operand_typ not in ("Str", "String") or src is None or src.typ != instr.operand_typ:
+            return "TextLength source type"
+        if dest is None or dest.typ != "usize":
+            return "TextLength destination type"
+    elif isinstance(instr, TextEqual):
+        left, right = locals_.get(instr.left), locals_.get(instr.right)
+        dest = locals_.get(instr.dest)
+        if left is None or right is None or left.typ not in ("Str", "String") \
+                or right.typ not in ("Str", "String"):
+            return "TextEqual operand type"
+        if dest is None or dest.typ != "bool":
+            return "TextEqual destination type"
+    elif isinstance(instr, TextConvert):
+        src, dest = locals_.get(instr.source), locals_.get(instr.dest)
+        if instr.from_typ not in ("Str", "String") or instr.to_typ not in ("Str", "String"):
+            return "TextConvert type"
+        if src is None or dest is None or src.typ != instr.from_typ or dest.typ != instr.to_typ:
+            return "TextConvert endpoints"
+    return None
+
+
 def _gate_scalar(instr):
     from mir.ir import Binary as MBinary, Cast as MCast, Compare as MCompare, Unary as MUnary
     if isinstance(instr, MBinary):
@@ -483,7 +517,7 @@ def _gate_builtin_slice(ctx: _Gate, instr):
             elem = array_parts(recv.typ)[0]
         else:
             return "__iter_item receiver type"
-        if not (_is_data(elem, typed) or _vec_type_ok(elem, typed)) \
+        if not _vec_elem_supported(elem, typed) \
                 or instr.result_typ != elem \
                 or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
             return "__iter_item element type"
@@ -575,8 +609,11 @@ def _gate_builtin_index(ctx: _Gate, instr):
     if idx is None or not _is_int(idx.typ):
         return f"{instr.kind} index type"
     meta = dict(instr.meta)
+    internal = bool(meta.get("internal")) and is_vec
+    if meta.get("internal") and not is_vec:
+        return f"{instr.kind} internal access on non-Vec"
     site = meta.get("check_site")
-    if type(site) is not int or site not in evidence:
+    if not internal and (type(site) is not int or site not in evidence):
         return f"{instr.kind} lacks check_site evidence"
     if instr.kind == "__getitem":
         if instr.result_typ != elem or instr.dest is None:
@@ -599,6 +636,15 @@ VEC_OWNED_KINDS = ("vec_new", "vec_push", "vec_pop", "vec_clear", "vec_reserve",
                    "vec_truncate", "vec_swap", "vec_swap_remove", "vec_clone", "deep_clone", "__clone",
                    "vec_try_pop", "vec_resize", "vec_reverse", "vec_extend_from_slice", "vec_sort")
 
+TEXT_PILOT_KINDS = frozenset({
+    "lib_new", "lib_from_str", "lib_str_clone", "lib_as_str", "lib_as_bytes",
+    "lib_push_str", "lib_push_i64", "lib_push_u64", "lib_push_byte", "lib_push_word",
+    "lib_word_at", "lib_str_contains", "lib_str_starts_with", "lib_str_ends_with",
+    "lib_cmp", "lib_eq", "lib_trim", "lib_cut", "lib_split",
+    "lib_text_i64", "lib_text_u64",
+    "lib_print_str", "lib_println_str", "lib_eprintln",
+})
+
 
 def _gate_owned(ctx: _Gate, instr):
     from mir.ir import Drop, Forget, Move
@@ -607,13 +653,13 @@ def _gate_owned(ctx: _Gate, instr):
         dest, source = locals_.get(instr.dest), locals_.get(instr.source)
         if dest is None or source is None:
             return "move of unknown local"
-        if not _vec_type_ok(dest.typ, ctx.typed) or dest.typ != source.typ:
+        if not _vec_elem_supported(dest.typ, ctx.typed) or dest.typ != source.typ:
             return f"move of {dest.typ} outside pilot"
         return None
     loc = locals_.get(instr.local)
     if loc is None:
         return f"{type(instr).__name__.lower()} of unknown local"
-    if not loc.owned or not _vec_type_ok(loc.typ, ctx.typed):
+    if not loc.owned or not _vec_elem_supported(loc.typ, ctx.typed):
         return f"{type(instr).__name__.lower()} of {loc.typ} outside pilot"
     return None
 
@@ -810,7 +856,42 @@ def _gate_builtin_sort_by(ctx: _Gate, instr):
     return None
 
 
+def _gate_builtin_clone_value(ctx: _Gate, instr):
+    typed, locals_ = ctx.typed, ctx.locals
+    if not instr.has_receiver or len(instr.args) != 1 or instr.dest is None:
+        return f"{instr.kind} signature"
+    recv = locals_.get(instr.args[0])
+    dest = locals_.get(instr.dest)
+    if recv is None or dest is None or dest.typ != recv.typ or instr.result_typ != recv.typ:
+        return f"{instr.kind} types"
+    if typed is None or not _vec_elem_supported(recv.typ, typed):
+        return f"{instr.kind} type {recv.typ}"
+    if is_owned_type(recv.typ, typed.owning_structs):
+        from sema.common import can_clone
+        if not can_clone(recv.typ, typed.structs, typed.enums):
+            return f"{instr.kind} type cannot clone"
+    return None
+
+
+def _gate_builtin_text(ctx: _Gate, instr):
+    typed, locals_ = ctx.typed, ctx.locals
+    if typed is None:
+        return f"{instr.kind} requires a typed program"
+    for lid in (*instr.args, *(() if instr.dest is None else (instr.dest,))):
+        loc = locals_.get(lid)
+        if loc is None or not (_vec_elem_supported(loc.typ, typed) or _is_slice(loc.typ)):
+            return f"{instr.kind} local type"
+    return None
+
+
 def _gate_builtin(ctx: _Gate, instr):
+    if instr.kind in TEXT_PILOT_KINDS:
+        return _gate_builtin_text(ctx, instr)
+    if instr.kind in ("__clone", "vec_clone", "deep_clone"):
+        recv = ctx.locals.get(instr.args[0]) if instr.has_receiver and instr.args else None
+        if recv is not None and _is_vec(recv.typ):
+            return _gate_builtin_vec(ctx, instr)
+        return _gate_builtin_clone_value(ctx, instr)
     if instr.kind == "lib_sort_by":
         return _gate_builtin_sort_by(ctx, instr)
     if instr.kind == "vec_sort":
@@ -833,16 +914,16 @@ _GATE_HANDLERS = {}
 
 
 def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
-    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, Return, Trap, Unary as MUnary, Unreachable
+    from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, Return, TextConvert, TextEqual, TextLength, Trap, Unary as MUnary, Unreachable
     ctx = _Gate(typed, evidence)
     if fn.return_type is not None and not (ctx.data_type(fn.return_type)
                                            or _vec_type_ok(fn.return_type, typed)):
         return f"return type {fn.return_type}"
     locals_ = ctx.locals = {loc.id: loc for loc in fn.locals}
     for loc in fn.locals:
-        if loc.owned and not _vec_type_ok(loc.typ, typed):
+        if loc.owned and not _vec_elem_supported(loc.typ, typed):
             return f"owned local {loc.name} ({loc.typ})"
-        if not (ctx.data_type(loc.typ) or _is_slice(loc.typ) or _vec_type_ok(loc.typ, typed)):
+        if not (ctx.data_type(loc.typ) or _is_slice(loc.typ)):
             return f"local {loc.name} type {loc.typ}"
     modes = fn.param_modes or ("",) * len(fn.params)
     for pid, mode in zip(fn.params, modes):
@@ -850,11 +931,12 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
         if loc is None:
             return f"missing parameter local {pid}"
         if mode == "inout" and not _is_slice(loc.typ) and not ctx.data_type(loc.typ) \
-                and not _vec_type_ok(loc.typ, typed):
+                and not _vec_elem_supported(loc.typ, typed):
             return f"inout parameter {loc.name} type {loc.typ}"
     allowed = (Const, Copy, Alias, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast, Builtin, MCall,
                FnRef, Invoke, MakeStruct, GetField, MakeTuple, GetTuple,
                MakeEnum, EnumTest, GetVariantField,
+               TextConvert, TextEqual, TextLength,
                Jump, Branch, Return, Unreachable)
     global _GATE_HANDLERS
     if not _GATE_HANDLERS:
@@ -864,6 +946,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
             GetVariantField: _gate_aggregate, FnRef: _gate_callable, Invoke: _gate_callable,
             MCall: _gate_callable, MBinary: _gate_scalar, MUnary: _gate_scalar, MCompare: _gate_scalar,
             MCast: _gate_scalar, Builtin: _gate_builtin,
+            TextConvert: _gate_text, TextEqual: _gate_text, TextLength: _gate_text,
             Move: _gate_owned, Drop: _gate_owned, Forget: _gate_owned,
         })
     for block in fn.blocks:
@@ -1014,6 +1097,7 @@ class _MirPilot:
         self.functions = functions or {}
         self.no_debug = False
         self.sort_ctx_size = 0
+        self.text_scratch: dict[int, str] = {}
         # Contract decisions come from the same ContractPlan as AST codegen; the
         # MIR lowering already applied the selected clause indices to the CFG.
         if note_decisions:
@@ -1129,7 +1213,7 @@ class _MirPilot:
 
     def _load(self, lid: int) -> str:
         loc = self.locals[lid]
-        if (not self._value_type(loc.typ) and not _is_vec(loc.typ)) or _is_slice(loc.typ) or self._mem(loc.typ):
+        if not _vec_elem_supported(loc.typ, self.em.typed) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar load of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         if lid in self.refs:
@@ -1138,7 +1222,7 @@ class _MirPilot:
 
     def _store(self, lid: int, value: str):
         loc = self.locals[lid]
-        if (not self._value_type(loc.typ) and not _is_vec(loc.typ)) or _is_slice(loc.typ) or self._mem(loc.typ):
+        if not _vec_elem_supported(loc.typ, self.em.typed) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar store of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         ptr = self.addr(lid) if lid in self.refs else self.slot[lid]
@@ -1213,7 +1297,7 @@ class _MirPilot:
             self._store_slice(dest, p, n)
         elif self._mem(typ):
             self._memcpy(self.addr(dest), self.addr(source), typ)
-        elif self._value_type(typ) or _is_vec(typ):
+        elif _vec_elem_supported(typ, self.em.typed):
             self._store(dest, self._load(source))
         else:
             raise _PilotUnsupported(f"copy of {typ}")
@@ -1321,9 +1405,12 @@ def _emit_function(p: _MirPilot, symbol: str | None = None) -> list[str]:
         f"define internal {ret_attr}{ret_ll} {sym}({', '.join(params_ll)}) #0{dbg_hdr} {{",
     ]
     p.sort_ctx_size = _sort_context_size(p)
+    p.text_scratch = _text_scratch_slots(p)
     allocas = ["%mloop = alloca i64, align 8"]
     if p.sort_ctx_size > 0:
         allocas.append(f"%msortctx = alloca [{p.sort_ctx_size} x i8], align 8")
+    for name in p.text_scratch.values():
+        allocas.append(f"{name} = alloca [3 x i64], align 8")
     for loc in fn.locals:
         if loc.id in p.refs:
             allocas.append(f"{p.slot[loc.id]} = alloca ptr, align 8")
@@ -1346,7 +1433,7 @@ def _emit_function(p: _MirPilot, symbol: str | None = None) -> list[str]:
                     continue
                 if p._mem(loc.typ):
                     p.line(f"store ptr {p.slot[loc.id]}_d, ptr {p.slot[loc.id]}, align 8")
-                elif _is_vec(loc.typ):
+                elif em.owns(loc.typ) and not _is_slice(loc.typ):
                     p.line(f"store {em.ll_type(loc.typ)} zeroinitializer, ptr {p.slot[loc.id]}, align 8")
             if em.debug_info is not None and p.dbg_scope is not None:
                 for line in _debug_local_declarations(p):
@@ -1607,8 +1694,12 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
         return
     if isinstance(instr, EnumTest):
         et = em.ll_type(instr.typ)
-        value = p._load(instr.obj)
-        tag = p.let(f"extractvalue {et} {value}, 0", "etag")
+        if p._mem(instr.typ) or instr.obj in p.refs:
+            base = p.addr(instr.obj)
+            tag = p.let(f"load i32, ptr {base}, align 4", "etag")
+        else:
+            value = p._load(instr.obj)
+            tag = p.let(f"extractvalue {et} {value}, 0", "etag")
         test = p.let(f"icmp eq i32 {tag}, {instr.variant}", "etst")
         p._store(instr.dest, test)
         return
@@ -1761,11 +1852,45 @@ def _emit_calls(p: _MirPilot, instr) -> None:
         return
 
 
+def _emit_text(p: _MirPilot, instr) -> None:
+    from mir.ir import TextConvert, TextEqual, TextLength
+    em = p.em
+
+    def handle(lid: int) -> str:
+        typ = p.locals[lid].typ
+        if typ not in ("Str", "String"):
+            raise _PilotUnsupported(f"text operand {typ}")
+        return p._load(lid)
+
+    if isinstance(instr, TextLength):
+        h = handle(instr.source)
+        ptr = p.let(f"inttoptr i64 {h} to ptr", "tptr")
+        length = p.let(f"load i64, ptr {ptr}, align 8", "tlen")
+        p._store(instr.dest, length)
+    elif isinstance(instr, TextEqual):
+        left, right = handle(instr.left), handle(instr.right)
+        cmp = p.let(f"call i32 @text_cmp(i64 {left}, i64 {right})", "tcmp")
+        eq = p.let(f"icmp eq i32 {cmp}, 0", "teq")
+        p._store(instr.dest, eq)
+    elif isinstance(instr, TextConvert):
+        h = handle(instr.source)
+        if instr.to_typ == "String":
+            h = p.let(f"call i64 @text_copy(i64 {h})", "tcopy")
+        p._store(instr.dest, h)
+
+
 def _emit_values(p: _MirPilot, instr) -> None:
     from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Move, Unary as MUnary
 
     em = p.em
     if isinstance(instr, Const):
+        if instr.typ in ("Str", "String"):
+            from codegen.library import text_constant
+            value = text_constant(em.result, instr.value)
+            if instr.typ == "String":
+                value = p.let(f"call i64 @text_copy(i64 {value})", "tcst")
+            p._store(instr.dest, value)
+            return
         p._store(instr.dest, p._literal(instr.typ, instr.value))
         return
     if isinstance(instr, Alias):
@@ -1864,16 +1989,18 @@ def _emit_values(p: _MirPilot, instr) -> None:
         return
     if isinstance(instr, Drop):
         loc = p.locals[instr.local]
-        if not (loc.owned and _is_vec(loc.typ)):
+        if not (loc.owned and _vec_elem_supported(loc.typ, em.typed)):
             raise _PilotUnsupported(f"drop of {loc.typ}")
-        _vec_drop(p, instr.local)
+        if _is_vec(loc.typ):
+            _vec_drop(p, instr.local)
+        else:
+            _elem_drop_at(p, p.addr(instr.local), loc.typ)
         return
     if isinstance(instr, Forget):
         loc = p.locals[instr.local]
-        if not (loc.owned and _is_vec(loc.typ)):
+        if not (loc.owned and _vec_elem_supported(loc.typ, em.typed)):
             raise _PilotUnsupported(f"forget of {loc.typ}")
-        vt, slot, _gd, _gl, _gc = _vec_header(p, instr.local)
-        p.line(f"store {vt} zeroinitializer, ptr {slot}, align 8")
+        p._zero_local(instr.local, loc.typ)
         return
     if isinstance(instr, MCast):
         v = p._load(instr.source)
@@ -2006,14 +2133,24 @@ def _vec_reverse(p: _MirPilot, data: str, length: str, elem: str) -> None:
 def _vec_move(p: _MirPilot, dest: int, source: int) -> None:
     if dest == source:
         return
-    loc = p.locals[dest]
-    if not _is_vec(loc.typ):
-        raise _PilotUnsupported(f"move of {loc.typ}")
-    vt = p.em.ll_type(loc.typ)
+    typ = p.locals[dest].typ
+    if not _vec_elem_supported(typ, p.em.typed):
+        raise _PilotUnsupported(f"move of {typ}")
+    if _is_slice(typ):
+        sp, sn = p._slice_of(source)
+        p._store_slice(dest, sp, sn)
+        p._store_slice(source, "null", "0")
+        return
+    ll = p.em.ll_type(typ)
+    align = p.em.align_of(typ)
     dst, src = p.addr(dest), p.addr(source)
-    value = p.let(f"load {vt}, ptr {src}, align 8", "vmv")
-    p.line(f"store {vt} {value}, ptr {dst}, align 8")
-    p.line(f"store {vt} zeroinitializer, ptr {src}, align 8")
+    if p._mem(typ):
+        p._memcpy(dst, src, typ)
+        p.line(f"store {ll} zeroinitializer, ptr {src}, align {align}")
+        return
+    value = p.let(f"load {ll}, ptr {src}, align {align}", "vmv")
+    p.line(f"store {ll} {value}, ptr {dst}, align {align}")
+    p.line(f"store {ll} zeroinitializer, ptr {src}, align {align}")
 
 
 def _vec_drop(p: _MirPilot, lid: int) -> None:
@@ -2310,18 +2447,33 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
         raise _PilotUnsupported(f"builtin {kind}")
 
 
-def _capture_layout(em, fn) -> tuple[list[tuple[str, int, int, int]], int]:
+def _capture_layout(em, fn) -> tuple[list[tuple[str, str, int, int, int]], int]:
     locals_ = fn.local_map()
+    modes = fn.param_modes or ("",) * len(fn.params)
     out = []
     offset = 0
-    for pid in fn.params[2:]:
+    for index, pid in enumerate(fn.params[2:], 2):
         typ = locals_[pid].typ
-        size, align = em.elem_size_align(typ)
-        align = max(1, align)
+        mode = modes[index] if index < len(modes) else ""
+        if mode == "inout":
+            size, align = 8, 8
+        else:
+            size, align = em.elem_size_align(typ)
+            align = max(1, align)
         offset = (offset + align - 1) // align * align
-        out.append((typ, offset, size, align))
+        out.append((typ, mode, offset, size, align))
         offset += size
     return out, offset
+
+
+def _text_scratch_slots(p: _MirPilot) -> dict[int, str]:
+    from mir.ir import Builtin
+    out: dict[int, str] = {}
+    for block in p.blocks:
+        for instr in block.instructions:
+            if isinstance(instr, Builtin) and instr.kind in ("lib_trim", "lib_cut"):
+                out[id(instr)] = f"%mtext{len(out)}"
+    return out
 
 
 def _sort_context_size(p: _MirPilot) -> int:
@@ -2364,11 +2516,15 @@ def _ensure_sort_helpers(p: _MirPilot, closure_name: str, elem: str) -> tuple[st
             f"  %av = load {ll}, ptr %a, align {align}",
             f"  %bv = load {ll}, ptr %b, align {align}",
         ]
-        for i, (ctype, off, _size, calign) in enumerate(layout):
-            cl = em.ll_type(ctype)
+        for i, (ctype, mode, off, _size, calign) in enumerate(layout):
             wrapper.append(f"  %cp{i}_p = getelementptr inbounds i8, ptr %c, i64 {off}")
-            wrapper.append(f"  %cp{i} = load {cl}, ptr %cp{i}_p, align {calign}")
-            call_args.append(f"{cl} {c_ext(ctype)}%cp{i}")
+            if mode == "inout":
+                wrapper.append(f"  %cp{i} = load ptr, ptr %cp{i}_p, align 8")
+                call_args.append(f"ptr %cp{i}")
+            else:
+                cl = em.ll_type(ctype)
+                wrapper.append(f"  %cp{i} = load {cl}, ptr %cp{i}_p, align {calign}")
+                call_args.append(f"{cl} {c_ext(ctype)}%cp{i}")
         wrapper.append(f"  %r = call {c_ext('i32')}i32 {cmp_name}({', '.join(call_args)})")
         wrapper.append("  %lt = icmp slt i32 %r, 0")
         wrapper.append("  ret i1 %lt")
@@ -2410,12 +2566,15 @@ def _emit_builtin_sort_by(p: _MirPilot, instr) -> None:
         if total > p.sort_ctx_size:
             raise _PilotUnsupported("sort_by context size")
         ctx = "%msortctx"
-        for i, (ctype, off, _size, align) in enumerate(layout):
+        for i, (ctype, mode, off, _size, align) in enumerate(layout):
             lid = instr.args[1 + i]
-            val = p._raw_load(lid, ctype)
             dest = p.let(f"getelementptr inbounds [{p.sort_ctx_size} x i8], ptr %msortctx, "
                          f"i64 0, i64 {off}", "scap")
-            p.line(f"store {em.ll_type(ctype)} {val}, ptr {dest}, align {align}")
+            if mode == "inout":
+                p.line(f"store ptr {p.addr(lid)}, ptr {dest}, align 8")
+            else:
+                val = p._raw_load(lid, ctype)
+                p.line(f"store {em.ll_type(ctype)} {val}, ptr {dest}, align {align}")
     _less, sort_name = _ensure_sort_helpers(p, closure, elem)
     p.line(f"call void {sort_name}(ptr {ctx}, ptr {data}, i64 {ln}, i64 64, ptr null)")
 
@@ -2613,17 +2772,22 @@ def _emit_builtin_index(p: _MirPilot, instr) -> None:
         p._receive_ptr(instr.dest, ptr_to, elem_typ)
         return
     meta = dict(instr.meta)
-    site = meta["check_site"]
-    node = p.nodes.get(site)
-    if not isinstance(node, Index):
-        raise _PilotUnsupported("bounds check_site is not an Index node")
-    check, reason, certificate = p._bounds(site)
-    if check:
+    internal = bool(meta.get("internal"))
+    if internal:
         bad = p.let(f"icmp uge i64 {idx}, {length}", "oob")
-        p.guard(bad, "index out of bounds", node)
-    extra = {"in_clear_plan": 0} if em.profile != "debug" and check else None
-    em.record_bounds_decision(node, "removed" if not check else "kept", reason,
-                              extra=extra, mir_certificate=certificate)
+        p.guard(bad, "index out of bounds", p.em.fn)
+    else:
+        site = meta["check_site"]
+        node = p.nodes.get(site)
+        if not isinstance(node, Index):
+            raise _PilotUnsupported("bounds check_site is not an Index node")
+        check, reason, certificate = p._bounds(site)
+        if check:
+            bad = p.let(f"icmp uge i64 {idx}, {length}", "oob")
+            p.guard(bad, "index out of bounds", node)
+        extra = {"in_clear_plan": 0} if em.profile != "debug" and check else None
+        em.record_bounds_decision(node, "removed" if not check else "kept", reason,
+                                  extra=extra, mir_certificate=certificate)
     alias_place = bool(meta.get("alias")) and instr.kind == "__getitem"
     if is_arr:
         if instr.kind == "__setitem":
@@ -2669,9 +2833,169 @@ def _emit_builtin_index(p: _MirPilot, instr) -> None:
     return
 
 
+def _emit_clone_value(p: _MirPilot, instr) -> None:
+    em = p.em
+    recv = instr.args[0]
+    typ = p.locals[recv].typ
+    src, dst = p.addr(recv), p.addr(instr.dest)
+    if p._mem(typ):
+        p._memcpy(dst, src, typ)
+    else:
+        ll, align = em.ll_type(typ), em.align_of(typ)
+        value = p.let(f"load {ll}, ptr {src}, align {align}", "vcl")
+        p.line(f"store {ll} {value}, ptr {dst}, align {align}")
+    if em.owns(typ):
+        fn = _elem_glue(p, typ, True)
+        if fn != "null":
+            p.line(f"call void {fn}(ptr {dst})")
+
+
+def _emit_builtin_text(p: _MirPilot, instr) -> None:
+    em = p.em
+    kind = instr.kind
+
+    def handle(lid: int) -> str:
+        typ = p.locals[lid].typ
+        if typ not in ("Str", "String"):
+            raise _PilotUnsupported(f"{kind} text operand {typ}")
+        return p._load(lid)
+
+    def integer(lid: int) -> str:
+        loc = p.locals[lid]
+        if not _is_int(loc.typ):
+            raise _PilotUnsupported(f"{kind} integer operand {loc.typ}")
+        return p._to_i64(p._load(lid), loc.typ)
+
+    if kind == "lib_new":
+        value = p.let("call i64 @text_make(ptr null, i64 0)", "tnew")
+        p._store(instr.dest, value)
+        return
+    if kind in ("lib_from_str", "lib_str_clone"):
+        value = p.let(f"call i64 @text_copy(i64 {handle(instr.args[0])})", "tcopy")
+        p._store(instr.dest, value)
+        return
+    if kind == "lib_as_str":
+        value = handle(instr.args[0])
+        if instr.result_typ == "String":
+            value = p.let(f"call i64 @text_copy(i64 {value})", "tcopy")
+        p._store(instr.dest, value)
+        return
+    if kind == "lib_as_bytes":
+        recv_h = handle(instr.args[0])
+        tp = p.let(f"inttoptr i64 {recv_h} to ptr", "tbp")
+        length = p.let(f"load i64, ptr {tp}, align 8", "tblen")
+        pp = p.let(f"getelementptr inbounds i8, ptr {tp}, i64 16", "tbp2")
+        bp = p.let(f"load ptr, ptr {pp}, align 8", "tbptr")
+        p._store_slice(instr.dest, bp, length)
+        return
+    if kind == "lib_push_str":
+        recv_h = handle(instr.args[0])
+        part_h = handle(instr.args[1])
+        p.line(f"call void @text_push(i64 {recv_h}, i64 {part_h})")
+        return
+    if kind in ("lib_push_i64", "lib_push_u64"):
+        recv_h = handle(instr.args[0])
+        arg = integer(instr.args[1])
+        fn = "text_i64" if kind == "lib_push_i64" else "text_u64"
+        p.let(f"call i64 @{fn}(i64 {arg}, i64 {recv_h})", "tpush")
+        return
+    if kind == "lib_push_byte":
+        recv_h = handle(instr.args[0])
+        loc = p.locals[instr.args[1]]
+        val = p._load(instr.args[1])
+        ll = em.ll_type(loc.typ)
+        if ll != "i8":
+            if ll == "i1":
+                val = p.let(f"zext i1 {val} to i8", "tbyte")
+            elif int_bits(loc.typ) <= 8:
+                val = p.let(f"trunc {ll} {val} to i8", "tbyte")
+            else:
+                val = p.let(f"trunc {ll} {val} to i8", "tbyte")
+        p.line(f"call void @text_push_byte(i64 {recv_h}, i8 {val})")
+        return
+    if kind == "lib_push_word":
+        recv_h = handle(instr.args[0])
+        arg = integer(instr.args[1])
+        p.line(f"call void @text_push_word(i64 {recv_h}, i64 {arg})")
+        return
+    if kind == "lib_word_at":
+        recv_h = handle(instr.args[0])
+        idx = integer(instr.args[1])
+        val = p.let(f"call i64 @text_word_at(i64 {recv_h}, i64 {idx})", "tword")
+        p._store(instr.dest, val)
+        return
+    if kind in ("lib_str_contains", "lib_str_starts_with", "lib_str_ends_with"):
+        recv_h = handle(instr.args[0])
+        part_h = handle(instr.args[1])
+        fn = {"lib_str_contains": "text_contains", "lib_str_starts_with": "text_starts_with",
+              "lib_str_ends_with": "text_ends_with"}[kind]
+        r = p.let(f"call i32 @{fn}(i64 {recv_h}, i64 {part_h})", "tres")
+        p._store(instr.dest, p.let(f"icmp ne i32 {r}, 0", "tbool"))
+        return
+    if kind == "lib_cmp":
+        a, b = handle(instr.args[0]), handle(instr.args[1])
+        r = p.let(f"call i32 @text_cmp(i64 {a}, i64 {b})", "tcmp")
+        p._store(instr.dest, r)
+        return
+    if kind == "lib_eq":
+        a, b = handle(instr.args[0]), handle(instr.args[1])
+        r = p.let(f"call i32 @text_cmp(i64 {a}, i64 {b})", "tcmp")
+        p._store(instr.dest, p.let(f"icmp eq i32 {r}, 0", "teq"))
+        return
+    if kind in ("lib_trim", "lib_cut"):
+        recv_h = handle(instr.args[0])
+        slot = p.text_scratch.get(id(instr))
+        if slot is None:
+            raise _PilotUnsupported(f"{kind} scratch slot")
+        if kind == "lib_trim":
+            part = p.let(f"call i64 @text_trim(i64 {recv_h}, ptr {slot})", "ttrim")
+        else:
+            lo, hi = integer(instr.args[1]), integer(instr.args[2])
+            part = p.let(f"call i64 @text_cut(i64 {recv_h}, i64 {lo}, i64 {hi}, ptr {slot})", "tcut")
+            p.guard(p.let(f"icmp eq i64 {part}, 0", "tcutbad"),
+                    "text slice out of range or inside a character", p.em.fn)
+        if instr.result_typ == "String":
+            part = p.let(f"call i64 @text_copy(i64 {part})", "tcopy")
+        p._store(instr.dest, part)
+        return
+    if kind == "lib_split":
+        recv_h = handle(instr.args[0])
+        sep_h = handle(instr.args[1])
+        tp = p.let(f"inttoptr i64 {sep_h} to ptr", "tsep")
+        slen = p.let(f"load i64, ptr {tp}, align 8", "tseplen")
+        p.guard(p.let(f"icmp eq i64 {slen}, 0", "tsepempty"),
+                "split() needs a separator that is not empty", p.em.fn)
+        p._zero_local(instr.dest, instr.result_typ)
+        p.line(f"call void @text_split(i64 {recv_h}, i64 {sep_h}, ptr {p.addr(instr.dest)})")
+        return
+    if kind in ("lib_text_i64", "lib_text_u64"):
+        arg = integer(instr.args[0])
+        fn = "text_i64" if kind == "lib_text_i64" else "text_u64"
+        value = p.let(f"call i64 @{fn}(i64 {arg}, i64 0)", "tnum")
+        p._store(instr.dest, value)
+        return
+    if kind in ("lib_print_str", "lib_println_str", "lib_eprintln"):
+        h = handle(instr.args[0])
+        fn = {"lib_print_str": "kaelort_print_str", "lib_println_str": "kaelort_println_str",
+              "lib_eprintln": "eprintln"}[kind]
+        p.line(f"call void @{fn}(i64 {h})")
+        return
+    raise _PilotUnsupported(f"builtin {kind}")
+
+
 def _emit_builtin(p: _MirPilot, instr) -> None:
+    if instr.kind in ("__clone", "vec_clone", "deep_clone"):
+        recv = instr.args[0] if instr.has_receiver and instr.args else None
+        if recv is not None and _is_vec(p.locals[recv].typ):
+            _emit_builtin_vec(p, instr)
+        else:
+            _emit_clone_value(p, instr)
+        return
     if instr.kind == "lib_sort_by":
         _emit_builtin_sort_by(p, instr)
+        return
+    if instr.kind in TEXT_PILOT_KINDS:
+        _emit_builtin_text(p, instr)
         return
     if instr.kind == "vec_sort":
         recv = instr.args[0] if instr.has_receiver and instr.args else None
@@ -2693,12 +3017,14 @@ def _emit_builtin(p: _MirPilot, instr) -> None:
 
 
 def _emit_instr(p: _MirPilot, instr) -> None:
-    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Move, Unary as MUnary
+    from mir.ir import Alias, Binary as MBinary, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, MakeEnum, MakeStruct, MakeTuple, Move, TextConvert, TextEqual, TextLength, Unary as MUnary
 
     if isinstance(instr, (MakeEnum, EnumTest, GetVariantField, MakeStruct, GetField, MakeTuple, GetTuple)):
         _emit_aggregates(p, instr)
     elif isinstance(instr, (FnRef, Invoke, MCall)):
         _emit_calls(p, instr)
+    elif isinstance(instr, (TextConvert, TextEqual, TextLength)):
+        _emit_text(p, instr)
     elif isinstance(instr, (Const, Alias, Copy, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast)):
         _emit_values(p, instr)
     elif isinstance(instr, Builtin):

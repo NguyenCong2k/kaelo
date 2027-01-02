@@ -672,11 +672,160 @@ fn main() -> int {
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
 
+    def test_pilot_option_of_owned_vec_copy_and_try_pop(self):
+        source = """struct P { x: int }
+fn opt_nested(n: int) -> int {
+  var v: [[int]] = []
+  v.push([n, 1])
+  v.push([7])
+  let o: [int]? = v.pop()
+  var s = 0
+  match o { Some(x) => { s = x.len as int * 10 + x[0] }, None => { s = 0 } }
+  let e: [int]? = if v.len == 1 { v.pop() } else { None }
+  var t = 0
+  match e { Some(y) => { t = y[0] }, None => { t = -1 } }
+  let c = o
+  var d = 0
+  match c { Some(z) => { d = z.len as int }, None => { d = 0 } }
+  s + t * 1000 + d * 100 + v.len as int
+}
+fn opt_p(n: int) -> int {
+  var v = [P { x: n }, P { x: 2 }]
+  let o: P? = v.pop()
+  match o { Some(p) => p.x, None => 0 }
+}
+fn main() -> int {
+  print(opt_nested(4), opt_p(9))
+  0
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["opt_nested"])
+        self.assertEqual("mir", result.pilot["opt_p"])
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"optvec_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
+    def test_pilot_sort_by_mutable_capture_box(self):
+        source = """fn cap_mut(n: int) -> int {
+  var k = n
+  var v = [3, 1, 2]
+  v.sort_by(|a, b| if a > k { 1 } else if a < k { -1 } else { 0 })
+  var j = n + 1
+  v.sort_by(|a, b| if a > j { -1 } else if a < j { 1 } else { 0 })
+  v[0] * 100 + v[2] * 10 + k + j
+}
+fn main() -> int {
+  print(cap_mut(2))
+  0
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["cap_mut"])
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"capbox_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
+    def test_pilot_vec_of_fixed_arrays(self):
+        source = """fn arr_elems(n: int) -> int {
+  var v: [[int; 3]] = []
+  v.push([n, 2, 3])
+  v.push([4, 5, 6])
+  let a = v.pop()
+  v[0] = [n + 1, 8, 9]
+  let b = v.swap_remove(0)
+  v.push(a)
+  v.reverse()
+  let p = v.pop()
+  a[0] * 100 + b[1] * 10 + p[2]
+}
+fn main() -> int {
+  print(arr_elems(3))
+  0
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["arr_elems"])
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"arrel_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
+    def test_pilot_text_values_methods_and_formatting(self):
+        source = '''fn lit_len() -> int {
+  let s = "hello"
+  s.len as int
+}
+fn param_len(s: str) -> int {
+  s.len as int
+}
+fn eq_text(a: str, b: str) -> bool {
+  a == b
+}
+fn build(n: int) -> str {
+  var s = ""
+  s.push_str("x")
+  s.push_str(f"{n}")
+  s
+}
+fn cat(a: str, b: str) -> str {
+  a + b
+}
+fn text_more(a: str) -> int {
+  let t = a.trim()
+  let mid = a[1..a.len - 1]
+  let parts = a.split(",")
+  var out = ""
+  for p in parts { out.push_str(p.trim()) }
+  var sum = 0
+  for b in mid.as_bytes() { sum += b as int }
+  t.len as int * 10000 + mid.len as int * 1000 + parts.len as int * 100 + out.len as int * 10 + sum
+}
+fn parse(t: str) -> int {
+  t.len as int + (if t.contains("bc") { 10 } else { 0 }) + (if t.starts_with("a") { 1 } else { 0 })
+}
+fn main() -> int {
+  print(lit_len(), param_len("abc"), eq_text("x", "y"), build(5).len as int,
+        cat("a", "b").len as int, parse("abcd"), text_more(" ab, cd ,ef "))
+  print(build(12))
+  0
+}
+'''
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("lit_len", "param_len", "eq_text", "build", "cat", "text_more", "parse"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"textpilot_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
     def test_pilot_vec_caller_may_call_fallback_callee(self):
         source = "\n".join([
             "fn sorter(v: [int]) -> int {",
-            "  let tag = \"x\"",
-            "  v[0] + tag.len as int + v.len as int",
+            "  let scale = 1.5",
+            "  v[0] + v.len as int + (if scale > 0.0 { 1 } else { 0 })",
             "}",
             "fn caller(n: int) -> int {",
             "  var v = [n, 1]",
@@ -835,7 +984,7 @@ fn main() -> int {
         self.assertEqual("mir", vres.pilot["make_vec"])
         box = "fn f(s: str) -> int { s.len as int }\n"
         _t, _txt, bres, _rep = _generate(box, pilot=True)
-        self.assertNotEqual("mir", bres.pilot["f"])
+        self.assertEqual("mir", bres.pilot["f"])
         self.assertTrue(bres.pilot["f"])
 
     def test_pilot_readonly_vec_params_match_ast(self):

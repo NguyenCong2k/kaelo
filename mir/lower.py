@@ -268,7 +268,7 @@ class _Builder:
     def _index_meta(self, step) -> tuple[tuple[str, object], ...]:
         node_id = step[4] if len(step) > 4 else None
         if node_id is None:
-            return ()
+            return (("internal", True),)
         self._index_evidence(node_id)
         return (("check_site", node_id),)
 
@@ -1651,7 +1651,8 @@ class _Builder:
                     raise MirUnsupported(f"unbound captured variable {e.name!r}", self.name, e)
                 zero = self._const(0, "usize", e)
                 dst = self._temp(typ, f"_{e.name}")
-                self._emit(Builtin(dst, "__getitem", (box, zero), typ, True, (), ()))
+                self._emit(Builtin(dst, "__getitem", (box, zero), typ, True, (),
+                                   (("internal", True),)))
                 return dst
             lid = self.old_locals.get(decl) if self.in_old else None
             if lid is None:
@@ -2576,8 +2577,10 @@ class _Builder:
             if self.locals_by_id[lid].mutable:
                 boxed.add(decl)
                 box_typ = f"Vec[{ctyp}]"
-                box = self._new_local("_cap_box", box_typ, True, "temp", e.node_id, owned=False)
                 owned_t = self.types.is_owned(ctyp)
+                shared_box = owned_t and not self.locals_by_id[lid].owned
+                box = self._new_local("_cap_box", box_typ, True, "temp", e.node_id,
+                                      owned=not shared_box)
                 if owned_t and self.locals_by_id[lid].owned:
                     self._emit(Builtin(box, "vec_new", (), box_typ, False, (), (("has_capacity", False),)))
                     self._emit(Builtin(None, "vec_push", (box, lid), None, True, (1,), ()))
@@ -2608,8 +2611,10 @@ class _Builder:
             else:
                 zero = self._const(0, "usize", e)
                 val = self._temp(ctyp, "_cap_out")
-                self._emit(Builtin(val, "__getitem", (box, zero), ctyp, True, (), ()))
+                self._emit(Builtin(val, "__getitem", (box, zero), ctyp, True, (),
+                                   (("internal", True),)))
                 self._write_steps(lid, [], val, e)
+            self._emit(Drop(box))
 
     def _lower_take(self, e: Call, typ: str | None, bi) -> int:
         if len(e.args) != 1 or typ is None:
