@@ -1185,7 +1185,7 @@ fn main() {
             "  var s = a.as_mut_slice()",
             "  s[0] = x",
             "  a[0] * 10 + b[0] }",
-            "fn main() -> int { fld(9) * 100 + loc(7) * 10 + cp(5) }",
+            "fn main() { print(fld(9) * 100 + loc(7) * 10 + cp(5)) }",
             "",
         ])
         _typed, text, result, _report = _generate(source, pilot=True)
@@ -1201,7 +1201,7 @@ fn main() {
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
-            self.assertEqual(1023, built[0][0])   # 9*100 + 7*10 + 53 = 1023
+            self.assertEqual((0, "1023\n"), built[0][:2])   # 9*100 + 7*10 + 53; an exit code holds only 8 bits on Linux
 
     def test_pilot_inout_scalar_struct_array_method_match_ast(self):
         source = "\n".join([
@@ -1403,7 +1403,7 @@ fn main() {
             "fn au16() -> int { var a: [u16; 3] = [300, 20, 100]",
             "  a.sort()",
             "  a[0] as int + a[1] as int }",
-            "fn main() -> int { a8() * 1000 + au16() }",
+            "fn main() { print(a8() * 1000 + au16()) }",
             "",
         ])
         _t, ir, res, _r = _generate(unsupported_native, pilot=True)
@@ -1415,7 +1415,7 @@ fn main() {
                                    pilot=pilot, debug=debug)
                 self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
-                self.assertEqual(124120, ran.returncode, (debug, pilot))  # 124*1000 + (100+300)
+                self.assertEqual((0, "124120\n"), (ran.returncode, ran.stdout), (debug, pilot))  # 124*1000 + (20+100)
 
     def test_pilot_debug_parameter_indices_and_no_llvm_warnings(self):
         cases = [

@@ -1135,7 +1135,7 @@ pub fn both(k: i32) -> int uses ffi
 ''')
         dll, _ = self.build(source, "c.dll", "--link", helper)
         self.assertEqual(self.function(self.load(dll), "kaelo_both", ctypes.c_int64, ctypes.c_int32)(5), 15 + 2500 + 40)
-        stopped = subprocess.run([sys.executable, "-c", CALL, str(dll), "kaelo_both"], capture_output=True)  # k is 0
+        stopped = subprocess.run([sys.executable, "-c", CALL, str(dll), "kaelo_both", "0"], capture_output=True)
         self.assertNotEqual(stopped.returncode, 0)
         trusting, _ = self.build(source, "u.dll", "--link", helper, "--unchecked-entry")
         self.assertEqual(self.function(self.load(trusting), "kaelo_both", ctypes.c_int64, ctypes.c_int32)(0), 10 + 3000 + 40)
