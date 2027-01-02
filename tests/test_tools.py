@@ -637,6 +637,8 @@ fn main() { var v = [1]
         self.assertTrue(self.json("cert", self.tmp / "inc.dll")["ok"])
 
     def test_messages_have_the_words_of_the_program(self):
+        # A temp path can contain the very tokens this test forbids in diagnostics.
+        self.tmp /= "__tmp_i64"
         for text, says in (("fn main() { var a = []\n  var b = [a]\n  b[0].push(42) }", "what this value holds is not known here"),
                            ("struct Q[T] { a: [T] }\nfn main() { let q: Q[(str, float?)] = Q { a: [] }\n  print(q.n) }", "struct Q[(str, float?)] has no field '.n'"),
                            ("fn hi() {}\nfn main() { print(hi > 3) }", "got fn() and int"),
