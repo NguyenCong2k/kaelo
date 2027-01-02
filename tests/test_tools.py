@@ -2554,6 +2554,9 @@ fn main() {{ let t = 3
         for fn in data["functions"]:
             for p in fn["ensure"]:
                 p.pop("reason", None)
+        for entry in data.get("check_decisions", {}).get("checks", ()):
+            if entry.get("kind") == "ensure":
+                entry.pop("proof_reason", None)
         note.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         res = self.json("cert", dll, ok=True)
         self.assertEqual(res["differs"], [])

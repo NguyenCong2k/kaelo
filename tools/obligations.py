@@ -10,7 +10,7 @@ conservatively instead of assuming a match.
 """
 from __future__ import annotations
 
-from core.decisions import require_id, short_hash, structural_slots as clause_slots
+from core.decisions import has_content_proof, require_id, short_hash, structural_slots as clause_slots
 
 
 class ClauseSlots:
@@ -87,7 +87,7 @@ def identity(typed, caller: str, kind: str, index: int, promise, *, slots: Claus
 
 
 def _proven(entry: dict) -> bool:
-    return bool(entry.get("proven")) and entry.get("reason", "proven") == "proven"
+    return has_content_proof(bool(entry.get("proven")), entry.get("reason", "proven"))
 
 
 def _group_of(entry: dict) -> str:

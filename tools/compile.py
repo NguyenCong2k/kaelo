@@ -14,6 +14,7 @@ from codegen import generate
 from codegen.c_abi import shims
 from core.clang import cache_dir, clang, digest, ensure_llvm_path, keep, run_clang
 from core.config import BuildConfig, ContractPlan
+from core.decisions import has_content_proof, raw_proof_reason
 from core.diagnostics import ErrorCode
 from core.layout import TRIPLES
 from runtime.cache import can_lto, linker_flags
@@ -184,16 +185,20 @@ def plan_contracts(typed, kind, fast, keep_ensure, config: BuildConfig | None = 
             if tf.ast.ensures:
                 entries = []
                 emitted = set(kept.get(name, ()))
+                keep_policy = keep_ensure or cfg.keep_contracts
                 for i, p in enumerate(ensures):
+                    proof_reason = raw_proof_reason(p.proven, p.reason)
                     if cfg.profile == "debug":
                         reason = "debug_profile"
                     elif i in emitted:
                         reason = "kept_ensure"
-                    elif cfg.keep_contracts:
-                        reason = "proven_at_all_callers"
+                    elif keep_policy:
+                        reason = "proven_postcondition" if p.proven else "unproven_postcondition"
                     else:
                         reason = "release_profile_default"
-                    evidence = (("proven", bool(p.proven)), ("fast", bool(fast)),
+                    evidence = (("proven", bool(p.proven)), ("proof_reason", proof_reason),
+                                ("content_proof", has_content_proof(p.proven, proof_reason)),
+                                ("fast", bool(fast)),
                                 ("keep_ensure", bool(keep_ensure)), ("profile", cfg.profile),
                                 ("keep_contracts", bool(cfg.keep_contracts)))
                     entries.append((i, reason, evidence))

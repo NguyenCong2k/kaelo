@@ -10,7 +10,7 @@ from core.tree import (
     ParallelForStmt, ParallelScopeStmt, Quantifier, RangeExpr, ReturnStmt, TupleLetStmt, UnsafeStmt, Var, WhileStmt, operands, render, walk,
 )
 from core.config import ContractPlan
-from core.decisions import bounds_id, ensure_id, require_id, structural_slots
+from core.decisions import bounds_id, ensure_id, proof_state_from, raw_proof_reason, require_id, structural_slots
 from core.diagnostics import Diagnostic, ErrorCode
 from sema import TypedFunction, TypedProgram, int_bits
 from core.c_abi import c_ext
@@ -556,20 +556,28 @@ class BaseMixin:
             occurrence = sum(1 for t in self.tf.ensures[:i] if t == text)
             identity = ensure_id(self.canonical, occurrence, text)
             plan_reason, plan_evidence = self.contract_plan.ensure_decision(self.tf, i)
-            if i in emitted:
-                if self.profile == "debug":
-                    reason, sema_proof = "debug_profile", "not_evaluated"
-                else:
-                    reason, sema_proof = "kept_ensure", "unproven"
-                outcome = "kept"
+            if plan_evidence:
+                proven = bool(plan_evidence.get("proven"))
+                proof_reason = plan_evidence.get("proof_reason") or raw_proof_reason(proven)
+                proof_state = proof_state_from(proven, proof_reason)
+                sema_proof = "proven" if proven else "unproven"
             else:
-                if self.config.keep_contracts:
-                    reason, sema_proof = "proven_at_all_callers", "proven"
+                proof_reason = "not_evaluated"
+                proof_state = "not_evaluated"
+                sema_proof = "not_evaluated"
+            if i in emitted:
+                outcome = "kept"
+                if self.profile == "debug":
+                    reason = "debug_profile"
                 else:
-                    reason, sema_proof = "release_profile_default", "not_evaluated"
+                    reason = plan_reason or "kept_ensure"
+            else:
                 outcome = "removed"
-            if plan_reason is not None:
-                reason = plan_reason
+                if self.profile == "debug":
+                    reason = "debug_profile"
+                else:
+                    reason = plan_reason or (
+                        "proven_postcondition" if self.config.keep_contracts else "release_profile_default")
             evidence = {"profile": self.profile, "checked_build": self.checked}
             for key, value in sorted(plan_evidence.items()):
                 evidence[f"plan_{key}"] = value
@@ -579,7 +587,8 @@ class BaseMixin:
                        outcome, reason,
                        evidence=evidence,
                        dependencies=deps, sema_proof=sema_proof,
-                       mir_certificate="not_applicable", proof=sema_proof)
+                       mir_certificate="not_applicable", proof=proof_state,
+                       proof_reason=proof_reason)
 
     def record_bounds_decision(self, e, outcome: str, reason: str, *, extra: dict | None = None,
                                deps: tuple[str, ...] = (), sema_proof: str | None = None,

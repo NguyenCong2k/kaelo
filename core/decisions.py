@@ -84,7 +84,7 @@ ENSURE_REASONS = {
     "kept_ensure": "a postcondition is kept in this build (--keep-contracts / proven-only policy)",
     "fast_mode_no_proofs": "built with --fast, so postcondition proofs are not trusted",
     "release_profile_default": "release builds omit postcondition checks unless --keep-contracts is used",
-    "proven_at_all_callers": "the postcondition was proven and omitted",
+    "proven_postcondition": "the postcondition was proven from the function body and omitted",
     "unproven_postcondition": "the postcondition is kept because it was not proven",
     "disabled_by_configuration": "the postcondition check is omitted by the build configuration",
 }
@@ -114,6 +114,30 @@ CONFIG_REASONS = frozenset({
     "address_taken_indirect_call", "library_export_public", "export_c_entry",
     "kept_configured",
 })
+
+POLICY_REASONS = CONFIG_REASONS | frozenset({
+    "kept_ensure", "proven_postcondition", "unproven_postcondition", "disabled_by_configuration",
+})
+
+
+def raw_proof_reason(proven: bool, reason: str | None = None) -> str:
+    """The prover's reason code, kept verbatim for reports and comparisons."""
+    return reason or ("proven" if proven else "not_proven")
+
+
+def has_content_proof(proven: bool, reason: str | None = None) -> bool:
+    """Whether the result is a substantive proof rather than only a vacuous truth.
+
+    A function that always stops/panics or whose requires contradict proves an ensure with
+    no counterexample but no useful result either; obligations.py uses the same criterion.
+    """
+    return bool(proven) and raw_proof_reason(proven, reason) == "proven"
+
+
+def proof_state_from(proven: bool, reason: str | None = None) -> str:
+    if not proven:
+        return "unproven"
+    return "proven" if has_content_proof(proven, reason) else "vacuous"
 
 
 DECISION_STATUSES = frozenset({
@@ -147,6 +171,7 @@ class DecisionLog:
                outcome: str, reason: str, *, evidence: dict | None = None,
                dependencies: tuple[str, ...] = (), sema_proof: str | None = None,
                mir_certificate: str | None = None, proof: str | None = None,
+               proof_reason: str | None = None,
                rule: str | None = None, rule_version: int | None = None,
                assumptions: tuple[str, ...] | None = None,
                source_span: dict | None = None, scope: str | None = None) -> None:
@@ -188,6 +213,7 @@ class DecisionLog:
                 "id": identity, "obligation_id": identity,
                 "kind": kind, "function": function, "line": line, "text": text,
                 "sema_proof": sema_proof, "mir_certificate": mir_certificate, "proof": proof,
+                **({"proof_reason": proof_reason} if proof_reason is not None else {}),
                 "rule": str(rule), "rule_version": int(rule_version),
                 "assumptions": list(assumptions), "scope": scope,
                 "source_span": dict(source_span or {}),
@@ -197,6 +223,8 @@ class DecisionLog:
             self._by_id[identity] = entry
             self._seen[identity] = []
         else:
+            if proof_reason is not None:
+                entry.setdefault("proof_reason", proof_reason)
             entry["assumptions"] = sorted(set(entry.get("assumptions", ())) | set(assumptions))
         self._seen[identity].append((outcome, reason, explanation, evidence))
         # Merge evidence deterministically; later identical keys keep the first value.
@@ -269,7 +297,8 @@ def _summary(entry: dict | None) -> dict | None:
             "outcome": entry.get("outcome"), "reason": entry.get("reason"),
             "explanation": entry.get("explanation"),
             "sema_proof": entry.get("sema_proof"), "mir_certificate": entry.get("mir_certificate"),
-            "proof": _proof_state(entry), "rule": entry.get("rule"),
+            "proof": _proof_state(entry), "proof_reason": entry.get("proof_reason"),
+            "rule": entry.get("rule"),
             "rule_version": entry.get("rule_version"), "scope": entry.get("scope"),
             "assumptions": entry.get("assumptions", []),
             "source_span": entry.get("source_span", {}),
@@ -316,10 +345,23 @@ def _proof_state(entry: dict) -> str:
     return _derive_sema_proof("require", entry.get("reason", ""), entry.get("evidence", {}))
 
 
+def _proof_data_missing(entry: dict) -> bool:
+    """Old reports did not record the prover's reason for an ensure; never invent one."""
+    return entry.get("kind") == "ensure" and (
+        "proof" not in entry or entry.get("proof") is None
+        or "proof_reason" not in entry or entry.get("proof_reason") is None)
+
+
+_CONFIG_EVIDENCE_KEYS = frozenset({
+    "plan_fast", "plan_keep_ensure", "plan_keep_contracts", "plan_profile",
+})
+
+
 def _sema_evidence(entry: dict) -> tuple:
     evidence = entry.get("evidence", {}) or {}
     return tuple(sorted((str(k), str(v)) for k, v in evidence.items()
-                        if str(k).startswith(("sema_", "plan_"))))
+                        if str(k).startswith(("sema_", "plan_"))
+                        and str(k) not in _CONFIG_EVIDENCE_KEYS))
 
 
 def _evidence_signature(entry: dict) -> tuple:
@@ -332,7 +374,8 @@ def _mir_applicable(entry: dict) -> bool:
 
 
 def _proof_signature(entry: dict) -> tuple:
-    return (_proof_state(entry), entry.get("mir_certificate"), _evidence_signature(entry))
+    return (_proof_state(entry), entry.get("mir_certificate"), entry.get("proof_reason"),
+            _evidence_signature(entry))
 
 
 def compare_reports(before: dict, after: dict) -> dict:
@@ -349,6 +392,7 @@ def compare_reports(before: dict, after: dict) -> dict:
     changes = []
     unchanged = 0
     config_reasons = CONFIG_REASONS | {"debug_profile"}
+    policy_reasons = POLICY_REASONS
     for identity in sorted(set(old) & set(new)):
         a, b = old[identity], new[identity]
         ao, bo = a.get("outcome"), b.get("outcome")
@@ -358,8 +402,23 @@ def compare_reports(before: dict, after: dict) -> dict:
         mir_a, mir_b = _mir_applicable(a), _mir_applicable(b)
         backend_changed = mir_a != mir_b
         evidence_changed = _evidence_signature(a) != _evidence_signature(b)
-        policy_changed = (ao, ar) != (bo, br) and (ar in config_reasons or br in config_reasons)
+        policy_changed = (ao, ar) != (bo, br) and (ar in policy_reasons or br in policy_reasons)
         signature_changed = _proof_signature(a) != _proof_signature(b)
+        missing_before = _proof_data_missing(a)
+        missing_after = _proof_data_missing(b)
+        if missing_before or missing_after:
+            sides = " and ".join(side for side, missing in (("before", missing_before), ("after", missing_after)) if missing)
+            changes.append({
+                "id": identity, "function": a.get("function"), "kind": a.get("kind"),
+                "line": b.get("line", a.get("line")), "text": b.get("text", a.get("text")),
+                "classification": "proof_data_missing",
+                "detail": f"the {sides} report has no proof_reason for this ensure (old format); "
+                          "the proof justification cannot be compared without inventing one",
+                "causes": ["evidence"],
+                "before": _summary(a),
+                "after": _summary(b),
+            })
+            continue
         # A check can be kept/removed by the same build policy while a proof quietly disappears
         # (for example Debug -> Debug changing `0..v.len` into `0..n`).  Proof state must be
         # compared before declaring a check unchanged.
@@ -373,7 +432,7 @@ def compare_reports(before: dict, after: dict) -> dict:
             causes.append("evidence")
         if policy_changed:
             causes.append("policy")
-        config_involved = ar in CONFIG_REASONS or br in CONFIG_REASONS
+        config_involved = ar in policy_reasons or br in policy_reasons
         # Backend-only changes: the same sema evidence is emitted by the AST fallback
         # (MIR certificate not applicable) and by MIR codegen (certified/not_certified).
         if backend_changed and not evidence_changed and not policy_changed:
@@ -385,8 +444,12 @@ def compare_reports(before: dict, after: dict) -> dict:
             classification = "configuration_changed"
             detail = ("the build policy changed the outcome; the backend also changed between AST fallback "
                       "(MIR certificate not applicable) and MIR codegen, which is not a MIR certificate loss")
-        elif pa == "proven" and pb == "unproven":
-            if bo == "conditional_fast_path":
+        elif pa == "proven" and pb in ("unproven", "vacuous"):
+            if pb == "vacuous":
+                classification = "proof_lost"
+                detail = ("the substantive proof no longer holds; only a vacuous justification remains "
+                          f"({b.get('proof_reason') or 'vacuous'})")
+            elif bo == "conditional_fast_path":
                 classification = "proof_lost_on_fast_path"
                 detail = "the proof no longer holds on the fast path; a fallback check remains"
             else:
@@ -396,6 +459,34 @@ def compare_reports(before: dict, after: dict) -> dict:
         elif pa == "sema_only" and pb == "unproven":
             classification = "proof_lost"
             detail = "the sema proof claim no longer holds; the run-time check is kept"
+        elif pa == "vacuous" and pb == "proven":
+            classification = "proof_gained"
+            detail = "a substantive proof now exists where the previous build had only a vacuous justification"
+        elif pa == "vacuous" and pb in ("unproven", "sema_only"):
+            classification = "proof_lost"
+            detail = (f"the previous justification ({a.get('proof_reason') or 'vacuous'}) no longer holds; "
+                      "no substantive proof remains")
+        elif pa == "unproven" and pb == "vacuous":
+            classification = "proof_source_changed"
+            detail = (f"the postcondition is now only vacuously proven ({b.get('proof_reason') or 'vacuous'}); "
+                      "this is not a substantive proof")
+        elif pa == pb == "vacuous":
+            if a.get("proof_reason") != b.get("proof_reason"):
+                classification = "proof_source_changed"
+                detail = (f"the vacuous justification changed from {a.get('proof_reason') or 'vacuous'} "
+                          f"to {b.get('proof_reason') or 'vacuous'}")
+            elif evidence_changed:
+                classification = "proof_source_changed"
+                detail = "the vacuous justification reason is unchanged, but its evidence changed"
+            elif policy_changed:
+                classification = "configuration_changed"
+                detail = "the vacuous proof reason is unchanged; only the build policy changed"
+            elif ao == bo:
+                classification = "reason_changed"
+                detail = "the vacuous justification is unchanged, but the decision reason differs"
+            else:
+                classification = "decision_changed"
+                detail = "the build changed what it does with this check while the vacuous proof is unchanged"
         elif pa == "proven" and pb == "sema_only":
             if mir_a and mir_b:
                 classification = "mir_certification_lost"
@@ -434,9 +525,14 @@ def compare_reports(before: dict, after: dict) -> dict:
                     classification = "decision_changed"
                     detail = "both builds remove the check for the same proof"
             elif ao != bo and (config_involved or "debug_profile" in (ar, br)):
-                classification = "configuration_changed"
-                detail = ("the proof is unchanged; only the build policy decides whether the check is kept "
-                          "(for example debug keeps all checks, release omits proven checks)")
+                if evidence_changed:
+                    classification = "proof_source_changed"
+                    detail = ("the proof evidence changed together with the build policy; "
+                              "the policy change does not hide the evidence change")
+                else:
+                    classification = "configuration_changed"
+                    detail = ("the proof is unchanged; only the build policy decides whether the check is kept "
+                              "(for example debug keeps all checks, release omits proven checks)")
             elif ao == bo and evidence_changed:
                 classification = "proof_source_changed"
                 detail = "the proof state is unchanged, but its evidence changed"
@@ -451,6 +547,10 @@ def compare_reports(before: dict, after: dict) -> dict:
             classification = "configuration_changed"
             detail = ("one build does not evaluate caller proofs by policy (debug); the other evaluates them; "
                       "evidence was not lost or newly created")
+        elif {pa, pb} == {"vacuous", "not_evaluated"}:
+            classification = "configuration_changed"
+            detail = ("one build does not evaluate proofs by policy (debug); the other records a vacuous "
+                      f"justification ({b.get('proof_reason') if pb == 'vacuous' else a.get('proof_reason')})")
         elif pa == pb == "not_evaluated":
             if ao == "kept" and bo == "removed" and br in CONFIG_REASONS:
                 classification = "disabled_by_configuration"
@@ -485,6 +585,9 @@ def compare_reports(before: dict, after: dict) -> dict:
             elif (ar in CONFIG_REASONS) != (br in CONFIG_REASONS) and ao == bo == "removed":
                 classification = "configuration_changed"
                 detail = "whether the check is omitted because of configuration changed"
+            elif policy_changed and not evidence_changed:
+                classification = "configuration_changed"
+                detail = "the proof state is unchanged; only the build policy changed whether the check is kept"
             elif evidence_changed:
                 classification = "proof_source_changed"
                 detail = "the proof status is unchanged, but the evidence details changed"

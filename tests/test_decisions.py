@@ -22,7 +22,7 @@ def _source(*lines: str) -> str:
 
 
 def _generate(source: str, *, profile: str = "release", keep_contracts: bool = False,
-              fast: bool = False, mir_pilot: bool = True):
+              keep_ensure: bool = False, fast: bool = False, mir_pilot: bool = True):
     from codegen import generate
     from core.config import BuildConfig, ContractPlan
     from tools.compile import plan_contracts
@@ -36,7 +36,7 @@ def _generate(source: str, *, profile: str = "release", keep_contracts: bool = F
     if profile == "debug":
         plan = ContractPlan()
     else:
-        plan, _doubts, _calls = plan_contracts(typed, "exe", fast, keep_contracts, cfg)
+        plan, _doubts, _calls = plan_contracts(typed, "exe", fast, keep_ensure or keep_contracts, cfg)
     text, wrong, result = generate(typed, cfg, contract_plan=plan)
     assert not wrong, wrong
     return typed, text, result, result.decision_log.report(cfg)
@@ -137,6 +137,193 @@ class Decisions(unittest.TestCase):
         self.assertEqual(["configuration_changed"], [c["classification"] for c in policy_off["changes"]])
         self.assertNotIn("proof_lost", [c["classification"] for c in policy_on["changes"]])
         self.assertNotIn("proof_gained", [c["classification"] for c in policy_off["changes"]])
+
+    def test_ensure_proof_loss_is_reported_through_all_build_policies(self):
+        from core.decisions import compare_reports
+
+        proven = _source(
+            "fn f(x: int) -> int",
+            "  ensure result == x",
+            "{ x }",
+            "fn main() -> int { f(2) }",
+        )
+        changed = _source(
+            "fn f(x: int) -> int",
+            "  ensure result == x",
+            "{ x + 1 }",
+            "fn main() -> int { f(2) }",
+        )
+        configs = (
+            ("release", {}, {"removed", "removed"}),
+            ("keep_ensure", {"keep_ensure": True}, {"removed", "kept"}),
+            ("keep_contracts", {"keep_contracts": True}, {"removed", "kept"}),
+        )
+        reports = {}
+        for label, kwargs, outcomes in configs:
+            _t, _text, _r, before = _generate(proven, **kwargs)
+            _t, _text, _r, after = _generate(changed, **kwargs)
+            reports[label] = (before, after)
+            a = self._checks(before, "ensure")[0]
+            b = self._checks(after, "ensure")[0]
+            self.assertEqual("proven", a["proof"], label)
+            self.assertEqual("proven", a["proof_reason"], label)
+            self.assertEqual("proven", a["sema_proof"], label)
+            self.assertIs(True, a["evidence"]["plan_proven"], label)
+            self.assertEqual("unproven", b["proof"], label)
+            self.assertEqual("not_proven", b["proof_reason"], label)
+            self.assertEqual("unproven", b["sema_proof"], label)
+            self.assertIs(False, b["evidence"]["plan_proven"], label)
+            self.assertEqual(outcomes, {a["outcome"], b["outcome"]}, label)
+            if label == "release":
+                self.assertEqual(("removed", "release_profile_default"),
+                                 (a["outcome"], a["reason"]), label)
+                self.assertEqual(("removed", "release_profile_default"),
+                                 (b["outcome"], b["reason"]), label)
+            else:
+                self.assertEqual(("removed", "proven_postcondition"),
+                                 (a["outcome"], a["reason"]), label)
+                self.assertEqual(("kept", "kept_ensure"),
+                                 (b["outcome"], b["reason"]), label)
+            lost = compare_reports(before, after)
+            self.assertEqual(["proof_lost"], [c["classification"] for c in lost["changes"]], label)
+            self.assertEqual(0, lost["unchanged"], label)
+            self.assertIn("evidence", lost["changes"][0]["causes"], label)
+            self.assertEqual(("proven", "unproven"),
+                             (lost["changes"][0]["before"]["proof"],
+                              lost["changes"][0]["after"]["proof"]), label)
+            self.assertEqual(("proven", "not_proven"),
+                             (lost["changes"][0]["before"]["proof_reason"],
+                              lost["changes"][0]["after"]["proof_reason"]), label)
+            reverse = compare_reports(after, before)
+            self.assertEqual(["proof_gained"], [c["classification"] for c in reverse["changes"]], label)
+            self.assertEqual(0, reverse["unchanged"], label)
+        # Same source and different flags: only the build policy changes, never a proof.
+        policy_classes = {("proven", "forward"): "configuration_changed",
+                          ("proven", "reverse"): "configuration_changed",
+                          ("changed", "forward"): "enabled_by_configuration",
+                          ("changed", "reverse"): "disabled_by_configuration"}
+        for target in ("keep_ensure", "keep_contracts"):
+            for before, after, label in ((reports["release"][0], reports[target][0], "proven"),
+                                         (reports["release"][1], reports[target][1], "changed")):
+                compared = compare_reports(before, after)
+                self.assertEqual(0, compared["unchanged"], (label, target))
+                self.assertEqual([policy_classes[(label, "forward")]],
+                                 [c["classification"] for c in compared["changes"]], (label, target))
+                reverse = compare_reports(after, before)
+                self.assertEqual([policy_classes[(label, "reverse")]],
+                                 [c["classification"] for c in reverse["changes"]], (label, target))
+        # Changing both flag and source must still expose the proof loss/gain.
+        mixed_lost = compare_reports(reports["release"][0], reports["keep_ensure"][1])
+        self.assertEqual(["proof_lost"], [c["classification"] for c in mixed_lost["changes"]])
+        self.assertIn("policy", mixed_lost["changes"][0]["causes"])
+        self.assertIn("evidence", mixed_lost["changes"][0]["causes"])
+        mixed_gain = compare_reports(reports["keep_ensure"][1], reports["release"][0])
+        self.assertEqual(["proof_gained"], [c["classification"] for c in mixed_gain["changes"]])
+
+    def test_ensure_proof_reasons_survive_build_reports_and_comparison(self):
+        import copy
+        from unittest import mock
+        from core.decisions import compare_reports
+
+        def with_ensure(body: str, *, require: str = "", called: bool = True) -> str:
+            call = "f(2)" if called else "0"
+            return _source(
+                f"fn f(x: int) -> int{f' require {require}' if require else ''}",
+                "  ensure result == x",
+                f"{{ {body} }}",
+                f"fn main() -> int {{ {call} }}",
+            )
+
+        proven = with_ensure("x")
+        panic = with_ensure('panic("oops")')
+        vacuous = with_ensure("x", require="x > 0 and x < 0")
+        no_caller_vacuous = _source(
+            "fn f(x: int) -> int",
+            "  require x > 0",
+            "  require x < 0",
+            "  ensure result == x",
+            "{ x }",
+            "fn main() -> int { 0 }",
+        )
+        unsupported = with_ensure("defer { let _ = x }\n  x")
+        no_caller = with_ensure("x", called=False)
+        for source, proof, proof_reason, reason, outcome in (
+                (proven, "proven", "proven", "proven_postcondition", "removed"),
+                (panic, "vacuous", "unreachable_return", "proven_postcondition", "removed"),
+                (vacuous, "vacuous", "vacuous_require", "proven_postcondition", "removed"),
+                (no_caller_vacuous, "vacuous", "vacuous_require", "proven_postcondition", "removed"),
+                (unsupported, "unproven", "unsupported", "kept_ensure", "kept"),
+                (no_caller, "proven", "proven", "proven_postcondition", "removed")):
+            _t, _text, _r, report = _generate(source, keep_contracts=True)
+            entry = self._checks(report, "ensure")[0]
+            self.assertEqual((proof, proof_reason, outcome, reason),
+                             (entry["proof"], entry["proof_reason"], entry["outcome"], entry["reason"]),
+                             source.splitlines()[2:4])
+            self.assertNotEqual("proven_at_all_callers", entry["reason"],
+                                "an ensure is checked at the function body, not at callers")
+            self.assertEqual(proof_reason, entry["evidence"]["plan_proof_reason"])
+        _t, _text, _r, base_keep = _generate(proven, keep_contracts=True)
+        _t, _text, _r, panic_keep = _generate(panic, keep_contracts=True)
+        lost = compare_reports(base_keep, panic_keep)
+        self.assertEqual(["proof_lost"], [c["classification"] for c in lost["changes"]])
+        self.assertEqual(0, lost["unchanged"])
+        self.assertEqual("unreachable_return", lost["changes"][0]["after"]["proof_reason"])
+        self.assertIn("unreachable_return", lost["changes"][0]["detail"])
+        self.assertEqual(["proof_gained"],
+                         [c["classification"] for c in compare_reports(panic_keep, base_keep)["changes"]])
+        _t, _text, _r, vacuous_keep = _generate(vacuous, keep_contracts=True)
+        lost2 = compare_reports(base_keep, vacuous_keep)
+        self.assertEqual(["proof_lost"], [c["classification"] for c in lost2["changes"]])
+        self.assertEqual("vacuous_require", lost2["changes"][0]["after"]["proof_reason"])
+        self.assertIn("vacuous_require", lost2["changes"][0]["detail"])
+        self.assertEqual(["proof_gained"],
+                         [c["classification"] for c in compare_reports(vacuous_keep, base_keep)["changes"]])
+        # Both proofs are empty but with different causes: still not unchanged.
+        empties = compare_reports(panic_keep, vacuous_keep)
+        self.assertEqual(0, empties["unchanged"])
+        self.assertEqual(["proof_source_changed"], [c["changes"][0]["classification"] for c in [empties]])
+        self.assertIn("unreachable_return", empties["changes"][0]["detail"])
+        self.assertIn("vacuous_require", empties["changes"][0]["detail"])
+        reverse_empties = compare_reports(vacuous_keep, panic_keep)
+        self.assertEqual(0, reverse_empties["unchanged"])
+        self.assertEqual(["proof_source_changed"],
+                         [c["changes"][0]["classification"] for c in [reverse_empties]])
+        # Unsupported construct keeps its prover reason in the build report.
+        _t, _text, _r, unsupported_keep = _generate(unsupported, keep_contracts=True)
+        lost3 = compare_reports(base_keep, unsupported_keep)
+        self.assertEqual(["proof_lost"], [c["classification"] for c in lost3["changes"]])
+        self.assertEqual("unsupported", lost3["changes"][0]["after"]["proof_reason"])
+        self.assertEqual(["proof_gained"],
+                         [c["classification"] for c in compare_reports(unsupported_keep, base_keep)["changes"]])
+        # Fuel exhausted reason, with a tiny proof budget.
+        with mock.patch("tools.proof.engine.STEPS", 5):
+            _t, _text, _r, fuel = _generate(_source(
+                "fn f(x: int) -> int",
+                "  ensure result == x + 1",
+                "{ x + 1 }",
+                "fn main() -> int { f(2) }",
+            ), keep_contracts=True)
+        fuel_entry = self._checks(fuel, "ensure")[0]
+        self.assertEqual(("unproven", "fuel_exhausted"),
+                         (fuel_entry["proof"], fuel_entry["proof_reason"]))
+        self.assertEqual(("kept", "kept_ensure"), (fuel_entry["outcome"], fuel_entry["reason"]))
+        # Old reports lack proof_reason: say the data is missing instead of inventing a proof.
+        legacy = copy.deepcopy(base_keep)
+        for entry in legacy["checks"]:
+            if entry["kind"] == "ensure":
+                entry.pop("proof_reason", None)
+                entry["evidence"].pop("plan_proof_reason", None)
+        missing = compare_reports(legacy, base_keep)
+        self.assertEqual(0, missing["unchanged"])
+        self.assertEqual(["proof_data_missing"], [c["classification"] for c in missing["changes"]])
+        self.assertIn("proof_reason", missing["changes"][0]["detail"])
+        self.assertIsNone(missing["changes"][0]["before"]["proof_reason"])
+        self.assertEqual("proven", missing["changes"][0]["after"]["proof_reason"])
+        # Even two old reports cannot claim the proof data is complete or unchanged.
+        both_legacy = compare_reports(legacy, copy.deepcopy(legacy))
+        self.assertEqual(0, both_legacy["unchanged"])
+        self.assertEqual(["proof_data_missing"],
+                         [c["classification"] for c in both_legacy["changes"]])
 
     def test_bounds_decisions_have_evidence_and_restore_on_length_change(self):
         from core.decisions import compare_reports
@@ -726,9 +913,10 @@ class Decisions(unittest.TestCase):
                           clang_flags=(), mir_pilot=True)
         plan, _doubts, _calls = plan_contracts(typed, "exe", False, True, cfg)
         reason, evidence = plan.ensure_decision(typed.functions["inc"], 0)
-        self.assertEqual("proven_at_all_callers", reason)
+        self.assertEqual("proven_postcondition", reason)
         self.assertIs(True, evidence["proven"])
-        self.assertEqual((0, "proven_at_all_callers"),
+        self.assertEqual("proven", evidence["proof_reason"])
+        self.assertEqual((0, "proven_postcondition"),
                          next((i, r) for i, r, _e in plan.ensure_reasons["inc"]))
 
     def test_mir_call_site_mismatch_is_not_trusted_for_call_obligation_ids(self):

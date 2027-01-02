@@ -117,6 +117,41 @@ def _comparable_functions(now_fns: list[dict], old_fns: list[dict]) -> tuple[lis
     return strip(now_fns), strip(old_fns)
 
 
+_LEGACY_ENSURE_FIELDS = ("status", "proof", "proof_reason", "sema_proof", "reason", "explanation")
+_LEGACY_EVIDENCE_KEYS = ("plan_proof_reason", "plan_content_proof")
+
+
+def _comparable_decisions(now: dict | None, old: dict | None) -> tuple[dict | None, dict | None]:
+    """Normalize notes whose ensure decisions predate the prover reason and proof state fields."""
+    checks = old.get("checks") if isinstance(old, dict) else None
+    legacy = isinstance(checks, list) and any(
+        isinstance(entry, dict) and entry.get("kind") == "ensure" and "proof_reason" not in entry
+        for entry in checks)
+    if not legacy:
+        return now, old
+
+    def normalized(report):
+        if not isinstance(report, dict) or not isinstance(report.get("checks"), list):
+            return report
+        entries = []
+        for entry in report["checks"]:
+            if not isinstance(entry, dict) or entry.get("kind") != "ensure":
+                entries.append(entry)
+                continue
+            entry = {k: v for k, v in entry.items() if k not in _LEGACY_ENSURE_FIELDS}
+            evidence = entry.get("evidence")
+            if isinstance(evidence, dict):
+                entry["evidence"] = {k: v for k, v in evidence.items() if k not in _LEGACY_EVIDENCE_KEYS}
+            assumptions = entry.get("assumptions")
+            if isinstance(assumptions, list):
+                entry["assumptions"] = [
+                    fact for fact in assumptions
+                    if not (isinstance(fact, str) and fact.startswith(tuple(k + "=" for k in _LEGACY_EVIDENCE_KEYS)))]
+            entries.append(entry)
+        return {**report, "checks": entries}
+    return normalized(now), normalized(old)
+
+
 def cert(ns) -> int:
     note = Path(ns.file)
     note = note if note.name.endswith(".cert.json") else note_of(note)
@@ -158,6 +193,9 @@ def cert(ns) -> int:
         now_cmp, says_cmp = {**now, "functions": now_fns}, {**says, "functions": says_fns}
         keys = ["uses", "functions", "unsafe", "sources"]
         if "check_decisions" in says:
+            now_cd, says_cd = _comparable_decisions(now.get("check_decisions"), says.get("check_decisions"))
+            now_cmp = {**now_cmp, "check_decisions": now_cd}
+            says_cmp = {**says_cmp, "check_decisions": says_cd}
             keys.append("check_decisions")
         differs = [key for key in keys if now_cmp.get(key) != says_cmp.get(key)]
         other = any(now["built"][x] != says["built"][x] for x in ("compiler", "clang"))
