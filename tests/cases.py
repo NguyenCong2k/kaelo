@@ -30,7 +30,7 @@ BUILDS = {"debug": "-O0", "release": "-O3"}
 CALL = """import ctypes, sys
 run = getattr(ctypes.CDLL(sys.argv[1]), sys.argv[2])
 run.restype = ctypes.c_int64
-print("came back with", run())"""
+print("came back with", run(*map(int, sys.argv[3:])))"""
 
 
 class Case(NamedTuple):

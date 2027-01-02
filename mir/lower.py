@@ -199,7 +199,7 @@ class _Builder:
                 self._lower_stmts(body)
                 if self.terminated:
                     term = self.blocks[self.cur][1]
-                    if isinstance(term, Trap):
+                    if isinstance(term, (Trap, TrapText)):
                         return True
                     raise MirUnsupported("exit inside defer block", self.name)
                 if self._emit_one_scope(self.scopes[-1]):
@@ -210,16 +210,16 @@ class _Builder:
 
     def _emit_one_scope(self, scope: _Scope) -> bool:
         if self.terminated:
-            return isinstance(self.blocks[self.cur][1], Trap)
+            return isinstance(self.blocks[self.cur][1], (Trap, TrapText))
         if scope.defers and self._emit_defer_bodies(scope.defers):
             return True
         for lid in reversed(scope.owned):
             if self.terminated:
-                return isinstance(self.blocks[self.cur][1], Trap)
+                return isinstance(self.blocks[self.cur][1], (Trap, TrapText))
             self._emit(Drop(lid))
         for action in reversed(scope.finish):
             if self.terminated:
-                return isinstance(self.blocks[self.cur][1], Trap)
+                return isinstance(self.blocks[self.cur][1], (Trap, TrapText))
             action(self)
         return False
 
@@ -1500,9 +1500,7 @@ class _Builder:
                             owned_bindings.append(bl)
                         self.decl_local[bind.node_id] = bl
                         self._emit(GetVariantField(bl, scrutinee, scr_t, variant_idx, bidx))
-                    # The AST destroys match bindings in pattern order; scope cleanup is reversed.
-                    for bl in reversed(owned_bindings):
-                        self.scopes[-1].owned.append(bl)
+                    self.scopes[-1].owned += owned_bindings  # the end of the scope takes the last one first
                     if not borrow and self._is_owned(scrutinee):
                         self._emit(ReleaseVariant(scrutinee, scr_t, variant_idx, tuple(named)))
                 if arm.body_kind == "expr":
@@ -2727,14 +2725,10 @@ class _Builder:
     def _lower_panic(self, e: Call) -> None:
         if len(e.args) != 1:
             raise MirUnsupported("panic arity", self.name, e)
-        arg = e.args[0]
-        if isinstance(arg, Lit) and type(arg.value) is str:
-            self._terminate(Trap(f"panic: {arg.value}"))
-            return None
-        value = self.lower_expr(arg)
+        value = self.lower_expr(e.args[0])
         if value is None or self._local_type(value) not in TEXT_TYPES or self.terminated:
             raise MirUnsupported("panic message", self.name, e)
-        self._terminate(TrapText(value))
+        self._terminate(TrapText(value, e.node_id))
         return None
 
     def _lower_number_method(self, e: MethodCall, typ: str) -> int:
@@ -2756,7 +2750,7 @@ class _Builder:
                 raise MirUnsupported(f"MethodCall .{e.name} argument type", self.name, e)
             args.append(value)
         dest = self._temp(typ, "_method")
-        self._emit(MirIntrinsic(dest, e.name, (obj, *args), obj_t, typ))
+        self._emit(MirIntrinsic(dest, e.name, (obj, *args), obj_t, typ, e.node_id))
         return dest
 
     def _lower_invoke(self, e: Call, typ: str | None, fpc) -> int | None:

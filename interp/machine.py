@@ -810,7 +810,7 @@ class Interpreter:
                 self.destroy([v for b, v in zip(pat.bindings, value.fields) if b.node_id not in named] if named else value.fields)
 
             def ends():
-                for b, ptype in zip(pat.bindings or (), payload):
+                for b, ptype in reversed(list(zip(pat.bindings or (), payload))):  # what was made last ends first
                     self._end(env, b.node_id, ptype if owned else "")
             try:
                 result = self._match_body(arm, tf, env)

@@ -1185,7 +1185,7 @@ fn main() {
             "  var s = a.as_mut_slice()",
             "  s[0] = x",
             "  a[0] * 10 + b[0] }",
-            "fn main() -> int { fld(9) * 100 + loc(7) * 10 + cp(5) }",
+            "fn main() { print(fld(9) * 100 + loc(7) * 10 + cp(5)) }",
             "",
         ])
         _typed, text, result, _report = _generate(source, pilot=True)
@@ -1201,7 +1201,7 @@ fn main() {
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
-            self.assertEqual(1023, built[0][0])   # 9*100 + 7*10 + 53 = 1023
+            self.assertEqual((0, "1023\n"), built[0][:2])   # 9*100 + 7*10 + 53; an exit code holds only 8 bits on Linux
 
     def test_pilot_inout_scalar_struct_array_method_match_ast(self):
         source = "\n".join([
@@ -1403,7 +1403,7 @@ fn main() {
             "fn au16() -> int { var a: [u16; 3] = [300, 20, 100]",
             "  a.sort()",
             "  a[0] as int + a[1] as int }",
-            "fn main() -> int { a8() * 1000 + au16() }",
+            "fn main() { print(a8() * 1000 + au16()) }",
             "",
         ])
         _t, ir, res, _r = _generate(unsupported_native, pilot=True)
@@ -1415,7 +1415,7 @@ fn main() {
                                    pilot=pilot, debug=debug)
                 self.assertEqual(0, done.returncode, done.stdout[-2000:] + done.stderr[-1200:])
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
-                self.assertEqual(124120, ran.returncode, (debug, pilot))  # 124*1000 + (100+300)
+                self.assertEqual((0, "124120\n"), (ran.returncode, ran.stdout), (debug, pilot))  # 124*1000 + (20+100)
 
     def test_pilot_debug_parameter_indices_and_no_llvm_warnings(self):
         cases = [
@@ -1954,6 +1954,54 @@ fn main() {
             self.assertEqual(built[0], built[1], f"debug={debug}")
             self.assertEqual(0, built[0][0])
             self.assertIn("drop 2", built[0][1])
+
+    def _everywhere(self, source: str, *names: str) -> set:
+        """What the program says in the interpreter and in the four native builds; `names` must take the MIR path."""
+        from cases import kaelo
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual({n: "mir" for n in names}, {n: result.pilot[n] for n in names})
+        with tempfile.TemporaryDirectory(prefix="kaelo-pilot-same-") as tmp:
+            path = Path(tmp) / "case.klo"
+            path.write_text(source, encoding="utf-8", newline="\n")
+            said = {kaelo("run", "--interp", path).stdout}
+        for debug in (False, True):
+            for pilot in (False, True):
+                done, exe = _build(source, f"same{'d' if debug else 'r'}{'p' if pilot else 'a'}", pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                said.add(subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60).stdout)
+        return said
+
+    def test_parts_of_a_matched_enum_end_last_first(self):
+        """GUIDE: what was made last is closed first. It holds for parts with a name, for parts without one, and for a mix."""
+        source = """
+struct Token { n: int
+  mut fn drop() { print("drop", self.n) } }
+enum Held { Three(Token, Token, Token), Empty }
+fn make(i: int) -> Held { Held.Three(Token { n: i }, Token { n: i + 1 }, Token { n: i + 2 }) }
+fn none(i: int) -> int { match make(i) { Three(_, _, _) => 0, Empty => 1 } }
+fn middle(i: int) -> int { match make(i) { Three(_, b, _) => b.n, Empty => 1 } }
+fn every(i: int) -> int { match make(i) { Three(a, b, c) => a.n + b.n + c.n, Empty => 1 } }
+fn main() {
+  print(none(10))
+  print(middle(20))
+  print(every(30))
+}
+"""
+        want = "drop 12\ndrop 11\ndrop 10\n0\ndrop 22\ndrop 20\ndrop 21\n21\ndrop 32\ndrop 31\ndrop 30\n93\n"
+        self.assertEqual({want}, self._everywhere(source, "none", "middle", "every"))
+
+    def test_a_stop_says_where_and_why(self):
+        for body, want in (("let y = x.abs()\n  y", "the result of '-' does not fit in int at case.klo:3:11"),
+                           ("if x < 0 { panic(\"no\") }\n  x", "no at case.klo:3:14")):
+            source = f"fn f(x: int) -> int {{\n  let z = 1\n  {body}\n}}\nfn main() {{ print(f(-9223372036854775807 - 1)) }}\n"
+            _typed, _text, result, _report = _generate(source, pilot=True)
+            self.assertEqual("mir", result.pilot["f"])
+            for debug in (False, True):
+                for pilot in (False, True):
+                    done, exe = _build(source, f"stop{'d' if debug else 'r'}{'p' if pilot else 'a'}", pilot=pilot, debug=debug)
+                    self.assertEqual(0, done.returncode, done.stdout[-2500:])
+                    ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                    self.assertEqual((101, f"stopped: {want}"), (ran.returncode, ran.stderr.strip()), (debug, pilot))
 
     def test_cli_json_reports_mir_pilot_paths_and_switch(self):
         with tempfile.TemporaryDirectory(prefix="kaelo-pilot-json-") as tmp:
