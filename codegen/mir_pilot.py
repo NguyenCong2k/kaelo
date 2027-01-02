@@ -174,8 +174,6 @@ def _precheck(emitter, tf) -> str | None:
             obj_t = tf.expr_types.get(node.obj.node_id)
             if obj_t not in typed.structs:
                 return "field access outside pilot"
-        if isinstance(node, Cast) and node.checked:
-            return "checked cast outside pilot"
     if emitter.config.profile != "debug":
         from codegen.clear import plan as clear_plan
         for node in walk(tf.ast.body):
@@ -368,8 +366,6 @@ def _gate_scalar(instr):
     elif isinstance(instr, MCast):
         if not (_is_int(instr.from_typ) and _is_int(instr.to_typ)):
             return "non-integer cast"
-        if instr.checked:
-            return "checked cast outside pilot"
     return None
 
 
@@ -1470,17 +1466,23 @@ def _emit_values(p: _MirPilot, instr) -> None:
         p._store(instr.dest, res)
         return
     if isinstance(instr, MCast):
-        if instr.checked:
-            raise _PilotUnsupported("checked cast")
         v = p._load(instr.source)
         sw, dw = int_bits(instr.from_typ), int_bits(instr.to_typ)
-        src_signed = not is_unsigned(instr.from_typ)
+        src_signed, dst_signed = not is_unsigned(instr.from_typ), not is_unsigned(instr.to_typ)
+        node = p.node_for(instr.site)
+        if instr.checked and src_signed != dst_signed:
+            bad = p.let(f"icmp slt i{sw} {v}, 0")
+            p.guard(bad, em.too_large("cast", instr.to_typ, node), node)
         if sw == dw:
             res = v
         elif dw < sw:
             res = p.let(f"trunc i{sw} {v} to i{dw}")
         else:
             res = p.let(f"{'sext' if src_signed else 'zext'} i{sw} {v} to i{dw}")
+        if instr.checked and dw < sw:
+            back = p.let(f"{'sext' if dst_signed else 'zext'} i{dw} {res} to i{sw}")
+            bad = p.let(f"icmp ne i{sw} {back}, {v}")
+            p.guard(bad, em.too_large("cast", instr.to_typ, node), node)
         p._store(instr.dest, res)
         return
 

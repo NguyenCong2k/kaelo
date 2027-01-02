@@ -311,12 +311,31 @@ class MirPilot(unittest.TestCase):
             "kernel": "attributes",
             "library_caller": "call to library function",
             "hoisted": "loop bounds hoist plan outside pilot",
-            "checked_cast": "checked cast outside pilot",
+            "checked_cast": "owned local _builtin (Vec[i64])",
         }
         for name, reason in expected.items():
             self.assertEqual(reason, result.pilot[name], name)
         # Generic monomorphizations from std/ keep their own reason.
         self.assertIn("generic function", result.pilot.get("std__list_sum_number__i64", ""))
+
+    def test_pilot_checked_integer_casts_match_ast_and_trap(self):
+        source = "fn take(x: usize) -> int { x as int }\nfn f(n: int) -> int { take(n) }\n"
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["f"])
+        self.assertEqual("mir", result.pilot["take"])
+        for arg, code, says in (("5", 5, None), ("-1", 101, "does not fit in usize")):
+            source_call = source + f"fn main() -> int {{ f({arg}) }}\n"
+            seen = []
+            for pilot in (False, True):
+                proc, exe = _build(source_call, f"cast{arg}{pilot}", pilot=pilot, debug=False)
+                self.assertEqual(0, proc.returncode, proc.stdout)
+                done = subprocess.run([str(exe)], capture_output=True, text=True)
+                seen.append((done.returncode, says in (done.stdout + done.stderr) if says else True))
+                if code == 5:
+                    self.assertEqual(code, done.returncode)
+                else:
+                    self.assertEqual(101, done.returncode)
+            self.assertEqual(seen[0], seen[1], arg)
 
     def test_pilot_contracts_require_ensure_old_match_ast(self):
         source = "\n".join([
