@@ -2171,12 +2171,14 @@ class _Builder:
             kind, res_typ = step[0], step[2]
             dst = self._temp(res_typ, f"_{kind}_alias")
             if kind == "field":
-                self._emit(GetField(dst, cur, cur_typ, step[1]))
+                self._emit(GetField(dst, cur, cur_typ, step[1], True))
             elif kind == "tuple":
-                self._emit(GetTuple(dst, cur, step[1]))
+                self._emit(GetTuple(dst, cur, step[1], True))
             else:
                 builtin = "map_slot" if kind == "slot" else "__getitem"
                 meta = self._index_meta(step) if kind == "index" else ()
+                if kind == "index":
+                    meta = meta + (("alias", True),)
                 self._emit(Builtin(dst, builtin, (cur, step[1]), res_typ, True, (), meta))
             cur, cur_typ = dst, res_typ
         return cur

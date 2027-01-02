@@ -144,9 +144,9 @@ class MirPilot(unittest.TestCase):
         # Contracts are lowered to MIR (Trap + obligation_id) and use the same pilot path.
         self.assertEqual("mir", result.pilot["with_contract"])
         self.assertEqual("mir", result.pilot["calls"])   # simple scalar internal call
-        # Read-only Vec values cross as the by-value %vec struct; mutating Vec still falls back.
+        # Read-only and mutating Vec arguments cross as the same `%vec` ABI as AST codegen.
         self.assertEqual("mir", result.pilot["takes_vec"])
-        self.assertIn("parameter v mode 'inout'", result.pilot["mut_vec"])
+        self.assertEqual("mir", result.pilot["mut_vec"])
         # Functions whose loop bounds would be hoisted by the AST clear plan stay on AST
         # until the pilot implements the same conditional fast path and decision report.
         self.assertEqual("loop bounds hoist plan outside pilot", result.pilot["hoisted"])
@@ -327,10 +327,10 @@ class MirPilot(unittest.TestCase):
         expected = {
             "main": "entry point or synthetic function",
             "vec_owned": "mir",
-            "vec_mut": "parameter v mode 'inout'",
+            "vec_mut": "mir",
             "vec_push": "mir",
             "vec_clone": "mir",
-            "sorted_by": "source node ClosureExpr outside pilot",
+            "sorted_by": "mir",
             "closure_capture": "source node BlockExpr outside pilot",
             "parallel_sum": "parallel code outside pilot",
             "kernel": "attributes",
@@ -433,12 +433,228 @@ fn main() -> int { f(5) + g(2) + ops(4) + grow(10) + early(2) + early(-1) + call
             self.assertEqual((101, True), seen[0], label)
             self.assertEqual(seen[0], seen[1], label)
 
+    def test_pilot_remaining_vec_methods_inout_and_return(self):
+        source = """fn grow(mut v: [int]) {
+  v.push(9)
+}
+fn make(n: int) -> [int] {
+  var v = [n, 2]
+  v.push(3)
+  v
+}
+fn ops(n: int) -> int {
+  var v = [3, 1, 2]
+  v.reverse()
+  v.sort()
+  v.resize(5, n)
+  v.resize(2, n)
+  var w = [7, 8]
+  v.extend_from_slice(w.as_slice())
+  let a: int? = v.pop()
+  let b: int? = v.pop()
+  let c: int? = v.pop()
+  let d: int? = v.pop()
+  let e: int? = v.pop()
+  let x = a ?? 0
+  let y = b ?? 0
+  let z = c ?? 0
+  let q = d ?? 0
+  let r = e ?? -1
+  v.push(x + y)
+  v.reverse()
+  v.sort()
+  v.resize(2, 0)
+  x * 100000 + y * 10000 + z * 1000 + q * 100 + r * 10 + v.len as int
+}
+fn caller(n: int) -> int {
+  var v = [n]
+  grow(mut v)
+  let w = make(v[0])
+  w[0] + w[2] + v[0] + v.len as int + w.len as int
+}
+fn main() -> int {
+  print(ops(4), caller(5))
+  0
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("grow", "make", "ops", "caller"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"vecmore_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
+    def test_pilot_nested_struct_and_string_vec_elements(self):
+        source = """struct P { x: int, y: int }
+fn nested(n: int) -> int {
+  var v: [[int]] = []
+  v.push([1, 2])
+  v.push([5])
+  var x = v[0]
+  x.push(9)
+  v[0].push(8)
+  let y = v.pop()
+  v.resize(3, [n, n + 1])
+  v[0].push(7)
+  v.reverse()
+  let c = v.clone()
+  let old = v.swap_remove(0)
+  v.truncate(1)
+  v[0].push(6)
+  var w: [[int]] = []
+  w.extend_from_slice(c.as_slice())
+  v.clear()
+  x.len as int * 10000 + y.len as int * 1000 + c.len as int * 100 + old.len as int * 10 + w.len as int + v.len as int
+}
+fn overwrite(n: int) -> int {
+  var v: [[int]] = []
+  v.push([1])
+  v.push([2])
+  var b = [n, 2]
+  v[0] = b
+  b.push(3)
+  v[0].push(4)
+  v.swap(0, 1)
+  v[1][0] = n + 5
+  v[0].len as int * 100 + v[1][0] * 10 + b.len as int
+}
+fn shrink_owned(n: int) -> int {
+  var v: [[int]] = []
+  v.push([1])
+  v.push([2, 3])
+  v.push([4, 5, 6])
+  v.resize(1, [n])
+  var w: [[int]] = []
+  w.resize(3, [n, n])
+  w.resize(3, [n + 1])
+  w[1].push(9)
+  v.len as int * 100 + w.len as int * 10 + w[2][0] + (if w[1].len == 3 { 1 } else { 0 })
+}
+fn struct_vec(n: int) -> int {
+  var v = [P { x: 1, y: 2 }, P { x: 3, y: 4 }]
+  v[0] = P { x: n, y: 5 }
+  v[1].x = n + 1
+  v.push(P { x: n * 2, y: 7 })
+  v.reverse()
+  let p = v.pop()
+  v.swap(0, 1)
+  p.x + v[0].x + v[1].y
+}
+fn tuple_vec(n: int) -> int {
+  var v: [(int, int)] = []
+  v.push((n, 1))
+  v.push((2, 3))
+  let a = v.pop()
+  v[0] = (a.0 + 1, a.1 + 2)
+  let b = v.swap_remove(0)
+  a.0 + b.0 + b.1
+}
+fn iter_nested(n: int) -> int {
+  var v: [[int]] = []
+  v.push([n, 1])
+  v.push([2])
+  var s = 0
+  for x in v { s += x.len as int * 10 + x[0] }
+  v.push([3, 4])
+  for x in v { s += x.len as int }
+  s
+}
+fn iter_struct(v: [P]) -> int {
+  var s = 0
+  for p in v { s += p.x * 10 + p.y }
+  s
+}
+fn clear_str(mut v: [str]) {
+  v.clear()
+}
+fn clone_str(v: [str]) -> int {
+  var c = v.clone()
+  let n = c.len as int
+  c.clear()
+  n
+}
+fn main() -> int {
+  var s: [str] = []
+  s.push(f"a")
+  s.push(f"bc")
+  var ps = [P { x: 1, y: 2 }, P { x: 3, y: 4 }]
+  print(nested(4), overwrite(3), shrink_owned(2), struct_vec(3), tuple_vec(3),
+        iter_nested(5), iter_struct(ps), clone_str(s), (if s.len == 2 { 1 } else { 0 }))
+  clear_str(mut s)
+  print(s.len)
+  0
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("nested", "overwrite", "shrink_owned", "struct_vec", "tuple_vec",
+                     "iter_nested", "iter_struct", "clear_str", "clone_str"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"vecnested_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:] + done.stderr[-1500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
+    def test_pilot_sort_by_natural_custom_capture_and_struct(self):
+        source = """struct P { k: int, v: int }
+fn sb(n: int) -> int {
+  var v = [3, 1, 2]
+  v.sort_by(|a, b| a - b)
+  var w = [4, 2, 5]
+  w.sort_by(|a, b| a < b)
+  let k = n
+  v.sort_by(|a, b| if a > k { 1 } else if a < k { -1 } else { 0 })
+  v[0] * 100 + w[0] * 10 + v.len as int
+}
+fn sl(mut s: Slice[int]) -> int {
+  s.sort_by(|a, b| b - a)
+  s[0] * 10 + s[1]
+}
+fn caller(n: int) -> int {
+  var v = [n, 1, 3, 2]
+  var s = v.as_mut_slice()
+  let x = sl(mut s)
+  v.sort_by(|a, b| if a % 2 == 0 { -1 } else { 1 })
+  v[0] * 100 + x
+}
+fn sort_p(n: int) -> int {
+  var v = [P { k: 3, v: 1 }, P { k: n, v: 2 }, P { k: 2, v: 3 }]
+  v.sort_by(|a, b| a.k - b.k)
+  v[0].k * 100 + v[1].k * 10 + v[2].k
+}
+fn main() -> int {
+  print(sb(2), caller(4), sort_p(1))
+  0
+}
+"""
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        for name in ("sb", "sl", "caller", "sort_p"):
+            self.assertEqual("mir", result.pilot[name], name)
+        for debug in (False, True):
+            built = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"sortby_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2500:] + done.stderr[-1500:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                built.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(built[0], built[1], f"debug={debug}")
+
     def test_pilot_vec_caller_may_call_fallback_callee(self):
         source = "\n".join([
             "fn sorter(v: [int]) -> int {",
-            "  var w = [2, 1]",
-            "  w.sort_by(|a, b| b.cmp(a))",
-            "  w[0] + v[0]",
+            "  let tag = \"x\"",
+            "  v[0] + tag.len as int + v.len as int",
             "}",
             "fn caller(n: int) -> int {",
             "  var v = [n, 1]",
@@ -450,7 +666,7 @@ fn main() -> int { f(5) + g(2) + ops(4) + grow(10) + early(2) + early(-1) + call
         ])
         _typed, _text, result, _report = _generate(source, pilot=True)
         self.assertEqual("mir", result.pilot["caller"])
-        self.assertIn("ClosureExpr", result.pilot["sorter"])
+        self.assertNotEqual("mir", result.pilot["sorter"])
         outcomes = []
         for pilot in (False, True):
             proc, exe = _build(source, f"vecfallback{'p' if pilot else 'a'}", pilot=pilot, debug=False)
@@ -590,11 +806,11 @@ fn main() -> int { f(5) + g(2) + ops(4) + grow(10) + early(2) + early(-1) + call
                 ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
                 built.append((ran.returncode, ran.stdout, ran.stderr))
             self.assertEqual(built[0], built[1], f"debug={debug}")
-        # Unsupported composite shapes keep explicit fallback reasons; read-only Vec is covered.
+        # Vec parameters and Vec results use the same by-value `%vec` ABI as AST codegen.
         vec = "fn takes_vec(v: [int]) -> int { v[0] }\nfn make_vec() -> [int] { [1, 2] }\n"
         _t, _txt, vres, _rep = _generate(vec, pilot=True)
         self.assertEqual("mir", vres.pilot["takes_vec"])
-        self.assertIn("return type Vec[i64]", vres.pilot["make_vec"])
+        self.assertEqual("mir", vres.pilot["make_vec"])
         box = "fn f(s: str) -> int { s.len as int }\n"
         _t, _txt, bres, _rep = _generate(box, pilot=True)
         self.assertNotEqual("mir", bres.pilot["f"])

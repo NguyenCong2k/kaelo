@@ -23,7 +23,7 @@ from core.tree import (
     Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, PatternBind,
     RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
-from core.types import array_parts, is_fn_ptr_type, is_owned_type, is_ptr, slice_elem, split_tuple_types, vec_elem
+from core.types import array_parts, is_fn_ptr_type, is_owned_type, is_ptr, is_shared, slice_elem, split_tuple_types, vec_elem
 from core.ops import DIV_ZERO_TEXT, INT_BITWISE_OPS, INT_OVERFLOW_OPS, INT_PLAIN_OPS, SHIFT_RANGE_TEXT, next_label, next_tmp
 from sema.common import int_bits, is_unsigned
 from sema.facts.natural import NUMBERS as SORT_NUMBERS
@@ -51,14 +51,47 @@ def _is_scalar(typ: str | None) -> bool:
 
 
 def _is_slice(typ: str | None) -> bool:
-    elem = slice_elem(typ) if typ else None
-    return _is_int(elem)
+    return typ is not None and slice_elem(typ) is not None
 
 
 def _is_vec(typ: str | None) -> bool:
-    """Read-only Vec with a scalar element (by-value %vec struct in the AST ABI)."""
-    elem = vec_elem(typ) if typ else None
-    return _is_scalar(elem)
+    """A Vec type; the gate checks that its element can be held by value in the pilot."""
+    return typ is not None and vec_elem(typ) is not None
+
+
+def _vec_elem_supported(elem: str | None, typed) -> bool:
+    if elem is None:
+        return False
+    if _is_scalar(elem) or elem == "String":
+        return True
+    if _is_slice(elem):
+        return False
+    if _is_vec(elem):
+        return _vec_elem_supported(vec_elem(elem), typed)
+    if typed is None:
+        return False
+    if typed.lies_in_memory(elem) or elem == "Arena" or is_shared(elem):
+        return False
+    if _is_data(elem, typed):
+        return True
+    if elem in typed.structs:
+        fields = typed.structs[elem]
+        if len(fields) == 1 and fields[0][0] == "__held":
+            return False
+        return all(_vec_elem_supported(ft, typed) for _n, ft in fields)
+    if elem in typed.enums:
+        if is_pointer(elem, typed.structs, typed.enums):
+            return False
+        return all(_vec_elem_supported(pt, typed)
+                   for _vn, payload in typed.enums[elem] for pt in payload)
+    parts = split_tuple_types(elem)
+    if parts is not None:
+        return all(_vec_elem_supported(pt, typed) for pt in parts)
+    return False
+
+
+def _vec_type_ok(typ: str | None, typed) -> bool:
+    return _is_vec(typ) and _vec_elem_supported(vec_elem(typ), typed)
 
 
 def _is_plain(typ: str | None) -> bool:
@@ -144,7 +177,9 @@ def _precheck(emitter, tf) -> str | None:
         return "attributes"
     if of_library(tf.ast.span):
         return "library function"
-    if tf.ast.return_type not in (None, "void") and not _is_data(tf.ast.return_type, typed):
+    if tf.ast.return_type not in (None, "void") and not (
+            _is_data(tf.ast.return_type, typed)
+            or (_is_vec(tf.ast.return_type) and _vec_elem_supported(vec_elem(tf.ast.return_type), typed))):
         return f"return type {tf.ast.return_type}"
     for p in tf.ast.params:
         pt = tf.param_types.get(p.node_id, p.type)
@@ -158,7 +193,9 @@ def _precheck(emitter, tf) -> str | None:
             if p.mode == "inout":
                 return f"inout function pointer parameter {p.name}"
         elif _is_vec(pt):
-            if p.mode not in ("", "read"):
+            if not _vec_elem_supported(vec_elem(pt), typed):
+                return f"parameter {p.name} type {pt}"
+            if p.mode not in ("", "read", "inout"):
                 return f"parameter {p.name} mode {p.mode!r}"
         elif _is_data(pt, typed) and not is_owned_type(pt, typed.owning_structs):
             if p.mode not in ("", "inout"):
@@ -168,6 +205,11 @@ def _precheck(emitter, tf) -> str | None:
     if tf.parallel_info:
         return "parallel code outside pilot"
     for node in walk(tf.ast.body):
+        if isinstance(node, ClosureExpr):
+            info = getattr(tf, "closures", {}).get(node.node_id) or {}
+            if info.get("kind") != "sort_by":
+                return "source node ClosureExpr outside pilot"
+            continue
         if not isinstance(node, _ALLOWED_AST):
             return f"source node {type(node).__name__} outside pilot"
         if isinstance(node, Field) and node.name != "len":
@@ -305,13 +347,15 @@ def _gate_callable(ctx: _Gate, instr):
         if typed is None:
             return "typed program required for calls"
         if instr.return_type is not None and not (
-                data_type(instr.return_type) and not _is_slice(instr.return_type)):
+                (data_type(instr.return_type) and not _is_slice(instr.return_type))
+                or _vec_type_ok(instr.return_type, typed)):
             return f"call return type {instr.return_type}"
         if memory_type(instr.return_type) and instr.dest is None:
             return "call with memory result needs destination"
         for alid in instr.args:
             aloc = locals_.get(alid)
-            if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ) or _is_vec(aloc.typ)):
+            if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ)
+                                    or _vec_type_ok(aloc.typ, typed)):
                 return "call argument type"
         callee = typed.functions.get(instr.callee)
         if callee is None:
@@ -324,7 +368,7 @@ def _gate_callable(ctx: _Gate, instr):
             return "call to main"
         cparams = [callee.param_types.get(p.node_id, p.type) for p in callee.ast.params]
         if len(cparams) != len(instr.args) or any(
-                not (data_type(t) or _is_slice(t) or _is_vec(t)) for t in cparams):
+                not (data_type(t) or _is_slice(t) or _vec_type_ok(t, typed)) for t in cparams):
             return "callee parameters outside pilot"
         callee_modes = [p.mode for p in callee.ast.params]
         if any(mode not in ("", "read", "inout") for mode in callee_modes):
@@ -341,7 +385,8 @@ def _gate_callable(ctx: _Gate, instr):
             if mode == "inout" and i not in inout_indices:
                 return "call with inout arguments"
         if callee.ast.return_type not in (None, "void") and not (
-                data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type)):
+                (data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type))
+                or _vec_type_ok(callee.ast.return_type, typed)):
             return f"callee return type {callee.ast.return_type}"
         return None
     return None
@@ -390,7 +435,7 @@ def _gate_builtin_slice(ctx: _Gate, instr):
             elem = array_parts(recv.typ)[0]
         else:
             return "slice_view receiver type"
-        if not _is_int(elem) or instr.result_typ != f"Slice[{elem}]":
+        if not _vec_elem_supported(elem, typed) or instr.result_typ != f"Slice[{elem}]":
             return "slice_view result type"
         if instr.dest not in locals_ or locals_[instr.dest].typ != instr.result_typ:
             return "slice_view destination type"
@@ -438,7 +483,8 @@ def _gate_builtin_slice(ctx: _Gate, instr):
             elem = array_parts(recv.typ)[0]
         else:
             return "__iter_item receiver type"
-        if not _is_int(elem) or instr.result_typ != elem \
+        if not (_is_data(elem, typed) or _vec_type_ok(elem, typed)) \
+                or instr.result_typ != elem \
                 or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
             return "__iter_item element type"
         return None
@@ -516,12 +562,14 @@ def _gate_builtin_index(ctx: _Gate, instr):
         if len(instr.args) != 1 or instr.result_typ != "usize":
             return "lib_len signature"
         return None
+    if _is_slice(recv.typ) and not _is_int(slice_elem(recv.typ)):
+        return f"{instr.kind} element type {slice_elem(recv.typ)}"
     if len(instr.args) != (2 if instr.kind == "__getitem" else 3):
         return f"{instr.kind} arity"
     elem = slice_elem(recv.typ) if _is_slice(recv.typ) else vec_elem(recv.typ) if is_vec else array_parts(recv.typ)[0]
     if is_arr and not data_type(elem):
         return f"{instr.kind} element type {elem}"
-    if is_vec and not _is_scalar(elem):
+    if is_vec and not _vec_elem_supported(elem, ctx.typed):
         return f"{instr.kind} element type {elem}"
     idx = locals_.get(instr.args[1])
     if idx is None or not _is_int(idx.typ):
@@ -548,7 +596,8 @@ def _gate_builtin_index(ctx: _Gate, instr):
 
 
 VEC_OWNED_KINDS = ("vec_new", "vec_push", "vec_pop", "vec_clear", "vec_reserve", "vec_capacity",
-                   "vec_truncate", "vec_swap", "vec_swap_remove", "vec_clone", "deep_clone", "__clone")
+                   "vec_truncate", "vec_swap", "vec_swap_remove", "vec_clone", "deep_clone", "__clone",
+                   "vec_try_pop", "vec_resize", "vec_reverse", "vec_extend_from_slice", "vec_sort")
 
 
 def _gate_owned(ctx: _Gate, instr):
@@ -558,13 +607,13 @@ def _gate_owned(ctx: _Gate, instr):
         dest, source = locals_.get(instr.dest), locals_.get(instr.source)
         if dest is None or source is None:
             return "move of unknown local"
-        if not _is_vec(dest.typ) or dest.typ != source.typ:
+        if not _vec_type_ok(dest.typ, ctx.typed) or dest.typ != source.typ:
             return f"move of {dest.typ} outside pilot"
         return None
     loc = locals_.get(instr.local)
     if loc is None:
         return f"{type(instr).__name__.lower()} of unknown local"
-    if not loc.owned or not _is_vec(loc.typ):
+    if not loc.owned or not _vec_type_ok(loc.typ, ctx.typed):
         return f"{type(instr).__name__.lower()} of {loc.typ} outside pilot"
     return None
 
@@ -584,7 +633,7 @@ def _gate_builtin_vec(ctx: _Gate, instr):
         if instr.has_receiver:
             return "vec_new receiver"
         elem = vec_elem(instr.result_typ or "")
-        if not _is_scalar(elem):
+        if not _vec_elem_supported(elem, typed):
             return f"vec_new element type {elem}"
         cap = bool(dict(instr.meta).get("has_capacity"))
         if cap:
@@ -607,6 +656,11 @@ def _gate_builtin_vec(ctx: _Gate, instr):
         dest = locals_.get(instr.dest)
         if dest is None or dest.typ != recv.typ:
             return f"{kind} destination type"
+        elem = vec_elem(recv.typ)
+        if typed is not None and is_owned_type(elem, typed.owning_structs):
+            from sema.common import can_clone
+            if not can_clone(elem, typed.structs, typed.enums):
+                return f"{kind} element cannot clone"
         return None
     if not instr.has_receiver or not instr.args:
         return f"{kind} receiver"
@@ -615,12 +669,17 @@ def _gate_builtin_vec(ctx: _Gate, instr):
     if why:
         return why
     elem = vec_elem(recv.typ)
+    if not _vec_elem_supported(elem, typed):
+        return f"{kind} element type {elem}"
+    owned_elem = typed is not None and is_owned_type(elem, typed.owning_structs)
     if kind == "vec_push":
         if len(instr.args) != 2 or instr.result_typ is not None or instr.dest is not None:
             return "vec_push signature"
         v = locals_.get(instr.args[1])
         if v is None or v.typ != elem:
             return "vec_push value type"
+        if owned_elem and (not v.owned or 1 not in instr.moved):
+            return "vec_push move of owned element"
     elif kind == "vec_pop":
         if len(instr.args) != 1 or instr.result_typ != elem or instr.dest is None:
             return "vec_pop signature"
@@ -664,15 +723,104 @@ def _gate_builtin_vec(ctx: _Gate, instr):
         d = locals_.get(instr.dest)
         if d is None or d.typ != elem:
             return "vec_swap_remove destination type"
+    elif kind == "vec_try_pop":
+        if len(instr.args) != 1 or instr.dest is None or typed is None:
+            return "vec_try_pop signature"
+        opt = instr.result_typ
+        if opt not in typed.enums or typed.lies_in_memory(opt) \
+                or is_pointer(opt, typed.structs, typed.enums):
+            return "vec_try_pop result type"
+        names = {vn for vn, _payload in typed.enums[opt]}
+        if not ({"Some", "None"} <= names):
+            return "vec_try_pop result enum"
+        d = locals_.get(instr.dest)
+        if d is None or d.typ != opt:
+            return "vec_try_pop destination type"
+    elif kind == "vec_resize":
+        if len(instr.args) != 3 or instr.result_typ is not None or instr.dest is not None:
+            return "vec_resize signature"
+        n = locals_.get(instr.args[1])
+        v = locals_.get(instr.args[2])
+        if n is None or not _is_int(n.typ):
+            return "vec_resize length type"
+        if v is None or v.typ != elem:
+            return "vec_resize value type"
+        if owned_elem and (not v.owned or 2 not in instr.moved):
+            return "vec_resize move of owned element"
+    elif kind == "vec_reverse":
+        if len(instr.args) != 1 or instr.result_typ is not None or instr.dest is not None:
+            return "vec_reverse signature"
+    elif kind == "vec_sort":
+        if len(instr.args) != 1 or instr.result_typ is not None or instr.dest is not None:
+            return "vec_sort signature"
+        if not (_is_int(elem) and elem in SORT_NUMBERS):
+            return f"vec_sort element type {elem}"
+    elif kind == "vec_extend_from_slice":
+        if len(instr.args) != 2 or instr.result_typ is not None or instr.dest is not None:
+            return "vec_extend_from_slice signature"
+        other = locals_.get(instr.args[1])
+        if other is None:
+            return "vec_extend_from_slice source type"
+        if _is_slice(other.typ):
+            other_elem = slice_elem(other.typ)
+            if other_elem != elem:
+                return "vec_extend_from_slice source type"
+        elif _is_vec(other.typ):
+            if vec_elem(other.typ) != elem or not _vec_type_ok(other.typ, typed):
+                return "vec_extend_from_slice source type"
+        elif typed is not None and typed.lies_in_memory(other.typ) and array_parts(other.typ) is not None:
+            if array_parts(other.typ)[0] != elem:
+                return "vec_extend_from_slice source type"
+        else:
+            return "vec_extend_from_slice source type"
     else:
         return f"builtin {kind}"
     return None
 
 
+def _gate_builtin_sort_by(ctx: _Gate, instr):
+    typed, locals_ = ctx.typed, ctx.locals
+    if typed is None:
+        return "sort_by requires a typed program"
+    if not instr.has_receiver or not instr.args:
+        return "sort_by receiver"
+    recv = locals_.get(instr.args[0])
+    if recv is None:
+        return "sort_by receiver type"
+    if _is_vec(recv.typ):
+        elem = vec_elem(recv.typ)
+    elif _is_slice(recv.typ):
+        elem = slice_elem(recv.typ)
+    elif ctx.memory_type(recv.typ) and array_parts(recv.typ) is not None:
+        elem = array_parts(recv.typ)[0]
+    else:
+        return "sort_by receiver type"
+    if not _vec_elem_supported(elem, typed):
+        return f"sort_by element type {elem}"
+    meta = dict(instr.meta)
+    closure = meta.get("closure")
+    if not isinstance(closure, str):
+        return "sort_by closure metadata"
+    if meta.get("natural"):
+        if not (_is_int(elem) and elem in SORT_NUMBERS):
+            return f"sort_by element type {elem}"
+        if len(instr.args) != 1:
+            return "sort_by natural capture"
+        return None
+    return None
+
+
 def _gate_builtin(ctx: _Gate, instr):
+    if instr.kind == "lib_sort_by":
+        return _gate_builtin_sort_by(ctx, instr)
+    if instr.kind == "vec_sort":
+        recv = ctx.locals.get(instr.args[0]) if instr.has_receiver and instr.args else None
+        if recv is not None and _is_vec(recv.typ):
+            return _gate_builtin_vec(ctx, instr)
+        return _gate_builtin_slice(ctx, instr)
     if instr.kind in VEC_OWNED_KINDS:
         return _gate_builtin_vec(ctx, instr)
-    if instr.kind in ("slice_view", "slice_first", "slice_last", "__iter_item", "vec_sort",
+    if instr.kind in ("slice_view", "slice_first", "slice_last", "__iter_item",
                       "slice_fill", "slice_swap", "slice_copy_from_slice", "array_of"):
         return _gate_builtin_slice(ctx, instr)
     if instr.kind in ("lib_len", "__getitem", "__setitem"):
@@ -687,20 +835,22 @@ _GATE_HANDLERS = {}
 def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
     from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, Return, Trap, Unary as MUnary, Unreachable
     ctx = _Gate(typed, evidence)
-    if fn.return_type is not None and not ctx.data_type(fn.return_type):
+    if fn.return_type is not None and not (ctx.data_type(fn.return_type)
+                                           or _vec_type_ok(fn.return_type, typed)):
         return f"return type {fn.return_type}"
     locals_ = ctx.locals = {loc.id: loc for loc in fn.locals}
     for loc in fn.locals:
-        if loc.owned and not _is_vec(loc.typ):
+        if loc.owned and not _vec_type_ok(loc.typ, typed):
             return f"owned local {loc.name} ({loc.typ})"
-        if not (ctx.data_type(loc.typ) or _is_slice(loc.typ) or _is_vec(loc.typ)):
+        if not (ctx.data_type(loc.typ) or _is_slice(loc.typ) or _vec_type_ok(loc.typ, typed)):
             return f"local {loc.name} type {loc.typ}"
     modes = fn.param_modes or ("",) * len(fn.params)
     for pid, mode in zip(fn.params, modes):
         loc = locals_.get(pid)
         if loc is None:
             return f"missing parameter local {pid}"
-        if mode == "inout" and not _is_slice(loc.typ) and not ctx.data_type(loc.typ):
+        if mode == "inout" and not _is_slice(loc.typ) and not ctx.data_type(loc.typ) \
+                and not _vec_type_ok(loc.typ, typed):
             return f"inout parameter {loc.name} type {loc.typ}"
     allowed = (Const, Copy, Alias, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast, Builtin, MCall,
                FnRef, Invoke, MakeStruct, GetField, MakeTuple, GetTuple,
@@ -730,6 +880,40 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
             return f"terminator {type(term).__name__} outside pilot"
     return None
 
+
+
+def _check_pilot_sort_closures(fn, session, typed) -> str | None:
+    from mir.ir import Builtin
+    for block in fn.blocks:
+        for instr in block.instructions:
+            if not isinstance(instr, Builtin) or instr.kind != "lib_sort_by":
+                continue
+            meta = dict(instr.meta)
+            if meta.get("natural"):
+                continue
+            closure_name = meta.get("closure")
+            closure_fn = session.lowerer.result.get(closure_name)
+            if closure_fn is None:
+                return "sort_by closure missing"
+            if closure_fn.return_type != "i32":
+                return "sort_by closure return type"
+            if len(closure_fn.params) != 2 + (len(instr.args) - 1):
+                return "sort_by closure parameters"
+            locals_ = closure_fn.local_map()
+            caller_locals = fn.local_map()
+            for i, pid in enumerate(closure_fn.params[2:]):
+                ctyp = locals_[pid].typ
+                if _is_slice(ctyp) or _is_memory(ctyp, typed) or not (
+                        _is_data(ctyp, typed) or _is_vec(ctyp)):
+                    return f"sort_by closure capture type {ctyp}"
+                aloc = caller_locals.get(instr.args[1 + i])
+                if aloc is None or aloc.typ != ctyp:
+                    return "sort_by closure capture argument"
+            evidence = {node: dict(pairs) for node, pairs in closure_fn.check_evidence}
+            why = _mir_gate(closure_fn, evidence, typed)
+            if why:
+                return f"sort_by closure: {why}"
+    return None
 
 
 def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]:
@@ -771,6 +955,10 @@ def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]
         session.discard_pending()
         return None, "mir function missing"
     evidence = {node: dict(pairs) for node, pairs in fn.check_evidence}
+    closure_reason = _check_pilot_sort_closures(fn, session, emitter.typed)
+    if closure_reason is not None:
+        session.discard_pending()
+        return None, closure_reason
     try:
         reason = _mir_gate(fn, evidence, emitter.typed)
     except Exception:
@@ -788,19 +976,49 @@ def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]
         session.discard_pending()
         return None, "mir function missing"
     # Once the gate accepts a function, emission is total: there is no half-emitted fallback.
-    lines = _MirPilot(emitter, fn, evidence).emit()
+    lines = _MirPilot(emitter, fn, evidence, functions=session.lowerer.result).emit()
     return lines, "mir"
 
 
+def _collect_ref_locals(fn) -> set[int]:
+    from mir.ir import Alias, Builtin, GetField, GetTuple
+
+    refs: set[int] = set()
+    aliases: list[tuple[int, int]] = []
+    for block in fn.blocks:
+        for instr in block.instructions:
+            if isinstance(instr, Builtin) and instr.kind == "__getitem" \
+                    and dict(instr.meta).get("alias") and instr.dest is not None:
+                refs.add(instr.dest)
+            elif isinstance(instr, GetField) and instr.alias:
+                refs.add(instr.dest)
+            elif isinstance(instr, GetTuple) and instr.alias:
+                refs.add(instr.dest)
+            elif isinstance(instr, Alias):
+                aliases.append((instr.dest, instr.source))
+    changed = True
+    while changed:
+        changed = False
+        for dest, source in aliases:
+            if source in refs and dest not in refs:
+                refs.add(dest)
+                changed = True
+    return refs
+
+
 class _MirPilot:
-    def __init__(self, emitter, fn, evidence: dict[int, dict]):
+    def __init__(self, emitter, fn, evidence: dict[int, dict], *, functions=None, note_decisions: bool = True):
         self.em = emitter
         self.fn = fn
         self.evidence = evidence
+        self.functions = functions or {}
+        self.no_debug = False
+        self.sort_ctx_size = 0
         # Contract decisions come from the same ContractPlan as AST codegen; the
         # MIR lowering already applied the selected clause indices to the CFG.
-        emitter._note_require_decisions()
-        emitter._note_ensure_decisions()
+        if note_decisions:
+            emitter._note_require_decisions()
+            emitter._note_ensure_decisions()
         self.locals = {loc.id: loc for loc in fn.locals}
         self.nodes = {node.node_id: node for node in walk(emitter.tf.ast)}
         self.nodes.setdefault(emitter.tf.ast.node_id, emitter.tf.ast)
@@ -814,6 +1032,7 @@ class _MirPilot:
         self.labels = {block.label: ("entry" if i == 0 else f"pilot_{i}")
                        for i, block in enumerate(self.blocks)}
         self.slot = {loc.id: f"%ml{loc.id}" for loc in fn.locals}
+        self.refs = _collect_ref_locals(fn)
         self._certified: dict[int, bool] = {}
         self.dbg_sp: int | None = None
         self.dbg_scope: int | None = None
@@ -831,7 +1050,7 @@ class _MirPilot:
         return self.node_scope.get(nid, self.dbg_scope) if nid is not None else self.dbg_scope
 
     def line(self, line: str):
-        if (self.em.debug_info is not None and self.dbg_sp is not None
+        if (not self.no_debug and self.em.debug_info is not None and self.dbg_sp is not None
                 and "!dbg !" not in line and not line.endswith(":")):
             node = self._cur_node if self._cur_node is not None else self.em.fn
             scope = self.scope_of(node)
@@ -867,7 +1086,7 @@ class _MirPilot:
         self.out.append(f"{ok}:")
 
     def _slice_of(self, lid: int) -> tuple[str, str]:
-        pair = self.let(f"load {{ ptr, i64 }}, ptr {self.slot[lid]}, align 8", "slv")
+        pair = self.let(f"load {{ ptr, i64 }}, ptr {self.addr(lid)}, align 8", "slv")
         p = self.let(f"extractvalue {{ ptr, i64 }} {pair}, 0", "sp")
         n = self.let(f"extractvalue {{ ptr, i64 }} {pair}, 1", "sl")
         return p, n
@@ -875,12 +1094,12 @@ class _MirPilot:
     def _store_slice(self, lid: int, p: str, n: str):
         made = self.let(f"insertvalue {{ ptr, i64 }} zeroinitializer, ptr {p}, 0", "slp")
         made = self.let(f"insertvalue {{ ptr, i64 }} {made}, i64 {n}, 1", "sll")
-        self.line(f"store {{ ptr, i64 }} {made}, ptr {self.slot[lid]}, align 8")
+        self.line(f"store {{ ptr, i64 }} {made}, ptr {self.addr(lid)}, align 8")
 
     def _vec_of(self, lid: int) -> tuple[str, str]:
         typ = self.locals[lid].typ
         vt = self.em.ll_type(typ)
-        pair = self.let(f"load {vt}, ptr {self.slot[lid]}, align 8", "vlv")
+        pair = self.let(f"load {vt}, ptr {self.addr(lid)}, align 8", "vlv")
         p = self.let(f"extractvalue {vt} {pair}, 0", "vp")
         n = self.let(f"extractvalue {vt} {pair}, 1", "vlen")
         return p, n
@@ -899,6 +1118,8 @@ class _MirPilot:
     def addr(self, lid: int) -> str:
         """The address of a local's storage (memory values indirect through a pointer slot)."""
         loc = self.locals[lid]
+        if lid in self.refs:
+            return self.let(f"load ptr, ptr {self.slot[lid]}, align 8", "raddr")
         if self._mem(loc.typ):
             return self.let(f"load ptr, ptr {self.slot[lid]}, align 8", "maddr")
         return self.slot[lid]
@@ -911,6 +1132,8 @@ class _MirPilot:
         if (not self._value_type(loc.typ) and not _is_vec(loc.typ)) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar load of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
+        if lid in self.refs:
+            return self.let(f"load {ty}, ptr {self.addr(lid)}, align {self.em.align_of(loc.typ)}")
         return self.let(f"load {ty}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
 
     def _store(self, lid: int, value: str):
@@ -918,7 +1141,20 @@ class _MirPilot:
         if (not self._value_type(loc.typ) and not _is_vec(loc.typ)) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar store of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
-        self.line(f"store {ty} {value}, ptr {self.slot[lid]}, align {self.em.align_of(loc.typ)}")
+        ptr = self.addr(lid) if lid in self.refs else self.slot[lid]
+        self.line(f"store {ty} {value}, ptr {ptr}, align {self.em.align_of(loc.typ)}")
+
+    def _raw_load(self, lid: int, typ: str) -> str:
+        ty = self.em.ll_type(typ)
+        return self.let(f"load {ty}, ptr {self.addr(lid)}, align {self.em.align_of(typ)}", "rld")
+
+    def _raw_store(self, lid: int, value: str, typ: str):
+        ty = self.em.ll_type(typ)
+        self.line(f"store {ty} {value}, ptr {self.addr(lid)}, align {self.em.align_of(typ)}")
+
+    def _zero_local(self, lid: int, typ: str):
+        ty = self.em.ll_type(typ)
+        self.line(f"store {ty} zeroinitializer, ptr {self.addr(lid)}, align {self.em.align_of(typ)}")
 
     def _value_of(self, lid: int) -> str:
         """The LLVM value of a local as the AST ABI passes it."""
@@ -985,7 +1221,13 @@ class _MirPilot:
     def _alias(self, dest: int, source: int):
         """Share storage for memory values (MIR Alias), like the interpreter object alias."""
         typ = self.locals[dest].typ
-        if self._mem(typ):
+        if dest in self.refs:
+            if source in self.refs:
+                ptr = self.let(f"load ptr, ptr {self.slot[source]}, align 8", "ap")
+            else:
+                ptr = self.addr(source)
+            self.line(f"store ptr {ptr}, ptr {self.slot[dest]}, align 8")
+        elif self._mem(typ):
             self._bind_storage(dest, self.addr(source))
         elif _is_vec(typ):
             self.slot[dest] = self.slot[source]
@@ -1027,8 +1269,8 @@ class _MirPilot:
         return True, "kept_unproven", certificate
 
     # ---- emission ----
-    def emit(self) -> list[str]:
-        return _emit_function(self)
+    def emit(self, symbol: str | None = None) -> list[str]:
+        return _emit_function(self, symbol=symbol)
 
     def inout_writebacks(self) -> None:
         """Copy modified non-memory inout parameters back to the caller's storage."""
@@ -1044,7 +1286,7 @@ class _MirPilot:
             self.line(f"store {ty} {value}, ptr %arg_{pid}, align {self.em.align_of(loc.typ)}")
 
 
-def _emit_function(p: _MirPilot) -> list[str]:
+def _emit_function(p: _MirPilot, symbol: str | None = None) -> list[str]:
     em, fn = p.em, p.fn
     ret = fn.return_type
     ret_mem = ret is not None and p._mem(ret)
@@ -1065,9 +1307,9 @@ def _emit_function(p: _MirPilot) -> list[str]:
             params_ll.append(f"ptr %arg_{pid}")
         else:
             params_ll.append(f"{em.ll_type(loc.typ)} {c_ext(loc.typ)}%arg_{pid}")
-    sym = em.internal_symbol(em.canonical, False)
+    sym = symbol if symbol is not None else em.internal_symbol(em.canonical, False)
     dbg_hdr = ""
-    if em.debug_info is not None:
+    if em.debug_info is not None and not p.no_debug:
         fn_sp = getattr(em.fn, "span", None)
         p.dbg_sp = em.debug_info.add_subprogram(
             fn.name, sym.lstrip("@"), getattr(fn_sp, "file", None), getattr(fn_sp, "line", 1))
@@ -1078,9 +1320,14 @@ def _emit_function(p: _MirPilot) -> list[str]:
         f"; function {em.canonical} (MIR pilot)",
         f"define internal {ret_attr}{ret_ll} {sym}({', '.join(params_ll)}) #0{dbg_hdr} {{",
     ]
+    p.sort_ctx_size = _sort_context_size(p)
     allocas = ["%mloop = alloca i64, align 8"]
+    if p.sort_ctx_size > 0:
+        allocas.append(f"%msortctx = alloca [{p.sort_ctx_size} x i8], align 8")
     for loc in fn.locals:
-        if _is_slice(loc.typ):
+        if loc.id in p.refs:
+            allocas.append(f"{p.slot[loc.id]} = alloca ptr, align 8")
+        elif _is_slice(loc.typ):
             allocas.append(f"{p.slot[loc.id]} = alloca {{ ptr, i64 }}, align 8")
         elif p._mem(loc.typ):
             allocas.append(f"{p.slot[loc.id]} = alloca ptr, align 8")
@@ -1095,6 +1342,8 @@ def _emit_function(p: _MirPilot) -> list[str]:
             for line in allocas:
                 p.line(line)
             for loc in fn.locals:
+                if loc.id in p.refs:
+                    continue
                 if p._mem(loc.typ):
                     p.line(f"store ptr {p.slot[loc.id]}_d, ptr {p.slot[loc.id]}, align 8")
                 elif _is_vec(loc.typ):
@@ -1326,6 +1575,8 @@ def _debug_local_declarations(p: _MirPilot) -> list[str]:
             continue
         if loc.id in param_modes and param_modes[loc.id] == "inout" and p._mem(loc.typ):
             continue  # bound directly to the caller's storage
+        if loc.id in p.refs:
+            continue
         node = p.nodes.get(loc.source_node) if loc.source_node is not None else None
         span = getattr(node, "span", None) or getattr(em.fn, "span", None)
         line = getattr(span, "line", 1) or 1
@@ -1344,7 +1595,7 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
     em = p.em
     if isinstance(instr, MakeEnum):
         et = em.ll_type(instr.typ)
-        base = p.slot[instr.dest]
+        base = p.addr(instr.dest)
         p.line(f"store {et} zeroinitializer, ptr {base}, align {em.align_of(instr.typ)}")
         p.line(f"store i32 {instr.variant}, ptr {base}, align 4")
         payload = em.enums[instr.typ][instr.variant][1]
@@ -1365,7 +1616,7 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
         et = em.ll_type(instr.typ)
         payload = em.enums[instr.typ][instr.variant][1]
         offset = sum(flat_slot_len(pt, em.structs, em.enums) for pt in payload[:instr.field])
-        base = p.slot[instr.obj]
+        base = p.addr(instr.obj)
         fptr = p.let(f"getelementptr inbounds {et}, ptr {base}, i32 0, i32 {1 + offset}", "gvef")
         p._receive_ptr(instr.dest, fptr, p.locals[instr.dest].typ)
         return
@@ -1387,7 +1638,12 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
     if isinstance(instr, GetField):
         obj_typ = p.locals[instr.obj].typ
         dest_typ = p.locals[instr.dest].typ
-        if p._mem(obj_typ):
+        if instr.alias:
+            base = p.addr(instr.obj)
+            fptr = p.let(f"getelementptr inbounds {em.ll_type(obj_typ)}, ptr {base}, "
+                         f"i32 0, i32 {instr.field}", "gfldp")
+            p.line(f"store ptr {fptr}, ptr {p.slot[instr.dest]}, align 8")
+        elif p._mem(obj_typ) or instr.obj in p.refs:
             base = p.addr(instr.obj)
             fptr = p.let(f"getelementptr inbounds {em.ll_type(obj_typ)}, ptr {base}, "
                          f"i32 0, i32 {instr.field}", "gfldp")
@@ -1418,7 +1674,12 @@ def _emit_aggregates(p: _MirPilot, instr) -> None:
     if isinstance(instr, GetTuple):
         obj_typ = p.locals[instr.obj].typ
         dest_typ = p.locals[instr.dest].typ
-        if p._mem(obj_typ):
+        if instr.alias:
+            base = p.addr(instr.obj)
+            eptr = p.let(f"getelementptr inbounds {em.ll_type(obj_typ)}, ptr {base}, "
+                         f"i32 0, i32 {instr.index}", "gtplp")
+            p.line(f"store ptr {eptr}, ptr {p.slot[instr.dest]}, align 8")
+        elif p._mem(obj_typ) or instr.obj in p.refs:
             base = p.addr(instr.obj)
             eptr = p.let(f"getelementptr inbounds {em.ll_type(obj_typ)}, ptr {base}, "
                          f"i32 0, i32 {instr.index}", "gtplp")
@@ -1647,10 +1908,10 @@ def _vec_store_header(p: _MirPilot, vt: str, slot: str, data: str, length: str, 
     p.line(f"store {vt} {made}, ptr {slot}, align 8")
 
 
-def _vec_grow(p: _MirPilot, gd: str, gc: str, newcap: str, esz: int) -> None:
+def _vec_grow(p: _MirPilot, gd: str, gc: str, newcap: str, esz: int, node=None) -> None:
     lim = (2**64 - 1) // esz if esz > 1 else 2**64 - 1
     bad = p.let(f"icmp ugt i64 {newcap}, {lim}", "vlim")
-    p.guard(bad, "out of memory", p.node_for(None))
+    p.guard(bad, "out of memory", node if node is not None else p.node_for(None))
     bytes_ = newcap if esz == 1 else p.let(f"mul i64 {newcap}, {esz}", "vbts")
     data = p.let(f"load ptr, ptr {gd}, align 8", "vold")
     isnull = p.let(f"icmp eq ptr {data}, null", "visnull")
@@ -1672,6 +1933,70 @@ def _vec_elem_at(p: _MirPilot, data: str, idx: str, elem: str) -> str:
     return p.let(f"getelementptr inbounds {p.em.ll_type(elem)}, ptr {data}, i64 {idx}", "vgep")
 
 
+def _elem_glue(p: _MirPilot, elem: str, clone: bool = False) -> str:
+    from codegen.glue import glue
+    return glue(p.em, elem, clone)
+
+
+def _elem_copy_ptr(p: _MirPilot, dst: str, src: str, elem: str) -> None:
+    ll, align = p.em.ll_type(elem), p.em.align_of(elem)
+    value = p.let(f"load {ll}, ptr {src}, align {align}", "vel")
+    p.line(f"store {ll} {value}, ptr {dst}, align {align}")
+
+
+def _elem_clone_at(p: _MirPilot, ptr: str, elem: str) -> None:
+    if p.em.owns(elem):
+        fn = _elem_glue(p, elem, True)
+        if fn != "null":
+            p.line(f"call void {fn}(ptr {ptr})")
+
+
+def _elem_drop_at(p: _MirPilot, ptr: str, elem: str) -> None:
+    if p.em.owns(elem):
+        fn = _elem_glue(p, elem)
+        if fn != "null":
+            p.line(f"call void {fn}(ptr {ptr})")
+
+
+def _vec_destroy_range(p: _MirPilot, data: str, start: str, count: str, elem: str) -> None:
+    if not p.em.owns(elem):
+        return
+    fn = _elem_glue(p, elem)
+    if fn == "null":
+        return
+    if start == "0":
+        at = data
+    else:
+        at = _vec_elem_at(p, data, start, elem)
+    esz = p.em.elem_size_align(elem)[0]
+    p.line(f"call void @slots_apply(ptr {at}, i64 {count}, i64 {esz}, ptr {fn})")
+
+
+def _vec_reverse(p: _MirPilot, data: str, length: str, elem: str) -> None:
+    ll, align = p.em.ll_type(elem), p.em.align_of(elem)
+    has2 = p.let(f"icmp ugt i64 {length}, 1", "vrlen")
+    l_loop, l_body, l_done = p.label("vrev"), p.label("vrevb"), p.label("vrevd")
+    p.line("store i64 0, ptr %mloop, align 8")
+    p.line(f"br i1 {has2}, label %{l_loop}, label %{l_done}")
+    p.out.append(f"{l_loop}:")
+    lo = p.let("load i64, ptr %mloop, align 8", "vrlo")
+    last = p.let(f"sub i64 {length}, 1", "vrlast")
+    hi = p.let(f"sub i64 {last}, {lo}", "vrhi")
+    cont = p.let(f"icmp ult i64 {lo}, {hi}", "vrcmp")
+    p.line(f"br i1 {cont}, label %{l_body}, label %{l_done}")
+    p.out.append(f"{l_body}:")
+    pa = _vec_elem_at(p, data, lo, elem)
+    pb = _vec_elem_at(p, data, hi, elem)
+    va = p.let(f"load {ll}, ptr {pa}, align {align}", "vrva")
+    vb = p.let(f"load {ll}, ptr {pb}, align {align}", "vrvb")
+    p.line(f"store {ll} {vb}, ptr {pa}, align {align}")
+    p.line(f"store {ll} {va}, ptr {pb}, align {align}")
+    nxt = p.let(f"add i64 {lo}, 1", "vrnxt")
+    p.line(f"store i64 {nxt}, ptr %mloop, align 8")
+    p.line(f"br label %{l_loop}")
+    p.out.append(f"{l_done}:")
+
+
 def _vec_move(p: _MirPilot, dest: int, source: int) -> None:
     if dest == source:
         return
@@ -1689,8 +2014,11 @@ def _vec_drop(p: _MirPilot, lid: int) -> None:
     loc = p.locals[lid]
     if not (_is_vec(loc.typ) and loc.owned):
         raise _PilotUnsupported(f"drop of {loc.typ}")
-    vt, slot, _gd, _gl, _gc = _vec_header(p, lid)
-    data = p.let(f"load ptr, ptr {slot}, align 8", "vdrop")
+    elem = vec_elem(loc.typ)
+    vt, slot, gd, gl, _gc = _vec_header(p, lid)
+    data = p.let(f"load ptr, ptr {gd}, align 8", "vdrop")
+    ln = p.let(f"load i64, ptr {gl}, align 8", "vdroplen")
+    _vec_destroy_range(p, data, "0", ln, elem)
     p.line(f"call void @kaelort_free(ptr {data})")
     p.line(f"store {vt} zeroinitializer, ptr {slot}, align 8")
 
@@ -1725,7 +2053,8 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
         src, dst = p.addr(recv), p.addr(instr.dest)
         hdr = p.let(f"load {vt}, ptr {src}, align 8", "vhdr")
         p.line(f"store {vt} {hdr}, ptr {dst}, align 8")
-        p.line(f"call void @slots_clone(ptr {dst}, i64 {esz}, ptr null)")
+        clone_fn = _elem_glue(p, elem, True) if em.owns(elem) else "null"
+        p.line(f"call void @slots_clone(ptr {dst}, i64 {esz}, ptr {clone_fn})")
         return
     recv = instr.args[0]
     elem = vec_elem(p.locals[recv].typ)
@@ -1734,7 +2063,7 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
     align = em.align_of(elem)
     vt, slot, gd, gl, gc = _vec_header(p, recv)
     if kind == "vec_push":
-        val = p._load(instr.args[1])
+        val = p._raw_load(instr.args[1], elem)
         data = p.let(f"load ptr, ptr {gd}, align 8", "vpd")
         ln = p.let(f"load i64, ptr {gl}, align 8", "vpl")
         cap = p.let(f"load i64, ptr {gc}, align 8", "vpc")
@@ -1747,7 +2076,7 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
         p.guard(half, "out of memory", node)
         doubled = p.let(f"shl i64 {cap}, 1", "vdbl")
         newcap = p.let(f"select i1 {isz}, i64 4, i64 {doubled}", "vncap")
-        _vec_grow(p, gd, gc, newcap, esz)
+        _vec_grow(p, gd, gc, newcap, esz, node)
         p.line(f"br label %{l_after}")
         p.out.append(f"{l_after}:")
         data2 = p.let(f"load ptr, ptr {gd}, align 8", "vp2d")
@@ -1756,6 +2085,8 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
         p.line(f"store {elem_ll} {val}, ptr {ptr}, align {align}")
         ln3 = p.let(f"add i64 {ln2}, 1", "vplen")
         p.line(f"store i64 {ln3}, ptr {gl}, align 8")
+        if em.owns(elem):
+            p._zero_local(instr.args[1], elem)
     elif kind == "vec_pop":
         data = p.let(f"load ptr, ptr {gd}, align 8", "vpd")
         ln = p.let(f"load i64, ptr {gl}, align 8", "vpl")
@@ -1765,8 +2096,11 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
         p.line(f"store i64 {nlen}, ptr {gl}, align 8")
         ptr = _vec_elem_at(p, data, nlen, elem)
         val = p.let(f"load {elem_ll}, ptr {ptr}, align {align}", "vpop")
-        p._store(instr.dest, val)
+        p._raw_store(instr.dest, val, elem)
     elif kind == "vec_clear":
+        data = p.let(f"load ptr, ptr {gd}, align 8", "vcd")
+        ln = p.let(f"load i64, ptr {gl}, align 8", "vcl")
+        _vec_destroy_range(p, data, "0", ln, elem)
         p.line(f"store i64 0, ptr {gl}, align 8")
     elif kind == "vec_capacity":
         capv = p.let(f"load i64, ptr {gc}, align 8", "vcap")
@@ -1779,13 +2113,14 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
         l_grow, l_after = p.label("vrgrow"), p.label("vrafter")
         p.line(f"br i1 {need}, label %{l_grow}, label %{l_after}")
         p.out.append(f"{l_grow}:")
-        _vec_grow(p, gd, gc, minimum, esz)
+        _vec_grow(p, gd, gc, minimum, esz, node)
         p.line(f"br label %{l_after}")
         p.out.append(f"{l_after}:")
     elif kind == "vec_truncate":
         aid = instr.args[1]
         n = p._to_i64(p._load(aid), p.locals[aid].typ)
-        p.line(f"call void @vec_truncate(ptr {slot}, i64 {n}, i64 {esz}, ptr null)")
+        drop_fn = _elem_glue(p, elem) if em.owns(elem) else "null"
+        p.line(f"call void @vec_truncate(ptr {slot}, i64 {n}, i64 {esz}, ptr {drop_fn})")
     elif kind == "vec_swap":
         data = p.let(f"load ptr, ptr {gd}, align 8", "vpd")
         ln = p.let(f"load i64, ptr {gl}, align 8", "vpl")
@@ -1816,9 +2151,267 @@ def _emit_builtin_vec(p: _MirPilot, instr) -> None:
         old_val = p.let(f"load {elem_ll}, ptr {p_idx}, align {align}", "voldv")
         p.line(f"store {elem_ll} {last_val}, ptr {p_idx}, align {align}")
         p.line(f"store i64 {last}, ptr {gl}, align 8")
-        p._store(instr.dest, old_val)
+        p._raw_store(instr.dest, old_val, elem)
+    elif kind == "vec_try_pop":
+        opt = instr.result_typ
+        ot = em.ll_type(opt)
+        out_base = p.slot[instr.dest]
+        variants = em.enums[opt]
+        some_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "Some")
+        none_idx = next(i for i, (vn, _pl) in enumerate(variants) if vn == "None")
+        data = p.let(f"load ptr, ptr {gd}, align 8", "vtpd")
+        ln = p.let(f"load i64, ptr {gl}, align 8", "vtpl")
+        empty = p.let(f"icmp eq i64 {ln}, 0", "vtpemp")
+        l_none, l_some, l_done = p.label("vtnone"), p.label("vtsome"), p.label("vtend")
+        p.line(f"br i1 {empty}, label %{l_none}, label %{l_some}")
+        p.out.append(f"{l_none}:")
+        p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
+        p.line(f"store i32 {none_idx}, ptr {out_base}, align 4")
+        p.line(f"br label %{l_done}")
+        p.out.append(f"{l_some}:")
+        p.line(f"store {ot} zeroinitializer, ptr {out_base}, align {em.align_of(opt)}")
+        p.line(f"store i32 {some_idx}, ptr {out_base}, align 4")
+        nlen = p.let(f"sub i64 {ln}, 1", "vtplen")
+        p.line(f"store i64 {nlen}, ptr {gl}, align 8")
+        ptr = _vec_elem_at(p, data, nlen, elem)
+        val = p.let(f"load {elem_ll}, ptr {ptr}, align {align}", "vtpv")
+        payload = p.let(f"getelementptr inbounds {ot}, ptr {out_base}, i32 0, i32 1", "vtpay")
+        p.line(f"store {elem_ll} {val}, ptr {payload}, align {em.align_of(elem)}")
+        p.line(f"br label %{l_done}")
+        p.out.append(f"{l_done}:")
+    elif kind == "vec_resize":
+        aid, vid = instr.args[1], instr.args[2]
+        new_len = p._to_i64(p._load(aid), p.locals[aid].typ)
+        fill = p._raw_load(vid, elem)
+        owned_elem = em.owns(elem)
+        fill_ptr = p.addr(vid) if owned_elem else None
+        cur = p.let(f"load i64, ptr {gl}, align 8", "vrslen")
+        l_sh, l_gt, l_chk, l_gr, l_fill, l_loop, l_body, l_set, l_done = (
+            p.label("vrssh"), p.label("vrsgt"), p.label("vrschk"), p.label("vrsgr"),
+            p.label("vrsfill"), p.label("vrsloop"), p.label("vrsbody"), p.label("vrsset"),
+            p.label("vrsdone"))
+        shrink = p.let(f"icmp ult i64 {new_len}, {cur}", "vrsshr")
+        p.line(f"br i1 {shrink}, label %{l_sh}, label %{l_gt}")
+        p.out.append(f"{l_sh}:")
+        if owned_elem:
+            data_s = p.let(f"load ptr, ptr {gd}, align 8", "vrsdsh")
+            cnt_s = p.let(f"sub i64 {cur}, {new_len}", "vrscnt")
+            _vec_destroy_range(p, data_s, new_len, cnt_s, elem)
+        p.line(f"store i64 {new_len}, ptr {gl}, align 8")
+        p.line(f"br label %{l_done}")
+        p.out.append(f"{l_gt}:")
+        greater = p.let(f"icmp ugt i64 {new_len}, {cur}", "vrsg")
+        p.line(f"br i1 {greater}, label %{l_chk}, label %{l_done}")
+        p.out.append(f"{l_chk}:")
+        cap0 = p.let(f"load i64, ptr {gc}, align 8", "vrscap")
+        need = p.let(f"icmp ugt i64 {new_len}, {cap0}", "vrsneed")
+        p.line(f"br i1 {need}, label %{l_gr}, label %{l_fill}")
+        p.out.append(f"{l_gr}:")
+        _vec_grow(p, gd, gc, new_len, esz, node)
+        p.line(f"br label %{l_fill}")
+        p.out.append(f"{l_fill}:")
+        data = p.let(f"load ptr, ptr {gd}, align 8", "vrsdata")
+        p.line(f"store i64 {cur}, ptr %mloop, align 8")
+        p.line(f"br label %{l_loop}")
+        p.out.append(f"{l_loop}:")
+        idx = p.let("load i64, ptr %mloop, align 8", "vrsidx")
+        cont = p.let(f"icmp ult i64 {idx}, {new_len}", "vrscmp")
+        p.line(f"br i1 {cont}, label %{l_body}, label %{l_set}")
+        p.out.append(f"{l_body}:")
+        ptr = _vec_elem_at(p, data, idx, elem)
+        p.line(f"store {elem_ll} {fill}, ptr {ptr}, align {align}")
+        if owned_elem:
+            _elem_clone_at(p, ptr, elem)
+        nxt = p.let(f"add i64 {idx}, 1", "vrsnxt")
+        p.line(f"store i64 {nxt}, ptr %mloop, align 8")
+        p.line(f"br label %{l_loop}")
+        p.out.append(f"{l_set}:")
+        p.line(f"store i64 {new_len}, ptr {gl}, align 8")
+        p.line(f"br label %{l_done}")
+        p.out.append(f"{l_done}:")
+        if owned_elem:
+            _elem_drop_at(p, fill_ptr, elem)
+            p._zero_local(vid, elem)
+    elif kind == "vec_reverse":
+        data = p.let(f"load ptr, ptr {gd}, align 8", "vrvd")
+        ln = p.let(f"load i64, ptr {gl}, align 8", "vrvl")
+        _vec_reverse(p, data, ln, elem)
+    elif kind == "vec_sort":
+        from codegen.glue import sort_numbers_kind
+        data, ln = p._vec_of(recv)
+        p.line(f"call void @sort_numbers(ptr {data}, i64 {ln}, i32 {sort_numbers_kind(elem)})")
+    elif kind == "vec_extend_from_slice":
+        other_id = instr.args[1]
+        other_typ = p.locals[other_id].typ
+        if _is_slice(other_typ):
+            src_ptr, src_len = p._slice_of(other_id)
+        elif _is_vec(other_typ):
+            src_ptr, src_len = p._vec_of(other_id)
+        elif p._mem(other_typ) and array_parts(other_typ) is not None:
+            src_ptr, src_len = p.addr(other_id), str(array_parts(other_typ)[1])
+        else:
+            raise _PilotUnsupported(f"extend_from_slice source {other_typ}")
+        l_go, l_gr, l_copy, l_done = (p.label("vextgo"), p.label("vextgr"),
+                                      p.label("vextcopy"), p.label("vextdone"))
+        not_empty = p.let(f"icmp ugt i64 {src_len}, 0", "vextnz")
+        p.line(f"br i1 {not_empty}, label %{l_go}, label %{l_done}")
+        p.out.append(f"{l_go}:")
+        cur = p.let(f"load i64, ptr {gl}, align 8", "vextlen")
+        cap = p.let(f"load i64, ptr {gc}, align 8", "vextcap")
+        new_len = p.let(f"add i64 {cur}, {src_len}", "vextnew")
+        over = p.let(f"icmp ult i64 {new_len}, {cur}", "vextov")
+        p.guard(over, "out of memory", node)
+        need = p.let(f"icmp ugt i64 {new_len}, {cap}", "vextneed")
+        p.line(f"br i1 {need}, label %{l_gr}, label %{l_copy}")
+        p.out.append(f"{l_gr}:")
+        isz = p.let(f"icmp eq i64 {cap}, 0", "vextz")
+        doubled = p.let(f"shl i64 {cap}, 1", "vextdbl")
+        least = p.let(f"select i1 {isz}, i64 4, i64 {doubled}", "vextleast")
+        bigger = p.let(f"icmp ugt i64 {new_len}, {least}", "vextbig")
+        newcap = p.let(f"select i1 {bigger}, i64 {new_len}, i64 {least}", "vextncap")
+        _vec_grow(p, gd, gc, newcap, esz, node)
+        p.line(f"br label %{l_copy}")
+        p.out.append(f"{l_copy}:")
+        data = p.let(f"load ptr, ptr {gd}, align 8", "vextdat")
+        if em.owns(elem):
+            dst_base = _vec_elem_at(p, data, cur, elem)
+            p.line("store i64 0, ptr %mloop, align 8")
+            l_loop, l_body, l_finish = p.label("vextloop"), p.label("vextbody"), p.label("vextfin")
+            p.line(f"br label %{l_loop}")
+            p.out.append(f"{l_loop}:")
+            idx = p.let("load i64, ptr %mloop, align 8", "vextidx")
+            cont = p.let(f"icmp ult i64 {idx}, {src_len}", "vextcmp")
+            p.line(f"br i1 {cont}, label %{l_body}, label %{l_finish}")
+            p.out.append(f"{l_body}:")
+            srcp = _vec_elem_at(p, src_ptr, idx, elem)
+            dstp = _vec_elem_at(p, dst_base, idx, elem)
+            _elem_copy_ptr(p, dstp, srcp, elem)
+            _elem_clone_at(p, dstp, elem)
+            nxt = p.let(f"add i64 {idx}, 1", "vextnxt")
+            p.line(f"store i64 {nxt}, ptr %mloop, align 8")
+            p.line(f"br label %{l_loop}")
+            p.out.append(f"{l_finish}:")
+            p.line(f"store i64 {new_len}, ptr {gl}, align 8")
+            p.line(f"br label %{l_done}")
+        else:
+            dst = _vec_elem_at(p, data, cur, elem)
+            cbytes = p.let(f"mul i64 {src_len}, {esz}", "vextbts")
+            p.line(f"call void @llvm.memmove.p0.p0.i64(ptr {dst}, ptr {src_ptr}, i64 {cbytes}, i1 false)")
+            p.line(f"store i64 {new_len}, ptr {gl}, align 8")
+            p.line(f"br label %{l_done}")
+        p.out.append(f"{l_done}:")
     else:
         raise _PilotUnsupported(f"builtin {kind}")
+
+
+def _capture_layout(em, fn) -> tuple[list[tuple[str, int, int, int]], int]:
+    locals_ = fn.local_map()
+    out = []
+    offset = 0
+    for pid in fn.params[2:]:
+        typ = locals_[pid].typ
+        size, align = em.elem_size_align(typ)
+        align = max(1, align)
+        offset = (offset + align - 1) // align * align
+        out.append((typ, offset, size, align))
+        offset += size
+    return out, offset
+
+
+def _sort_context_size(p: _MirPilot) -> int:
+    from mir.ir import Builtin
+    need = 0
+    for block in p.blocks:
+        for instr in block.instructions:
+            if not isinstance(instr, Builtin) or instr.kind != "lib_sort_by":
+                continue
+            if dict(instr.meta).get("natural"):
+                continue
+            closure = dict(instr.meta).get("closure")
+            cf = p.functions.get(closure)
+            if cf is None:
+                continue
+            _layout, total = _capture_layout(p.em, cf)
+            need = max(need, total)
+    return need
+
+
+def _ensure_sort_helpers(p: _MirPilot, closure_name: str, elem: str) -> tuple[str, str]:
+    em = p.em
+    safe = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in f"{em.canonical}_{closure_name}")
+    less = f"@__kaelo_pilot_less_{safe}"
+    sort_name = f"@__kaelo_pilot_sort_{safe}"
+    cmp_name = f"@__kaelo_pilot_cmp_{safe}"
+    sort_key = f"pilot_sort_{safe}"
+    if sort_key not in em.result.glue:
+        cf = p.functions[closure_name]
+        evidence = {node: dict(pairs) for node, pairs in cf.check_evidence}
+        cp = _MirPilot(em, cf, evidence, functions=p.functions, note_decisions=False)
+        cp.no_debug = True
+        lines = _emit_function(cp, symbol=cmp_name)
+        em.result.glue[f"pilot_closure_{safe}"] = "\n".join(lines)
+        layout, _total = _capture_layout(em, cf)
+        ll, align = em.ll_type(elem), em.align_of(elem)
+        call_args = [f"{ll} {c_ext(elem)}%av", f"{ll} {c_ext(elem)}%bv"]
+        wrapper = [
+            f"define internal i1 {less}(ptr %c, ptr %a, ptr %b) {{",
+            f"  %av = load {ll}, ptr %a, align {align}",
+            f"  %bv = load {ll}, ptr %b, align {align}",
+        ]
+        for i, (ctype, off, _size, calign) in enumerate(layout):
+            cl = em.ll_type(ctype)
+            wrapper.append(f"  %cp{i}_p = getelementptr inbounds i8, ptr %c, i64 {off}")
+            wrapper.append(f"  %cp{i} = load {cl}, ptr %cp{i}_p, align {calign}")
+            call_args.append(f"{cl} {c_ext(ctype)}%cp{i}")
+        wrapper.append(f"  %r = call {c_ext('i32')}i32 {cmp_name}({', '.join(call_args)})")
+        wrapper.append("  %lt = icmp slt i32 %r, 0")
+        wrapper.append("  ret i1 %lt")
+        wrapper.append("}")
+        em.result.glue[f"pilot_less_{safe}"] = "\n".join(wrapper)
+        from codegen.glue import sort_ir
+        size, _ = em.elem_size_align(elem)
+        sll = {16: "<2 x i64>", 32: "<4 x i64>"}.get(size, ll)
+        em.result.glue[sort_key] = sort_ir(sort_name, less, sll, align, size)
+    return less, sort_name
+
+
+def _emit_builtin_sort_by(p: _MirPilot, instr) -> None:
+    em = p.em
+    meta = dict(instr.meta)
+    recv = instr.args[0]
+    recv_typ = p.locals[recv].typ
+    if _is_vec(recv_typ):
+        elem = vec_elem(recv_typ)
+        data, ln = p._vec_of(recv)
+    elif _is_slice(recv_typ):
+        elem = slice_elem(recv_typ)
+        data, ln = p._slice_of(recv)
+    elif p._mem(recv_typ) and array_parts(recv_typ) is not None:
+        elem, count = array_parts(recv_typ)
+        data, ln = p.addr(recv), str(count)
+    else:
+        raise _PilotUnsupported("sort_by receiver")
+    natural = meta.get("natural")
+    if natural:
+        from codegen.glue import sort_numbers_kind
+        p.line(f"call void @sort_numbers(ptr {data}, i64 {ln}, i32 {sort_numbers_kind(elem, natural == 'down')})")
+        return
+    closure = meta["closure"]
+    cf = p.functions[closure]
+    layout, total = _capture_layout(em, cf)
+    ctx = "null"
+    if layout:
+        if total > p.sort_ctx_size:
+            raise _PilotUnsupported("sort_by context size")
+        ctx = "%msortctx"
+        for i, (ctype, off, _size, align) in enumerate(layout):
+            lid = instr.args[1 + i]
+            val = p._raw_load(lid, ctype)
+            dest = p.let(f"getelementptr inbounds [{p.sort_ctx_size} x i8], ptr %msortctx, "
+                         f"i64 0, i64 {off}", "scap")
+            p.line(f"store {em.ll_type(ctype)} {val}, ptr {dest}, align {align}")
+    _less, sort_name = _ensure_sort_helpers(p, closure, elem)
+    p.line(f"call void {sort_name}(ptr {ctx}, ptr {data}, i64 {ln}, i64 64, ptr null)")
 
 
 def _emit_builtin_sort_fill(p: _MirPilot, instr) -> None:
@@ -1988,6 +2581,7 @@ def _emit_builtin_index(p: _MirPilot, instr) -> None:
     recv = instr.args[0]
     recv_typ = p.locals[recv].typ
     is_arr = p._mem(recv_typ) and array_parts(recv_typ) is not None
+    is_vec = _is_vec(recv_typ)
     if is_arr:
         elem_typ, count = array_parts(recv_typ)
         arr_ty = em.ll_type(recv_typ)
@@ -2024,6 +2618,7 @@ def _emit_builtin_index(p: _MirPilot, instr) -> None:
     extra = {"in_clear_plan": 0} if em.profile != "debug" and check else None
     em.record_bounds_decision(node, "removed" if not check else "kept", reason,
                               extra=extra, mir_certificate=certificate)
+    alias_place = bool(meta.get("alias")) and instr.kind == "__getitem"
     if is_arr:
         if instr.kind == "__setitem":
             p._memcpy(p.addr(instr.dest), p.addr(recv), recv_typ)
@@ -2032,17 +2627,33 @@ def _emit_builtin_index(p: _MirPilot, instr) -> None:
             base = p.addr(recv)
         ptr_to = p.let(f"getelementptr inbounds {arr_ty}, ptr {base}, i64 0, i64 {idx}", "gep")
         if instr.kind == "__getitem":
-            p._receive_ptr(instr.dest, ptr_to, elem_typ)
+            if alias_place:
+                p.line(f"store ptr {ptr_to}, ptr {p.slot[instr.dest]}, align 8")
+            else:
+                p._receive_ptr(instr.dest, ptr_to, elem_typ)
         else:
             p._store_at(instr.args[2], ptr_to, elem_typ)
         return
     ptr_to = p.let(f"getelementptr inbounds {em.ll_type(elem_typ)}, ptr {ptr}, i64 {idx}", "gep")
     if instr.kind == "__getitem":
-        loaded = p.let(f"load {em.ll_type(elem_typ)}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
-        p._store(instr.dest, loaded)
+        if alias_place:
+            p.line(f"store ptr {ptr_to}, ptr {p.slot[instr.dest]}, align 8")
+        elif not is_vec:
+            loaded = p.let(f"load {em.ll_type(elem_typ)}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
+            p._store(instr.dest, loaded)
+        else:
+            dest_ptr = p.addr(instr.dest)
+            _elem_copy_ptr(p, dest_ptr, ptr_to, elem_typ)
+            if em.owns(elem_typ):
+                _elem_clone_at(p, dest_ptr, elem_typ)
     else:
-        value = p._load(instr.args[2])
+        value_lid = instr.args[2]
+        value = p._raw_load(value_lid, elem_typ)
+        if is_vec and em.owns(elem_typ):
+            _elem_drop_at(p, ptr_to, elem_typ)
         p.line(f"store {em.ll_type(elem_typ)} {value}, ptr {ptr_to}, align {em.align_of(elem_typ)}")
+        if is_vec and em.owns(elem_typ) and 2 in instr.moved:
+            p._zero_local(value_lid, elem_typ)
         if instr.dest is not None:
             if instr.result_typ != recv_typ:
                 raise _PilotUnsupported("__setitem result outside pilot")
@@ -2053,9 +2664,18 @@ def _emit_builtin_index(p: _MirPilot, instr) -> None:
 
 
 def _emit_builtin(p: _MirPilot, instr) -> None:
-    if instr.kind in VEC_OWNED_KINDS:
+    if instr.kind == "lib_sort_by":
+        _emit_builtin_sort_by(p, instr)
+        return
+    if instr.kind == "vec_sort":
+        recv = instr.args[0] if instr.has_receiver and instr.args else None
+        if recv is not None and _is_vec(p.locals[recv].typ):
+            _emit_builtin_vec(p, instr)
+        else:
+            _emit_builtin_sort_fill(p, instr)
+    elif instr.kind in VEC_OWNED_KINDS:
         _emit_builtin_vec(p, instr)
-    elif instr.kind in ("vec_sort", "slice_fill", "slice_swap", "slice_copy_from_slice"):
+    elif instr.kind in ("slice_fill", "slice_swap", "slice_copy_from_slice"):
         _emit_builtin_sort_fill(p, instr)
     elif instr.kind in ("slice_first", "slice_last", "slice_view"):
         _emit_builtin_slice_read(p, instr)

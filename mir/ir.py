@@ -180,6 +180,7 @@ class GetField:
     obj: int
     typ: str
     field: int
+    alias: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,7 @@ class GetTuple:
     dest: int
     obj: int
     index: int
+    alias: bool = False
 
 
 @dataclass(frozen=True)
