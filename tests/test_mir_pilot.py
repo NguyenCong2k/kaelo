@@ -490,7 +490,7 @@ class MirPilot(unittest.TestCase):
             "vec_push": "mir",
             "vec_clone": "mir",
             "sorted_by": "mir",
-            "closure_capture": "source node BlockExpr outside pilot",
+            "closure_capture": "mir",
             "parallel_sum": "parallel code outside pilot",
             "kernel": "attributes",
             "library_caller": "mir",
@@ -1033,10 +1033,39 @@ fn main() {
             self.assertIn("Ann: 50 | Ben: 50 | no note", built[0][1])
             self.assertIn("made first_y\nend first_y\nin first_y\nend second_x\nin second_x\n", built[0][1])
 
+    def test_pilot_defer_and_block_expressions_match_ast(self):
+        source = '''struct Box { x: int }
+fn defer_block(v: [int]) -> int {
+  var calls = 0
+  var h = Box { x: 0 }
+  defer { calls += 1 }
+  let f = |y: int| { let a = y + 1
+    h.x += a
+    a * 2 }
+  let b = f(v.len)
+  b * 10 + h.x + calls
+}
+fn main() { print(defer_block([1, 2, 3])) }
+'''
+        _typed, _text, result, _report = _generate(source, pilot=True)
+        self.assertEqual("mir", result.pilot["defer_block"])
+        for debug in (False, True):
+            outcomes = []
+            for pilot in (False, True):
+                done, exe = _build(source, f"deferblock_{'d' if debug else 'r'}{'p' if pilot else 'a'}",
+                                   pilot=pilot, debug=debug)
+                self.assertEqual(0, done.returncode, done.stdout[-2000:])
+                ran = subprocess.run([str(exe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+                outcomes.append((ran.returncode, ran.stdout, ran.stderr))
+            self.assertEqual(outcomes[0], outcomes[1], f"debug={debug}")
+            self.assertEqual(0, outcomes[0][0])
+            self.assertEqual("84\n", outcomes[0][1])
+
     def test_pilot_vec_caller_may_call_fallback_callee(self):
         source = "\n".join([
             "fn sorter(v: [int]) -> int {",
-            "  defer { let _ = v.len }",
+            "  let c: Channel[int] = Channel.new(1)",
+            "  c.send(v[0])",
             "  v[0] + v.len as int",
             "}",
             "fn caller(n: int) -> int {",

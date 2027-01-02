@@ -19,7 +19,7 @@ from core.c_abi import c_ext
 from core.layout import FLOAT_TYPES, INT_TYPES, PRIM_SIZES, enum_slot_count, flat_slot_len, is_pointer
 from core.tree import (
     AssignStmt, Binary, BlockExpr, BoolOp, BreakStmt, Call, Cast, ClosureExpr, Compare, CompoundAssignStmt,
-    ContinueStmt, EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt,
+    ContinueStmt, DeferStmt, EnumInit, ExprStmt, Field, FieldInit, ForStmt, IfExpr, IfStmt, InOutArg, Index, LetStmt,
     Lit, LockStmt, Match, MatchArm, MatchPattern, MethodCall, Node, PatternBind,
     RangeExpr, ReturnStmt, StructLit, TupleIndex, TupleLetStmt, TupleLit, Unary, UnsafeStmt, Var, WhileStmt, walk,
 )
@@ -32,8 +32,8 @@ from sema.names.prelude import of_library
 PILOT_INT_TYPES = frozenset(t for t in INT_TYPES if PRIM_SIZES.get(t, 16) <= 8)
 PILOT_METHOD_TYPES = frozenset(t for t in PILOT_INT_TYPES if int_bits(t) in (32, 64)) | FLOAT_TYPES
 _ALLOWED_AST = (
-    Lit, Var, Binary, Unary, Cast, Compare, BoolOp, IfExpr, IfStmt, ForStmt, WhileStmt,
-    LetStmt, AssignStmt, CompoundAssignStmt, ReturnStmt, BreakStmt, ContinueStmt, ExprStmt,
+    Lit, Var, Binary, Unary, Cast, Compare, BoolOp, IfExpr, BlockExpr, IfStmt, ForStmt, WhileStmt,
+    LetStmt, AssignStmt, CompoundAssignStmt, ReturnStmt, BreakStmt, ContinueStmt, ExprStmt, DeferStmt,
     RangeExpr, Index, Field, Call, StructLit, FieldInit, TupleLit, TupleIndex, TupleLetStmt,
     EnumInit, InOutArg, Match, MatchArm, MatchPattern, MethodCall, PatternBind,
 )
@@ -1268,6 +1268,36 @@ class _MirPilot:
         self._dbg_type_cache: dict[str, int] = {}
         self._type_memo = _pilot_memo(emitter.result)
         self._cur_node = emitter.fn
+        self._note_vec_types()
+
+    def _note_vec_types(self) -> None:
+        """Vec headers for types the MIR lowering synthesizes (e.g. boxed captures) must have LLVM definitions."""
+        seen: set[str] = set()
+
+        def visit(typ: str | None) -> None:
+            if not typ or typ in seen:
+                return
+            seen.add(typ)
+            elem = vec_elem(typ)
+            if elem is not None:
+                self.em.result.pilot_vec_elems.add(elem)
+                visit(elem)
+            for _name, field in self.em.typed.structs.get(typ, ()):
+                visit(field)
+            for _name, payload in self.em.typed.enums.get(typ, ()):
+                for part in payload:
+                    visit(part)
+            parts = split_tuple_types(typ)
+            if parts is not None:
+                for part in parts:
+                    visit(part)
+            array = array_parts(typ)
+            if array is not None:
+                visit(array[0])
+
+        visit(self.fn.return_type)
+        for loc in self.fn.locals:
+            visit(loc.typ)
 
     # ---- helpers ----
     def scope_of(self, node) -> int:

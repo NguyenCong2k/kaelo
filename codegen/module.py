@@ -102,7 +102,8 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None,
     elif cfg.emit_exe:
         parts.append(_program_entry(typed, parallel, runtime))
     memory = heap_types(typed, cfg, plan)
-    containers = [*(f"{vec_ll_type(t)} = type {{ ptr, i64, i64 }}" for t in memory["lists"]), *["%arena = type { ptr, i64, i64 }"] * memory["arena"]]
+    vec_lists = sorted(set(memory["lists"]) | set(result.pilot_vec_elems))
+    containers = [*(f"{vec_ll_type(t)} = type {{ ptr, i64, i64 }}" for t in vec_lists), *["%arena = type { ptr, i64, i64 }"] * memory["arena"]]
     if runtime or named & heap.FUNCTIONS:
         own_heap = library and cfg.target == "win64" and not cfg.heap_stats and cfg.emit_exe
         containers.append(heap.heap(cfg.target, cfg.heap_stats, own_heap))

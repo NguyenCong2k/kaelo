@@ -17,3 +17,4 @@ class CodegenResult:
     runtime_object: str | None = None
     decision_log: Any = None
     pilot: dict = field(default_factory=dict)
+    pilot_vec_elems: set = field(default_factory=set)

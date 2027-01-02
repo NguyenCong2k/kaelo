@@ -432,14 +432,12 @@ def _same_value(left, right):
 # Every other table function must be emitted through the MIR pilot, so a feature cannot
 # silently pass this table on the AST path after losing MIR coverage.
 KNOWN_PILOT_FALLBACKS = frozenset({
-    "defer_panic_native", "defer_value",
     "implies_0_0", "implies_0_1", "implies_1_0", "implies_1_1", "method_popcnt",
     "s3_array_copy", "s3_array_fill", "s3_list_more", "s3_map_iter", "s3_map_ops",
     "s3_map_slot", "s3_set_ops", "s3_text_ops",
     "s4_atomic", "s4_map_array_copy",
     "s4_mutex_early", "s4_mutex_lock", "s4_parallel_for", "s4_parallel_scope",
-    "s5_closure_field", "s5_closure_fixed_array", "s5_closure_owned_reassign",
-    "s5_closure_struct", "s5_mutex_twice",
+    "s5_closure_fixed_array", "s5_mutex_twice",
 })
 
 
