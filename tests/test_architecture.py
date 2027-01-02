@@ -421,13 +421,10 @@ class Architecture(unittest.TestCase):
 
     def test_checker_mixin_coupling_does_not_grow(self):
         """Checker mixins stay inside the recorded cross-call budget while consolidation removes them."""
-        checker = (ROOT / "sema" / "types" / "checker.py").read_text(encoding="utf-8")
-        imported = [n for n in re.findall(r"from [\w.]+ import (\w+)", checker) if n != "annotations"]
-        classes = {}
-        for file in sources("sema"):
-            for node in ast.parse(file.read_text(encoding="utf-8")).body:
-                if isinstance(node, ast.ClassDef) and node.name in imported:
-                    classes[node.name] = node
+        import inspect
+        from sema.types.checker import Checker
+
+        classes = {base: ast.parse(inspect.getsource(base)).body[0] for base in Checker.__mro__[1:-1]}
         owners, methods = {}, 0
         for name, cls in classes.items():
             for fn in cls.body:
@@ -442,7 +439,7 @@ class Architecture(unittest.TestCase):
                 for node in ast.walk(fn):
                     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
                         for target in owners.get(node.attr, set()) - {name}:
-                            edges.add((name, target))
+                            edges.add((name.__name__, target.__name__))
                             refs += 1
         self.assertLessEqual(len(classes), 19)
         self.assertLessEqual(len(edges), 124, f"checker mixins gained cross-class calls: {sorted(edges)}")
@@ -451,19 +448,16 @@ class Architecture(unittest.TestCase):
 
     def test_mir_handler_tables_cover_every_instruction_and_builtin(self):
         """Verifier, interpreter and builtin executor keep an explicit handler for every MIR kind."""
+        from typing import get_args
         from mir import builtins, interpret, ir, verify
-        instructions = {
-            ir.Const, ir.Copy, ir.Alias, ir.Binary, ir.Unary, ir.Compare, ir.Cast, ir.Call, ir.Intrinsic,
-            ir.Move, ir.Drop, ir.Forget, ir.MakeStruct, ir.MakeEnum, ir.MakeTuple, ir.GetField, ir.GetTuple,
-            ir.EnumTest, ir.GetVariantField, ir.ReleaseVariant, ir.TextLength, ir.TextEqual, ir.TextConvert,
-            ir.Builtin, ir.FnRef, ir.Invoke,
-        }
+
+        instructions = set(get_args(ir.Instruction))
         self.assertEqual(instructions, set(verify._HANDLERS))
         self.assertEqual(instructions, set(interpret._RUN_HANDLERS) | set(interpret._RUN_INLINE))
         self.assertFalse(set(interpret._RUN_HANDLERS) & set(interpret._RUN_INLINE))
         self.assertEqual(set(builtins.SUPPORTED_KINDS), set(builtins._EXEC_HANDLERS))
-        for rule in builtins.BUILTIN_RULES.values():
-            self.assertTrue(not rule.check or rule.check in builtins._CUSTOM_CHECKS, rule)
+        registered = [kind for kinds, _ in builtins._EXEC_GROUPS for kind in kinds]
+        self.assertCountEqual(registered, builtins.SUPPORTED_KINDS)
 
     def test_the_map_is_complete(self):
         text = (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")

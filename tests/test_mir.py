@@ -1852,6 +1852,36 @@ fn stage2_call_old_place() -> int {
             self.assertEqual(want, _r32(value), value)
             self.assertEqual(want, to_f32(value), value)
 
+    def test_ownership_transfers_reach_successors_and_loop_headers(self):
+        from mir.ir import Call, Drop, Forget, Move
+
+        locals_ = (Local(0, "s", "String", kind="param", owned=True),
+                   Local(1, "c", "bool", kind="param"))
+
+        sink = MirFunction("sink", (0,), None, locals_[:1],
+                           (Block("entry", (Drop(0),), Return(None)),), "entry", param_modes=("",))
+
+        def verify(*blocks, extra=()):
+            fn = MirFunction("take", (0, 1), "String", locals_ + extra, blocks, "entry")
+            verify_program(MirProgram((fn, sink)))
+
+        end = Block("end", (), Return(0))
+        for consume in (Drop(0), Forget(0), Call(None, "sink", (0,), None)):
+            with self.subTest(consume=consume), self.assertRaisesRegex(MirVerifyError, "uninitialized local 0"):
+                verify(Block("entry", (), Branch(1, "take", "end")),
+                       Block("take", (consume,), Jump("end")), end)
+        moved = (Local(2, "t", "String", owned=True),)
+        with self.assertRaisesRegex(MirVerifyError, "uninitialized local 0"):
+            verify(Block("entry", (Move(2, 0),), Jump("end")), end, extra=moved)
+        with self.assertRaisesRegex(MirVerifyError, "uninitialized local 0"):
+            verify(Block("entry", (), Branch(1, "take", "end")),
+                   Block("take", (Drop(0),), Jump("entry")), end)
+        verify(Block("entry", (Move(2, 0),), Jump("end")),
+               Block("end", (), Return(2)), extra=moved)
+        verify(Block("entry", (Move(2, 0), Drop(2)), Jump("reset")),
+               Block("reset", (Const(2, "fresh", "String"),), Jump("end")),
+               Block("end", (), Return(2)), extra=(dataclasses.replace(moved[0], mutable=True),))
+
     def test_lowered_mir_ownership_tampering_is_rejected(self):
         from mir import Alias, Builtin
         source = """
