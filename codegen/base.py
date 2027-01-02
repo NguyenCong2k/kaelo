@@ -113,13 +113,19 @@ class VarLoc:
 
 class BaseMixin:
     def owns(self, t):
-        return is_owned_type(t, self.typed.owning_structs)
+        cache = self._owned_cache
+        if t not in cache:
+            cache[t] = is_owned_type(t, self.typed.owning_structs)
+        return cache[t]
 
     # ---- values ----
     # The value of an expression is one LLVM register. A list of fixed length can be any size, so the value of a type that holds
     # one (`in_memory`) is an address instead, of memory that nobody changes any more. Only the functions here know the difference.
     def in_memory(self, t) -> bool:
-        return self.typed.lies_in_memory(t)
+        cache = self._memory_cache
+        if t not in cache:
+            cache[t] = self.typed.lies_in_memory(t)
+        return cache[t]
 
     def register(self, t) -> str:
         """The LLVM type of a value of type `t` on its way: as an argument, a result, a captured variable."""
@@ -230,6 +236,11 @@ class BaseMixin:
         self.caller = None  # in a function of the library: who called it, see is_told
         self.lends = False  # lists may be on the graphics card now: see codegen/stay.py
         self._decision_slots: dict[int, str] | None = None
+        cache = getattr(result, "_type_cache", None)
+        if cache is None:
+            cache = ({}, {}, {}, {})
+            result._type_cache = cache
+        self._type_cache, self._layout_cache, self._memory_cache, self._owned_cache = cache
 
     divides_wide = False  # the processor asks the runtime to divide numbers of 128 bits
 
@@ -240,14 +251,22 @@ class BaseMixin:
 
     # ---- types ----
     def ll_type(self, typ: str) -> str:
-        from core.layout import ll_type
-        return ll_type(typ, self.structs, self.enums)
+        cache = self._type_cache
+        got = cache.get(typ)
+        if got is None:
+            from core.layout import ll_type
+            got = cache[typ] = ll_type(typ, self.structs, self.enums)
+        return got
 
     def align_of(self, typ: str) -> int:
-        return _layout_size_align(typ, self.structs, self.enums)[1]
+        return self.elem_size_align(typ)[1]
 
     def elem_size_align(self, typ: str) -> tuple[int, int]:
-        return _layout_size_align(typ, self.structs, self.enums)
+        cache = self._layout_cache
+        got = cache.get(typ)
+        if got is None:
+            got = cache[typ] = _layout_size_align(typ, self.structs, self.enums)
+        return got
 
     def int_ll(self, typ: str) -> str:
         return "i"+str(int_bits(typ))
@@ -270,7 +289,8 @@ class BaseMixin:
 
     def let(self, expr: str, prefix: str = "t") -> str:
         """Emit `%new = expr` and return the new name."""
-        name = self.fresh_tmp(prefix)
+        self.tmp_counter += 1
+        name = f"%{prefix}{self.tmp_counter}"
         self.emit(f"{name} = {expr}")
         return name
 
@@ -305,10 +325,12 @@ class BaseMixin:
         return f", !dbg !{lid}"
 
     def emit(self, instr: str):
-        self.ensure_active()
-        s = instr.lstrip()
-        if self.debug_info is not None and self._cur_sp_id is not None and " = phi " not in s and ", !dbg !" not in s:
-            instr = instr + self._dbg_suffix()
+        if not self.started or self.terminated:
+            self.ensure_active()
+        if self.debug_info is not None and self._cur_sp_id is not None:
+            s = instr.lstrip()
+            if " = phi " not in s and ", !dbg !" not in s:
+                instr = instr + self._dbg_suffix()
         self.lines.append("  " + instr)
 
     def terminate(self, instr: str):

@@ -1,7 +1,9 @@
 """Puts the LLVM text of a program together: its types, its functions, its entry, and the runtime it needs."""
 from __future__ import annotations
 
+import os
 import re
+from pathlib import Path
 
 from core.codegen_result import CodegenResult
 from core.config import BuildConfig, ContractPlan
@@ -18,6 +20,7 @@ from .debug_info import DebugInfoBuilder
 from .expressions import ExpressionsMixin
 from .mir_pilot import try_emit as try_mir_pilot
 from .statements import StatementsMixin
+import runtime.cache as runtime_cache
 from runtime.cache import cached_runtime
 
 def _intrinsics() -> str:
@@ -39,6 +42,9 @@ def _intrinsics() -> str:
 
 
 INTRINSICS = _intrinsics()
+_COMMENT_RE = re.compile(r";[^\n]*")
+_NAME_RE = re.compile(r"@([A-Za-z]\w*)")
+_DEFINE_RE = re.compile(r"^define [^\n]*?@(\w+)\(", re.M)
 
 
 class FunctionEmitter(BaseMixin, ClearMixin, CMixin, ExpressionsMixin, ContainersMixin, StatementsMixin):
@@ -84,9 +90,9 @@ def generate(typed: TypedProgram, config: BuildConfig | None = None,
     externs = {name: declaration(name, ex, typed, cfg.target) for name, ex in typed.externs.items()}
 
     # The runtime is linked when the code names something that only the runtime has. 128-bit division is a call that clang adds later.
-    bare = [re.sub(r";[^\n]*", "", part) for part in parts]
-    named = {name for part in bare for name in re.findall(r"@([A-Za-z]\w*)", part)}
-    own = {name for part in bare for name in re.findall(r"^define [^\n]*?@(\w+)\(", part, re.M)}
+    bare = _COMMENT_RE.sub("", "\n\n".join(parts))
+    named = set(_NAME_RE.findall(bare))
+    own = set(_DEFINE_RE.findall(bare))
     library = bool(named - own - set(externs) - heap.FUNCTIONS - {"llvm"}) or any(
         t in ("i128", "u128") for tf in typed.functions.values() for t in tf.expr_types.values())
     runtime = library or parallel or cfg.debug_traps or cfg.takes_stops or cfg.profile == "debug" or cfg.emit_test_runner
@@ -163,9 +169,30 @@ def _test_entry(typed, parallel, result) -> str:
     return _main([f"%code = call i32 @kaelort_test_worker_main(i32 %argc, ptr %argv, ptr @.tests, i64 {len(tests)})"], parallel)
 
 
+_RUNTIME_MEMO: dict[tuple, tuple[str, str]] = {}
+
+
+def _runtime_key(cfg: BuildConfig) -> tuple:
+    from core.clang import cache_dir, clang as find_clang
+    clang = find_clang()
+    root = runtime_cache.SOURCE.parent
+    sources = sorted((*root.glob("*.c"), Path(runtime_cache.__file__)))
+    stamp = tuple((str(p), st.st_mtime_ns, st.st_size) for p in sources if (st := p.stat()))
+    return (clang, os.stat(clang).st_mtime_ns, str(cache_dir()), cfg.target, cfg.profile, cfg.sanitize,
+            cfg.heap_stats, cfg.emit_exe, cfg.lto, tuple(cfg.clang_flags), stamp)
+
+
 def _with_runtime(result, typed, cfg: BuildConfig, text, attributes) -> tuple[str, str]:
-    found, obj = cached_runtime(typed, cfg)
-    result.runtime_object = obj
+    try:
+        key = _runtime_key(cfg)
+    except OSError:
+        key = None
+    found = _RUNTIME_MEMO.get(key) if key is not None else None
+    if found is None or not Path(found[1]).is_file() or not Path(found[1]).with_suffix(".ll").is_file():
+        found = cached_runtime(typed, cfg)
+        if key is not None:
+            _RUNTIME_MEMO[key] = found
+    result.runtime_object = found[1]
     if cfg.lto:  # the linker has no -mavx2: every function carries its CPU features
-        attributes += " " + found.split("\n", 1)[0].removeprefix("; cpu ")
-    return text + "\n\n" + found, attributes
+        attributes += " " + found[0].split("\n", 1)[0].removeprefix("; cpu ")
+    return text + "\n\n" + found[0], attributes

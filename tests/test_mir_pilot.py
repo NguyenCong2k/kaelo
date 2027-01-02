@@ -291,6 +291,52 @@ class MirPilot(unittest.TestCase):
         self.assertEqual(tuple(), session.lowerer.contract_policy.get("guarded", {}).get("requires", ()))
         self.assertNotIn("guarded", session.lowerer.contract_policy)
 
+    def test_lowering_session_rolls_back_failed_dependencies(self):
+        from mir.ir import MirUnsupported
+        from mir.lower import LoweringSession
+        source = "\n".join([
+            'extern "C" { fn abs(x: i32) -> i32 }',
+            "fn good(x: i32) -> i32 { x + 1 }",
+            "fn bad(x: i32) -> i32 { abs(x) }",
+            "fn caller(x: i32) -> i32 { good(x) + bad(x) }",
+            "fn keep(x: i32) -> i32 { x * 2 }",
+            "",
+        ])
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+        session.lower("keep")
+        with self.assertRaises(MirUnsupported):
+            session.lower_unverified("caller")
+        self.assertEqual(["keep"], list(session.lowerer.result))
+        self.assertEqual({"keep"}, session._verified)
+        self.assertEqual({}, session._pending)
+        session.lower_unverified("caller", dependencies=False)
+        with self.assertRaises(MirUnsupported):
+            session.verify_pending(resolve=True)
+        self.assertEqual(["keep", "caller"], list(session.lowerer.result))
+        self.assertEqual({"keep"}, session._verified)
+        self.assertEqual(["caller"], list(session._pending))
+        session.discard_pending()
+        self.assertEqual(["keep"], list(session.lowerer.result))
+
+    def test_lowering_session_policy_change_invalidates_pending_and_verified(self):
+        from mir.lower import LoweringSession
+        source = "fn guarded(n: int) -> int require n > 0 ensure result > n { n + 1 }\n"
+        typed, errors = check(source)
+        self.assertEqual([], [d.message for d in errors])
+        session = LoweringSession(typed)
+        full = session.lower("guarded")
+        off = session.lower_unverified("guarded", {"guarded": {"requires": (), "ensures": ()}})
+        self.assertNotEqual(full.blocks, off.blocks)
+        self.assertNotIn("guarded", session._verified)
+        self.assertEqual(["guarded"], list(session._pending))
+        session.discard_pending()
+        self.assertNotIn("guarded", session.lowerer.result)
+        back = session.lower("guarded")
+        self.assertEqual(full.blocks, back.blocks)
+        self.assertIn("guarded", session._verified)
+
     def test_pilot_fallback_groups_report_explicit_reasons(self):
         source = "\n".join([
             "fn plain(a: int) -> int { a + 1 }",

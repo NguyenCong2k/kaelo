@@ -68,40 +68,64 @@ def _is_vec(typ: str | None) -> bool:
     return typ is not None and vec_elem(typ) is not None
 
 
-def _vec_elem_supported(elem: str | None, typed, _seen: frozenset = frozenset()) -> bool:
+def _pilot_memo(result) -> dict:
+    if result is None:
+        return {}
+    memo = getattr(result, "_pilot_type_memo", None)
+    if memo is None:
+        try:
+            memo = {}
+            result._pilot_type_memo = memo
+        except (AttributeError, TypeError):
+            return {}
+    return memo
+
+
+def _vec_elem_supported(elem: str | None, typed, _seen: frozenset = frozenset(),
+                        _memo: dict | None = None) -> bool:
     if elem is None or elem in _seen:
         return False
     if _is_scalar(elem) or elem in ("Str", "String"):
         return True
+    key = ("vec", elem) if _memo is not None and not _seen else None
+    if key is not None:
+        got = _memo.get(key)
+        if got is not None:
+            return got
     seen = _seen | {elem}
     if _is_slice(elem):
-        return _vec_elem_supported(slice_elem(elem), typed, seen)
-    if _is_vec(elem):
-        return _vec_elem_supported(vec_elem(elem), typed, seen)
-    if typed is None:
-        return False
-    if elem == "Arena" or is_shared(elem):
-        return False
-    if _is_data(elem, typed):
-        return True
-    if elem in typed.structs:
+        result = _vec_elem_supported(slice_elem(elem), typed, seen, _memo)
+    elif _is_vec(elem):
+        result = _vec_elem_supported(vec_elem(elem), typed, seen, _memo)
+    elif typed is None:
+        result = False
+    elif elem == "Arena" or is_shared(elem):
+        result = False
+    elif _is_data(elem, typed, _memo):
+        result = True
+    elif elem in typed.structs:
         fields = typed.structs[elem]
         if len(fields) == 1 and fields[0][0] == "__held":
-            return False
-        return all(_vec_elem_supported(ft, typed, seen) for _n, ft in fields)
-    if elem in typed.enums:
+            result = False
+        else:
+            result = all(_vec_elem_supported(ft, typed, seen, _memo) for _n, ft in fields)
+    elif elem in typed.enums:
         if is_pointer(elem, typed.structs, typed.enums):
-            return False
-        return all(_vec_elem_supported(pt, typed, seen)
-                   for _vn, payload in typed.enums[elem] for pt in payload)
-    parts = split_tuple_types(elem)
-    if parts is not None:
-        return all(_vec_elem_supported(pt, typed, seen) for pt in parts)
-    return False
+            result = False
+        else:
+            result = all(_vec_elem_supported(pt, typed, seen, _memo)
+                         for _vn, payload in typed.enums[elem] for pt in payload)
+    else:
+        parts = split_tuple_types(elem)
+        result = all(_vec_elem_supported(pt, typed, seen, _memo)
+                     for pt in parts) if parts is not None else False
+    if key is not None:
+        _memo[key] = result
+    return result
 
 
-def _vec_type_ok(typ: str | None, typed) -> bool:
-    return _is_vec(typ) and _vec_elem_supported(vec_elem(typ), typed)
+def _vec_type_ok(typ: str | None, typed, _memo: dict | None = None) -> bool:
+    return _is_vec(typ) and _vec_elem_supported(vec_elem(typ), typed, _memo=_memo)
 
 
 def _can_clone_type(typ: str, typed) -> bool:
@@ -116,53 +140,80 @@ def _is_plain(typ: str | None) -> bool:
     return _is_scalar(typ) or is_fn_ptr_type(typ)
 
 
-def _is_data(typ: str | None, typed) -> bool:
+def _is_data(typ: str | None, typed, _memo: dict | None = None) -> bool:
     """Pilot-passable data: scalar/pointer, slice, struct, tuple or fixed array of those."""
     if _is_plain(typ) or _is_slice(typ):
         return True
     if not typ:
         return False
+    key = ("data", typ) if _memo is not None else None
+    if key is not None:
+        got = _memo.get(key)
+        if got is not None:
+            return got
     structs = typed.structs
     if typ in structs:
         if len(structs[typ]) == 1 and structs[typ][0][0] == "__held":
-            return False              # boxed struct: reference-counted heap cell
-        if is_owned_type(typ, typed.owning_structs):
-            return False
-        return all(_is_data(ft, typed) and not is_owned_type(ft, typed.owning_structs)
-                   for _n, ft in structs[typ])
-    parts = split_tuple_types(typ)
-    if parts is not None:
-        return all(_is_data(pt, typed) and not is_owned_type(pt, typed.owning_structs)
-                   for pt in parts)
-    ap = array_parts(typ)
-    if ap is not None:
+            result = False            # boxed struct: reference-counted heap cell
+        elif is_owned_type(typ, typed.owning_structs):
+            result = False
+        else:
+            result = all(_is_data(ft, typed, _memo) and not is_owned_type(ft, typed.owning_structs)
+                         for _n, ft in structs[typ])
+    elif (parts := split_tuple_types(typ)) is not None:
+        result = all(_is_data(pt, typed, _memo) and not is_owned_type(pt, typed.owning_structs)
+                     for pt in parts)
+    elif (ap := array_parts(typ)) is not None:
         elem, count = ap
-        return (count >= 0 and _is_data(elem, typed)
-                and not is_owned_type(elem, typed.owning_structs))
-    if typ in typed.enums:
+        result = (count >= 0 and _is_data(elem, typed, _memo)
+                  and not is_owned_type(elem, typed.owning_structs))
+    elif typ in typed.enums:
         if is_pointer(typ, typed.structs, typed.enums):
-            return False              # optional box: a nullable pointer
-        if typed.lies_in_memory(typ) or is_owned_type(typ, typed.owning_structs):
-            return False
-        return all(_is_data(pt, typed) and not is_owned_type(pt, typed.owning_structs)
-                   for _vn, payload in typed.enums[typ] for pt in payload)
-    # Vec, text and owned values stay on the AST path
-    return False
+            result = False            # optional box: a nullable pointer
+        elif typed.lies_in_memory(typ) or is_owned_type(typ, typed.owning_structs):
+            result = False
+        else:
+            result = all(_is_data(pt, typed, _memo) and not is_owned_type(pt, typed.owning_structs)
+                         for _vn, payload in typed.enums[typ] for pt in payload)
+    else:
+        # Vec, text and owned values stay on the AST path
+        result = False
+    if key is not None:
+        _memo[key] = result
+    return result
 
 
-def _is_memory(typ: str | None, typed) -> bool:
+def _is_memory(typ: str | None, typed, _memo: dict | None = None) -> bool:
     """Aggregate values the AST ABI passes by address (arrays and what contains one)."""
-    return bool(typ) and typed.lies_in_memory(typ) and (
-        _is_data(typ, typed) or _vec_elem_supported(typ, typed))
+    if not typ:
+        return False
+    key = ("memory", typ) if _memo is not None else None
+    if key is not None:
+        got = _memo.get(key)
+        if got is not None:
+            return got
+    result = typed.lies_in_memory(typ) and (
+        _is_data(typ, typed, _memo) or _vec_elem_supported(typ, typed, _memo=_memo))
+    if key is not None:
+        _memo[key] = result
+    return result
 
 
-def _is_value(typ: str | None, typed) -> bool:
+def _is_value(typ: str | None, typed, _memo: dict | None = None) -> bool:
     """Register-passed values (scalars, function pointers, plain struct/tuple)."""
     if _is_plain(typ):
         return True
     if not typ or _is_slice(typ):
         return False
-    return not typed.lies_in_memory(typ) and _is_data(typ, typed)
+    key = ("value", typ) if _memo is not None else None
+    if key is not None:
+        got = _memo.get(key)
+        if got is not None:
+            return got
+    result = not typed.lies_in_memory(typ) and _is_data(typ, typed, _memo)
+    if key is not None:
+        _memo[key] = result
+    return result
 
 
 def _loop_may_hoist_index(tf, loop) -> bool:
@@ -187,6 +238,7 @@ def _loop_may_hoist_index(tf, loop) -> bool:
 def _precheck(emitter, tf) -> str | None:
     """Cheap source-shape gate so unsupported functions never pay for MIR lowering."""
     typed = emitter.typed
+    memo = _pilot_memo(emitter.result)
     if not tf.is_method and tf.canonical_name and tf.canonical_name != tf.ast.name:
         return "generic function"
     if tf.ast.name == "main" or tf.ast.name.startswith("__"):
@@ -196,7 +248,8 @@ def _precheck(emitter, tf) -> str | None:
     if of_library(tf.ast.span):
         return "library function"
     if tf.ast.return_type not in (None, "void") and not (
-            _is_data(tf.ast.return_type, typed) or _vec_elem_supported(tf.ast.return_type, typed)):
+            _is_data(tf.ast.return_type, typed, memo)
+            or _vec_elem_supported(tf.ast.return_type, typed, _memo=memo)):
         return f"return type {tf.ast.return_type}"
     for p in tf.ast.params:
         pt = tf.param_types.get(p.node_id, p.type)
@@ -210,20 +263,21 @@ def _precheck(emitter, tf) -> str | None:
             if p.mode == "inout":
                 return f"inout function pointer parameter {p.name}"
         elif _is_vec(pt):
-            if not _vec_elem_supported(vec_elem(pt), typed):
+            if not _vec_elem_supported(vec_elem(pt), typed, _memo=memo):
                 return f"parameter {p.name} type {pt}"
             if p.mode not in ("", "read", "inout"):
                 return f"parameter {p.name} mode {p.mode!r}"
-        elif _vec_elem_supported(pt, typed):
+        elif _vec_elem_supported(pt, typed, _memo=memo):
             if p.mode not in ("", "read", "inout"):
                 return f"parameter {p.name} mode {p.mode!r}"
-        elif _is_data(pt, typed) and not is_owned_type(pt, typed.owning_structs):
+        elif _is_data(pt, typed, memo) and not is_owned_type(pt, typed.owning_structs):
             if p.mode not in ("", "inout"):
                 return f"parameter {p.name} mode {p.mode!r}"
         else:
             return f"parameter {p.name} type {pt}"
     if tf.parallel_info:
         return "parallel code outside pilot"
+    loops = []
     for node in walk(tf.ast.body):
         if isinstance(node, ClosureExpr):
             info = getattr(tf, "closures", {}).get(node.node_id) or {}
@@ -236,10 +290,12 @@ def _precheck(emitter, tf) -> str | None:
             obj_t = tf.expr_types.get(node.obj.node_id)
             if obj_t not in typed.structs:
                 return "field access outside pilot"
-    if emitter.config.profile != "debug":
+        elif isinstance(node, (ForStmt, WhileStmt)):
+            loops.append(node)
+    if emitter.config.profile != "debug" and loops:
         from codegen.clear import plan as clear_plan
-        for node in walk(tf.ast.body):
-            if isinstance(node, (ForStmt, WhileStmt)) and _loop_may_hoist_index(tf, node):
+        for node in loops:
+            if _loop_may_hoist_index(tf, node):
                 hoist = clear_plan(tf, typed, node, emitter.config.checked)
                 if hoist is not None and any(kind == "index" for kind, *_ in hoist.tried):
                     return "loop bounds hoist plan outside pilot"
@@ -249,23 +305,42 @@ def _precheck(emitter, tf) -> str | None:
 class _Gate:
     """Shared type predicates for the per-instruction checks of `_mir_gate`."""
 
-    def __init__(self, typed, evidence):
+    def __init__(self, typed, evidence, memo: dict | None = None):
         self.typed, self.evidence, self.locals = typed, evidence, {}
+        self._types: dict[tuple[str | None, int], bool] = {}
+        self.memo = {} if memo is None else memo
 
     @staticmethod
     def p_dest_mismatch(locs, dest, typ):
         return dest not in locs or locs[dest].typ != typ
 
+    def _seen_type(self, t: str | None, which: int, make) -> bool:
+        key = (t, which)
+        cache = self._types
+        if key not in cache:
+            cache[key] = make()
+        return cache[key]
+
+    def vec_type_ok(self, t: str | None) -> bool:
+        return _vec_type_ok(t, self.typed, self.memo)
+
+    def vec_supported(self, t: str | None) -> bool:
+        return _vec_elem_supported(t, self.typed, _memo=self.memo)
+
     def value_type(self, t: str | None) -> bool:
-        if self.typed is None:
-            return _is_scalar(t) or _is_plain(t)
-        return _is_scalar(t) or _is_value(t, self.typed) or _vec_elem_supported(t, self.typed)
+        def make():
+            if self.typed is None:
+                return _is_scalar(t) or _is_plain(t)
+            return (_is_scalar(t) or _is_value(t, self.typed, self.memo)
+                    or _vec_elem_supported(t, self.typed, _memo=self.memo))
+        return self._seen_type(t, 0, make)
 
     def memory_type(self, t: str | None) -> bool:
-        return self.typed is not None and _is_memory(t, self.typed)
+        return self._seen_type(
+            t, 1, lambda: self.typed is not None and _is_memory(t, self.typed, self.memo))
 
     def data_type(self, t: str | None) -> bool:
-        return self.value_type(t) or self.memory_type(t)
+        return self._seen_type(t, 2, lambda: self.value_type(t) or self.memory_type(t))
 
 
 def _gate_aggregate(ctx: _Gate, instr):
@@ -380,14 +455,14 @@ def _gate_callable(ctx: _Gate, instr):
             return "typed program required for calls"
         if instr.return_type is not None and not (
                 (data_type(instr.return_type) and not _is_slice(instr.return_type))
-                or _vec_type_ok(instr.return_type, typed)):
+                or ctx.vec_type_ok(instr.return_type)):
             return f"call return type {instr.return_type}"
         if memory_type(instr.return_type) and instr.dest is None:
             return "call with memory result needs destination"
         for alid in instr.args:
             aloc = locals_.get(alid)
             if aloc is None or not (data_type(aloc.typ) or _is_slice(aloc.typ)
-                                    or _vec_type_ok(aloc.typ, typed)):
+                                    or ctx.vec_type_ok(aloc.typ)):
                 return "call argument type"
         callee = typed.functions.get(instr.callee)
         if callee is None:
@@ -400,7 +475,7 @@ def _gate_callable(ctx: _Gate, instr):
             return "call to main"
         cparams = [callee.param_types.get(p.node_id, p.type) for p in callee.ast.params]
         if len(cparams) != len(instr.args) or any(
-                not (data_type(t) or _is_slice(t) or _vec_type_ok(t, typed)) for t in cparams):
+                not (data_type(t) or _is_slice(t) or ctx.vec_type_ok(t)) for t in cparams):
             return "callee parameters outside pilot"
         callee_modes = [p.mode for p in callee.ast.params]
         if any(mode not in ("", "read", "inout") for mode in callee_modes):
@@ -418,7 +493,7 @@ def _gate_callable(ctx: _Gate, instr):
                 return "call with inout arguments"
         if callee.ast.return_type not in (None, "void") and not (
                 (data_type(callee.ast.return_type) and not _is_slice(callee.ast.return_type))
-                or _vec_type_ok(callee.ast.return_type, typed)):
+                or ctx.vec_type_ok(callee.ast.return_type)):
             return f"callee return type {callee.ast.return_type}"
         return None
     return None
@@ -509,7 +584,7 @@ def _gate_builtin_slice(ctx: _Gate, instr):
             elem = array_parts(recv.typ)[0]
         else:
             return "slice_view receiver type"
-        if not _vec_elem_supported(elem, typed) or instr.result_typ != f"Slice[{elem}]":
+        if not ctx.vec_supported(elem) or instr.result_typ != f"Slice[{elem}]":
             return "slice_view result type"
         if instr.dest not in locals_ or locals_[instr.dest].typ != instr.result_typ:
             return "slice_view destination type"
@@ -557,7 +632,7 @@ def _gate_builtin_slice(ctx: _Gate, instr):
             elem = array_parts(recv.typ)[0]
         else:
             return "__iter_item receiver type"
-        if not _vec_elem_supported(elem, typed) \
+        if not ctx.vec_supported(elem) \
                 or instr.result_typ != elem \
                 or instr.dest not in locals_ or locals_[instr.dest].typ != elem:
             return "__iter_item element type"
@@ -643,7 +718,7 @@ def _gate_builtin_index(ctx: _Gate, instr):
     elem = slice_elem(recv.typ) if _is_slice(recv.typ) else vec_elem(recv.typ) if is_vec else array_parts(recv.typ)[0]
     if is_arr and not data_type(elem):
         return f"{instr.kind} element type {elem}"
-    if is_vec and not _vec_elem_supported(elem, ctx.typed):
+    if is_vec and not ctx.vec_supported(elem):
         return f"{instr.kind} element type {elem}"
     idx = locals_.get(instr.args[1])
     if idx is None or not _is_int(idx.typ):
@@ -695,13 +770,13 @@ def _gate_owned(ctx: _Gate, instr):
         dest, source = locals_.get(instr.dest), locals_.get(instr.source)
         if dest is None or source is None:
             return "move of unknown local"
-        if not _vec_elem_supported(dest.typ, ctx.typed) or dest.typ != source.typ:
+        if not ctx.vec_supported(dest.typ) or dest.typ != source.typ:
             return f"move of {dest.typ} outside pilot"
         return None
     loc = locals_.get(instr.local)
     if loc is None:
         return f"{type(instr).__name__.lower()} of unknown local"
-    if not loc.owned or not _vec_elem_supported(loc.typ, ctx.typed):
+    if not loc.owned or not ctx.vec_supported(loc.typ):
         return f"{type(instr).__name__.lower()} of {loc.typ} outside pilot"
     return None
 
@@ -721,7 +796,7 @@ def _gate_builtin_vec(ctx: _Gate, instr):
         if instr.has_receiver:
             return "vec_new receiver"
         elem = vec_elem(instr.result_typ or "")
-        if not _vec_elem_supported(elem, typed):
+        if not ctx.vec_supported(elem):
             return f"vec_new element type {elem}"
         cap = bool(dict(instr.meta).get("has_capacity"))
         if cap:
@@ -757,7 +832,7 @@ def _gate_builtin_vec(ctx: _Gate, instr):
     if why:
         return why
     elem = vec_elem(recv.typ)
-    if not _vec_elem_supported(elem, typed):
+    if not ctx.vec_supported(elem):
         return f"{kind} element type {elem}"
     owned_elem = typed is not None and is_owned_type(elem, typed.owning_structs)
     if kind == "vec_push":
@@ -856,7 +931,7 @@ def _gate_builtin_vec(ctx: _Gate, instr):
             if other_elem != elem:
                 return "vec_extend_from_slice source type"
         elif _is_vec(other.typ):
-            if vec_elem(other.typ) != elem or not _vec_type_ok(other.typ, typed):
+            if vec_elem(other.typ) != elem or not ctx.vec_type_ok(other.typ):
                 return "vec_extend_from_slice source type"
         elif typed is not None and typed.lies_in_memory(other.typ) and array_parts(other.typ) is not None:
             if array_parts(other.typ)[0] != elem:
@@ -887,7 +962,7 @@ def _gate_builtin_sort_by(ctx: _Gate, instr):
         elem = array_parts(recv.typ)[0]
     else:
         return "sort_by receiver type"
-    if not _vec_elem_supported(elem, typed):
+    if not ctx.vec_supported(elem):
         return f"sort_by element type {elem}"
     meta = dict(instr.meta)
     closure = meta.get("closure")
@@ -910,7 +985,7 @@ def _gate_builtin_clone_value(ctx: _Gate, instr):
     dest = locals_.get(instr.dest)
     if recv is None or dest is None or dest.typ != recv.typ or instr.result_typ != recv.typ:
         return f"{instr.kind} types"
-    if typed is None or not _vec_elem_supported(recv.typ, typed):
+    if typed is None or not ctx.vec_supported(recv.typ):
         return f"{instr.kind} type {recv.typ}"
     if is_owned_type(recv.typ, typed.owning_structs):
         from sema.common import can_clone
@@ -925,7 +1000,7 @@ def _gate_builtin_text(ctx: _Gate, instr):
         return f"{instr.kind} requires a typed program"
     for lid in (*instr.args, *(() if instr.dest is None else (instr.dest,))):
         loc = locals_.get(lid)
-        if loc is None or not (_vec_elem_supported(loc.typ, typed) or _is_slice(loc.typ)):
+        if loc is None or not (ctx.vec_supported(loc.typ) or _is_slice(loc.typ)):
             return f"{instr.kind} local type"
     return None
 
@@ -978,15 +1053,15 @@ def _gate_builtin(ctx: _Gate, instr):
 _GATE_HANDLERS = {}
 
 
-def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
+def _mir_gate(fn, evidence: dict[int, dict], typed=None, memo: dict | None = None) -> str | None:
     from mir.ir import Alias, Binary as MBinary, Branch, Builtin, Call as MCall, Cast as MCast, Compare as MCompare, Const, Copy, Drop, EnumTest, FnRef, Forget, GetField, GetTuple, GetVariantField, Intrinsic, Invoke, Jump, MakeEnum, MakeStruct, MakeTuple, Move, ReleaseVariant, Return, TextConvert, TextEqual, TextLength, Trap, Unary as MUnary, Unreachable
-    ctx = _Gate(typed, evidence)
+    ctx = _Gate(typed, evidence, memo)
     if fn.return_type is not None and not (ctx.data_type(fn.return_type)
-                                           or _vec_type_ok(fn.return_type, typed)):
+                                           or ctx.vec_type_ok(fn.return_type)):
         return f"return type {fn.return_type}"
     locals_ = ctx.locals = {loc.id: loc for loc in fn.locals}
     for loc in fn.locals:
-        if loc.owned and not _vec_elem_supported(loc.typ, typed):
+        if loc.owned and not ctx.vec_supported(loc.typ):
             return f"owned local {loc.name} ({loc.typ})"
         if not (ctx.data_type(loc.typ) or _is_slice(loc.typ)):
             return f"local {loc.name} type {loc.typ}"
@@ -996,7 +1071,7 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
         if loc is None:
             return f"missing parameter local {pid}"
         if mode == "inout" and not _is_slice(loc.typ) and not ctx.data_type(loc.typ) \
-                and not _vec_elem_supported(loc.typ, typed):
+                and not ctx.vec_supported(loc.typ):
             return f"inout parameter {loc.name} type {loc.typ}"
     allowed = (Const, Copy, Alias, Move, Drop, Forget, MBinary, MUnary, MCompare, MCast, Intrinsic, Builtin, MCall,
                FnRef, Invoke, MakeStruct, GetField, MakeTuple, GetTuple,
@@ -1031,8 +1106,10 @@ def _mir_gate(fn, evidence: dict[int, dict], typed=None) -> str | None:
 
 
 
-def _check_pilot_sort_closures(fn, session, typed) -> str | None:
+def _check_pilot_sort_closures(fn, session, typed, memo: dict | None = None) -> str | None:
     from mir.ir import Builtin
+    if memo is None:
+        memo = {}
     for block in fn.blocks:
         for instr in block.instructions:
             if not isinstance(instr, Builtin) or instr.kind != "lib_sort_by":
@@ -1052,14 +1129,14 @@ def _check_pilot_sort_closures(fn, session, typed) -> str | None:
             caller_locals = fn.local_map()
             for i, pid in enumerate(closure_fn.params[2:]):
                 ctyp = locals_[pid].typ
-                if _is_slice(ctyp) or _is_memory(ctyp, typed) or not (
-                        _is_data(ctyp, typed) or _is_vec(ctyp)):
+                if _is_slice(ctyp) or _is_memory(ctyp, typed, memo) or not (
+                        _is_data(ctyp, typed, memo) or _is_vec(ctyp)):
                     return f"sort_by closure capture type {ctyp}"
                 aloc = caller_locals.get(instr.args[1 + i])
                 if aloc is None or aloc.typ != ctyp:
                     return "sort_by closure capture argument"
             evidence = {node: dict(pairs) for node, pairs in closure_fn.check_evidence}
-            why = _mir_gate(closure_fn, evidence, typed)
+            why = _mir_gate(closure_fn, evidence, typed, memo)
             if why:
                 return f"sort_by closure: {why}"
     return None
@@ -1104,12 +1181,13 @@ def try_emit(emitter, cache: dict | None = None) -> tuple[list[str] | None, str]
         session.discard_pending()
         return None, "mir function missing"
     evidence = {node: dict(pairs) for node, pairs in fn.check_evidence}
-    closure_reason = _check_pilot_sort_closures(fn, session, emitter.typed)
+    memo = _pilot_memo(emitter.result)
+    closure_reason = _check_pilot_sort_closures(fn, session, emitter.typed, memo)
     if closure_reason is not None:
         session.discard_pending()
         return None, closure_reason
     try:
-        reason = _mir_gate(fn, evidence, emitter.typed)
+        reason = _mir_gate(fn, evidence, emitter.typed, memo)
     except Exception:
         session.discard_pending()
         raise
@@ -1190,6 +1268,7 @@ class _MirPilot:
         self.container_scope: dict[int, int] = {}
         self.local_scope: dict[int, int] = {}
         self._dbg_type_cache: dict[str, int] = {}
+        self._type_memo = _pilot_memo(emitter.result)
         self._cur_node = emitter.fn
 
     # ---- helpers ----
@@ -1212,7 +1291,8 @@ class _MirPilot:
         return next_tmp(self, prefix)
 
     def let(self, expr: str, prefix: str = "m") -> str:
-        name = self.tmp(prefix)
+        self.tmp_counter += 1
+        name = f"%{prefix}{self.tmp_counter}"
         self.line(f"{name} = {expr}")
         return name
 
@@ -1255,10 +1335,13 @@ class _MirPilot:
         return p, n
 
     def _value_type(self, typ: str | None) -> bool:
-        return _is_plain(typ) or _is_value(typ, self.em.typed)
+        return _is_plain(typ) or _is_value(typ, self.em.typed, self._type_memo)
 
     def _mem(self, typ: str | None) -> bool:
-        return _is_memory(typ, self.em.typed)
+        return _is_memory(typ, self.em.typed, self._type_memo)
+
+    def _vec(self, typ: str | None) -> bool:
+        return _vec_elem_supported(typ, self.em.typed, _memo=self._type_memo)
 
     def _memcpy(self, dst: str, src: str, typ: str):
         size, align = self.em.elem_size_align(typ)
@@ -1279,7 +1362,7 @@ class _MirPilot:
 
     def _load(self, lid: int) -> str:
         loc = self.locals[lid]
-        if not _vec_elem_supported(loc.typ, self.em.typed) or _is_slice(loc.typ) or self._mem(loc.typ):
+        if not self._vec(loc.typ) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar load of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         if lid in self.refs:
@@ -1288,7 +1371,7 @@ class _MirPilot:
 
     def _store(self, lid: int, value: str):
         loc = self.locals[lid]
-        if not _vec_elem_supported(loc.typ, self.em.typed) or _is_slice(loc.typ) or self._mem(loc.typ):
+        if not self._vec(loc.typ) or _is_slice(loc.typ) or self._mem(loc.typ):
             raise _PilotUnsupported(f"scalar store of {loc.typ}")
         ty = self.em.ll_type(loc.typ)
         ptr = self.addr(lid) if lid in self.refs else self.slot[lid]
@@ -1363,7 +1446,7 @@ class _MirPilot:
             self._store_slice(dest, p, n)
         elif self._mem(typ):
             self._memcpy(self.addr(dest), self.addr(source), typ)
-        elif _vec_elem_supported(typ, self.em.typed):
+        elif self._vec(typ):
             self._store(dest, self._load(source))
         else:
             raise _PilotUnsupported(f"copy of {typ}")
@@ -2103,7 +2186,7 @@ def _emit_values(p: _MirPilot, instr) -> None:
         return
     if isinstance(instr, Drop):
         loc = p.locals[instr.local]
-        if not (loc.owned and _vec_elem_supported(loc.typ, em.typed)):
+        if not (loc.owned and p._vec(loc.typ)):
             raise _PilotUnsupported(f"drop of {loc.typ}")
         if _is_vec(loc.typ):
             _vec_drop(p, instr.local)
@@ -2112,7 +2195,7 @@ def _emit_values(p: _MirPilot, instr) -> None:
         return
     if isinstance(instr, Forget):
         loc = p.locals[instr.local]
-        if not (loc.owned and _vec_elem_supported(loc.typ, em.typed)):
+        if not (loc.owned and p._vec(loc.typ)):
             raise _PilotUnsupported(f"forget of {loc.typ}")
         p._zero_local(instr.local, loc.typ)
         return
@@ -2278,7 +2361,7 @@ def _vec_move(p: _MirPilot, dest: int, source: int) -> None:
     if dest == source:
         return
     typ = p.locals[dest].typ
-    if not _vec_elem_supported(typ, p.em.typed):
+    if not p._vec(typ):
         raise _PilotUnsupported(f"move of {typ}")
     if _is_slice(typ):
         sp, sn = p._slice_of(source)

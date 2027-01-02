@@ -2934,8 +2934,11 @@ class _Lowerer:
         self.closure_counter = 0
         self.eager = True
         self.dependencies: dict[str, tuple[str, ...]] = {}
+        self.added_log: list[str] = []
 
     def _register_lowered(self, name: str, builder, fn) -> None:
+        if name not in self.result:
+            self.added_log.append(name)
         self.result[name] = fn
         pending = set(builder.pending)
         drops: set[str] = set()
@@ -3030,7 +3033,7 @@ class LoweringSession:
         self.typed = typed
         self.lowerer = _Lowerer(typed, contract_policy)
         self._verified: set[str] = set()
-        self._pending: set[str] = set()
+        self._pending: dict[str, None] = {}
         struct_names = [s.name for s in self.lowerer.structs]
         enum_names = [e.name for e in self.lowerer.enums]
         if len(set(struct_names)) != len(struct_names):
@@ -3054,6 +3057,13 @@ class LoweringSession:
         return (selected(tf.ast.requires, entry.get("requires")),
                 selected(tf.ast.ensures, entry.get("ensures")))
 
+    def _rollback_added(self, marker: int) -> None:
+        log = self.lowerer.added_log
+        for added in reversed(log[marker:]):
+            self.lowerer.result.pop(added, None)
+            self._verified.discard(added)
+        del log[marker:]
+
     def lower_unverified(self, name: str, contract_policy=None, *, dependencies: bool = True):
         """Lower `name` and its callees without verifying yet; call `verify_pending` or `discard_pending`.
 
@@ -3063,13 +3073,11 @@ class LoweringSession:
         entry = contract_policy.get(name) if contract_policy else None
         new_eff = self._effective(name, entry)
         prev_eff = self._effective(name, self.lowerer.contract_policy.get(name))
-        before = set(self.lowerer.result)
+        marker = len(self.lowerer.added_log)
         if prev_eff != new_eff:
-            if name in self.lowerer.result:
-                self.lowerer.result.pop(name, None)
-                before.discard(name)
+            self.lowerer.result.pop(name, None)
             self._verified.discard(name)
-            self._pending.discard(name)
+            self._pending.pop(name, None)
         if entry is None:
             self.lowerer.contract_policy.pop(name, None)
         else:
@@ -3081,15 +3089,15 @@ class LoweringSession:
         try:
             self.lowerer.ensure(name)
         except Exception:
-            for added in set(self.lowerer.result) - before:
-                self.lowerer.result.pop(added, None)
-                self._verified.discard(added)
+            self._rollback_added(marker)
             self._pending.clear()
             self.lowerer.in_progress.clear()
             raise
         finally:
             self.lowerer.eager = previous_eager
-        self._pending = {n for n in self.lowerer.result if n not in before or n not in self._verified}
+        for added in self.lowerer.added_log[marker:]:
+            if added in self.lowerer.result and added not in self._verified:
+                self._pending.setdefault(added, None)
         return self.lowerer.result[name]
 
     def discard_pending(self) -> None:
@@ -3101,26 +3109,26 @@ class LoweringSession:
 
     def verify_pending(self, *, resolve: bool = False) -> None:
         if resolve and self._pending:
-            before = set(self.lowerer.result)
+            marker = len(self.lowerer.added_log)
             previous_eager = self.lowerer.eager
             self.lowerer.eager = False
             try:
                 for root in sorted(self._pending):
                     self.lowerer.resolve_dependencies(root)
             except Exception:
-                for added in set(self.lowerer.result) - before:
-                    self.lowerer.result.pop(added, None)
-                    self._verified.discard(added)
+                self._rollback_added(marker)
                 self.lowerer.in_progress.clear()
                 raise
             finally:
                 self.lowerer.eager = previous_eager
-            self._pending |= {n for n in self.lowerer.result if n not in self._verified}
-        added = [n for n in self.lowerer.result if n in self._pending and n not in self._verified]
+            for added in self.lowerer.added_log[marker:]:
+                if added in self.lowerer.result and added not in self._verified:
+                    self._pending.setdefault(added, None)
+        added = [n for n in self._pending if n not in self._verified]
         if not added:
             self._pending.clear()
             return
-        functions = dict(self.lowerer.result)
+        functions = self.lowerer.result
         try:
             for n in added:
                 verify_function(self.lowerer.result[n], functions, self.lowerer.types)

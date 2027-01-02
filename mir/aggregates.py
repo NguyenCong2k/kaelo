@@ -41,6 +41,7 @@ class TypeTable:
         )
         self._supported: dict[str, bool] = {}
         self._needs_drop: dict[str, bool] = {}
+        self._owned: dict[str, bool] = {}
 
     # ---- shape ----
     def tuple_types(self, typ: str | None) -> tuple[str, ...] | None:
@@ -161,7 +162,10 @@ class TypeTable:
         return ok
 
     def is_owned(self, typ: str) -> bool:
-        return is_owned_type(typ, self.owning_structs)
+        cache = self._owned
+        if typ not in cache:
+            cache[typ] = is_owned_type(typ, self.owning_structs)
+        return cache[typ]
 
     def drop_name(self, typ: str) -> str | None:
         st = self.structs.get(typ)
